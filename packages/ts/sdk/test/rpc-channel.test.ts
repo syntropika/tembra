@@ -13,7 +13,17 @@ function transport() {
   let detaches = 0;
   const endpoint: Transport = {
     send(frame) {
-      sent.push(jsonCodec.deserialize(frame) as Wire);
+      const message = jsonCodec.deserialize(frame) as Wire;
+      if (message.op === "hello") {
+        receive(
+          jsonCodec.serialize({
+            event: "ready",
+            payload: { maxPending: 128, maxFrame: 1024 * 1024 },
+          }),
+        );
+        return;
+      }
+      sent.push(message);
     },
     listen(onFrame, onClosed) {
       receive = onFrame;
@@ -249,7 +259,7 @@ test("throwing detachment and error reporter still close and reject pending work
 
 test("aborted acquisitions and their cleanup retain a bounded pending budget", async () => {
   const connection = transport();
-  const remote = new RemoteHost(connection.endpoint, { maxPending: 2 });
+  const remote = new RemoteHost(connection.endpoint, { maxPending: 2, maxQueued: 0 });
   const cancelled = [];
   for (let index = 0; index < 2; index++) {
     const controller = new AbortController();
@@ -271,11 +281,11 @@ test("aborted acquisitions and their cleanup retain a bounded pending budget", a
     id: 2,
     error: { code: "cancelled", reason: "request", message: "Cancelled" },
   });
-  connection.receive({ id: 4, ok: { reference: 4, methods: [], state: { value: 4 } } });
+  connection.receive({ id: 5, ok: { reference: 4, methods: [], state: { value: 4 } } });
   expect((await recovered).state.value).toEqual({ value: 4 });
-  connection.receive({ id: 3, ok: null });
+  connection.receive({ id: 4, ok: null });
   expect(connection.sent.filter((message) => message.op === "release")).toEqual([
-    { id: 3, op: "release", payload: { reference: 1 } },
+    { id: 4, op: "release", payload: { reference: 1 } },
   ]);
   remote.close();
 });
@@ -315,7 +325,7 @@ test("an unusable acquisition releases only its valid server claim", async () =>
 
 test("release has a bounded control budget independent of ordinary requests", async () => {
   const connection = transport();
-  const remote = new RemoteHost(connection.endpoint, { maxPending: 2 });
+  const remote = new RemoteHost(connection.endpoint, { maxPending: 2, maxQueued: 0 });
   const ordinary = [remote.installedOrbs(), remote.installedOrbs()];
   const releases = [
     remote.request("release", { reference: 1 }),
@@ -367,7 +377,7 @@ test("stalled release cleanup has a bounded byte queue", async () => {
     references.push(await acquiring);
   }
   for (const reference of references) reference.release();
-  await Promise.resolve();
+  await Bun.sleep(0);
   expect(remote.channel.closed).toBe(true);
   expect(connection.causes).toEqual([
     expect.objectContaining({ code: "exhausted", reason: "frame_size" }),

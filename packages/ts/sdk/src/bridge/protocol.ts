@@ -5,6 +5,7 @@ type ValueOf<T> = T[keyof T];
 export { ActionType, EffectType, KernelOp, NativeOp, OwnerKind, StepType } from "./commands.ts";
 
 export const RpcOp = Object.freeze({
+  Hello: "hello",
   Describe: "describe",
   Get: "get",
   Release: "release",
@@ -15,6 +16,7 @@ export const RpcOp = Object.freeze({
 export type RpcOp = ValueOf<typeof RpcOp>;
 
 export const RpcEvent = Object.freeze({
+  Ready: "ready",
   State: "state",
 } as const);
 export type RpcEvent = ValueOf<typeof RpcEvent>;

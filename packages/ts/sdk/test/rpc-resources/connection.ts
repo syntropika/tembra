@@ -6,6 +6,7 @@ import { RemoteHost, type Transport } from "../../src/rpc.ts";
 export interface Frame {
   id?: number;
   op?: string;
+  event?: string;
   payload?: Record<string, unknown>;
   ok?: unknown;
   error?: { code: string; reason: string };
@@ -14,7 +15,13 @@ export interface Frame {
 /** Connect a generated SDK client to one actual native Rust host process. */
 export function connect(
   mode: string,
-  limits: { maxReferences?: number; maxFrame?: number; maxPending?: number } = {},
+  limits: {
+    maxReferences?: number;
+    maxFrame?: number;
+    maxPending?: number;
+    maxQueued?: number;
+    serverPending?: number;
+  } = {},
 ) {
   const child = Bun.spawn([process.env.TEMBRA_RPC_HOST!, mode], {
     stdin: "pipe",
@@ -24,6 +31,7 @@ export function connect(
       ...process.env,
       ...(limits.maxReferences ? { TEMBRA_RPC_MAX_REFERENCES: String(limits.maxReferences) } : {}),
       ...(limits.maxFrame ? { TEMBRA_RPC_MAX_FRAME: String(limits.maxFrame) } : {}),
+      ...(limits.serverPending ? { TEMBRA_RPC_MAX_PENDING: String(limits.serverPending) } : {}),
     },
   });
   const stderr = new Response(child.stderr).text();
@@ -92,6 +100,7 @@ export function connect(
   })();
   const remote = new RemoteHost(transport, {
     ...(limits.maxPending === undefined ? {} : { maxPending: limits.maxPending }),
+    ...(limits.maxQueued === undefined ? {} : { maxQueued: limits.maxQueued }),
     ...(limits.maxFrame === undefined ? {} : { maxFrame: limits.maxFrame }),
   });
   return {

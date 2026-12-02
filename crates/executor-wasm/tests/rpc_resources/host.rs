@@ -157,6 +157,9 @@ fn main() -> Result<()> {
     if let Ok(value) = std::env::var("TEMBRA_RPC_MAX_FRAME") {
         options.max_frame = value.parse().expect("frame limit");
     }
+    if let Ok(value) = std::env::var("TEMBRA_RPC_MAX_PENDING") {
+        options.max_pending = value.parse().expect("pending limit");
+    }
     transport::run(&mut pool, host, options, stopped, move || {
         let pending = std::mem::take(&mut *gate.waiters.borrow_mut());
         for waiter in pending {

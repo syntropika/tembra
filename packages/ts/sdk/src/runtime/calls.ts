@@ -92,6 +92,23 @@ export class Calls {
     );
   }
 
+  /** Keep an RPC request's slot and root until its admitted callback and retained work settle. */
+  async invokeSettled(
+    reference: ReferenceRecord,
+    method: string,
+    arguments_: unknown[],
+    ctx: Context,
+  ): Promise<unknown> {
+    let completion: Promise<void> | undefined;
+    try {
+      return await this.invokePhysical(reference, method, arguments_, ctx, undefined, (actual) => {
+        completion = actual;
+      });
+    } finally {
+      await completion;
+    }
+  }
+
   /** Foreign callbacks retain their dependency until it physically settles, including on cancellation. */
   async invokePhysical(
     reference: ReferenceRecord,
@@ -99,6 +116,7 @@ export class Calls {
     arguments_: unknown[],
     ctx: Context,
     capture?: CapturedInvocation,
+    settled?: (completion: Promise<void>) => void,
   ): Promise<unknown> {
     const session = this.session;
     try {
@@ -256,16 +274,16 @@ export class Calls {
             throw error;
           } finally {
             if (retained) {
-              session.track(
-                retained
-                  .then(() => {
-                    if (published && physicalFailure) reportFailure(physicalFailure.error);
-                  })
-                  .finally(() => {
-                    unlend?.();
-                    finish();
-                  }),
-              );
+              const completion = retained
+                .then(() => {
+                  if (published && physicalFailure) reportFailure(physicalFailure.error);
+                })
+                .finally(() => {
+                  unlend?.();
+                  finish();
+                });
+              session.track(completion);
+              settled?.(completion);
             } else {
               unlend?.();
               finish();

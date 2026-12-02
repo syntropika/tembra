@@ -14,6 +14,9 @@ use tembra::{
 #[path = "rpc/resources.rs"]
 mod resources;
 
+#[path = "rpc/window.rs"]
+mod window;
+
 type Frames = Rc<RefCell<Vec<Value>>>;
 
 fn connection(host: &Host, options: Options) -> (Rc<Connection>, Frames) {
@@ -24,6 +27,8 @@ fn connection(host: &Host, options: Options) -> (Rc<Connection>, Frames) {
             .push(serde_json::from_slice(&bytes).unwrap());
         Ok(())
     });
+    connection.receive(br#"{"op":"hello"}"#).unwrap();
+    frames.borrow_mut().clear();
     (Rc::new(connection), frames)
 }
 
@@ -150,6 +155,8 @@ fn reentrant_sender_mutation_publishes_the_latest_state_after_the_get_reply() {
         }
         Ok(())
     });
+    connection.receive(br#"{"op":"hello"}"#).unwrap();
+    frames.borrow_mut().clear();
     get(&connection, 1, "counter");
     pool.run_until_stalled();
     let acquired = response(&frames, 1);
@@ -606,14 +613,18 @@ fn sender_frame_size_failure_is_terminal_and_never_retries_as_a_refusal() {
     let attempts = Rc::new(RefCell::new(Vec::<Value>::new()));
     let sent = attempts.clone();
     let connection = serve(host.clone(), options(), move |bytes| {
-        sent.borrow_mut()
-            .push(serde_json::from_slice(&bytes).unwrap());
+        let frame: Value = serde_json::from_slice(&bytes).unwrap();
+        if frame["event"] == "ready" {
+            return Ok(());
+        }
+        sent.borrow_mut().push(frame);
         Err(Error::new(
             Code::Exhausted,
             "frame_size",
             "transport queue full",
         ))
     });
+    connection.receive(br#"{"op":"hello"}"#).unwrap();
     request(&connection, 1, "describe", Value::Null);
     pool.run_until_stalled();
     assert!(connection.is_closed());
@@ -654,9 +665,15 @@ fn sender_failure_closes_with_the_transport_cause() {
         Orb::new("example", 1).service(Service::new("example", |_| Ok(()))),
     ])
     .unwrap();
-    let connection = serve(host.clone(), options(), |_| {
-        Err(Error::invalid("transport", "sender stopped"))
+    let connection = serve(host.clone(), options(), |bytes| {
+        let frame: Value = serde_json::from_slice(&bytes).unwrap();
+        if frame["event"] == "ready" {
+            Ok(())
+        } else {
+            Err(Error::invalid("transport", "sender stopped"))
+        }
     });
+    connection.receive(br#"{"op":"hello"}"#).unwrap();
     get(&connection, 1, "example");
     pool.run_until_stalled();
     assert!(connection.is_closed());
@@ -896,6 +913,8 @@ fn assert_shared_state_failure_isolated(failure: SharedStateFailure) {
         sent.borrow_mut().push(frame);
         Ok(())
     });
+    broken.receive(br#"{"op":"hello"}"#).unwrap();
+    broken_frames.borrow_mut().clear();
     get(&broken, 1, "shared");
     pool.run_until_stalled();
     assert_eq!(response(&broken_frames, 1)["ok"]["state"], "initial");

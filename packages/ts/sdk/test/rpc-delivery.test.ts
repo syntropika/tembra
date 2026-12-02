@@ -11,7 +11,17 @@ function connection() {
   const closed: unknown[] = [];
   const endpoint: Transport = {
     send(frame) {
-      sent.push(jsonCodec.deserialize(frame) as Wire);
+      const message = jsonCodec.deserialize(frame) as Wire;
+      if (message.op === "hello") {
+        receive(
+          jsonCodec.serialize({
+            event: "ready",
+            payload: { maxPending: 128, maxFrame: 1024 * 1024 },
+          }),
+        );
+        return;
+      }
+      sent.push(message);
     },
     listen(onFrame) {
       receive = onFrame;

@@ -69,6 +69,28 @@ async function generated(shapes = false) {
 for (const mode of ["native", "wasm"]) {
   test.skipIf(
     !process.env.TEMBRA_RPC_HOST || (mode === "wasm" && !process.env.TEMBRA_RPC_COMPONENT),
+  )(`a burst respects the announced window of the real ${mode} Rust host`, async () => {
+    const connection = connect(mode, { maxPending: 8, serverPending: 2 });
+    try {
+      await connection.remote.ready;
+      expect(connection.received.find((frame) => frame.event === "ready")?.payload).toMatchObject({
+        maxPending: 2,
+      });
+      const results = await Promise.all(
+        Array.from({ length: 70 }, () => connection.remote.installedOrbs()),
+      );
+      expect(results).toHaveLength(70);
+      expect(results.every((value) => Array.isArray(value) && value.length > 0)).toBe(true);
+      expect(
+        connection.sent.filter((frame) => frame.op === "describe").map((frame) => frame.id),
+      ).toEqual(Array.from({ length: 70 }, (_, index) => index + 1));
+    } finally {
+      await connection.close();
+    }
+  });
+
+  test.skipIf(
+    !process.env.TEMBRA_RPC_HOST || (mode === "wasm" && !process.env.TEMBRA_RPC_COMPONENT),
   )(
     `generated TypeScript client calls a real ${mode} resource provider over Rust RPC`,
     async () => {
@@ -749,10 +771,10 @@ for (const mode of ["native", "wasm"]) {
   test.skipIf(
     !process.env.TEMBRA_RPC_HOST || (mode === "wasm" && !process.env.TEMBRA_RPC_COMPONENT),
   )(
-    `${mode} RPC resources: release and failed owned submissions survive ordinary request saturation`,
+    `${mode} RPC resources: release and rejected owned submissions survive a full request queue`,
     async () => {
       const source = await generated();
-      const connection = connect(mode, { maxPending: 2 });
+      const connection = connect(mode, { maxPending: 2, maxQueued: 1 });
       try {
         const codec = await source.get(connection.remote, { orb: "codec", key: "main" });
         const control = (await connection.remote.get("control", "main")) as unknown as Control;
@@ -778,6 +800,7 @@ for (const mode of ["native", "wasm"]) {
               (frame) => typeof frame.ok === "object" && frame.ok !== null && "started" in frame.ok,
             ),
         );
+        const queued = connection.remote.installedOrbs();
         released.release();
         await expect(codec.consume(failed)).rejects.toMatchObject({
           code: "exhausted",
@@ -789,6 +812,7 @@ for (const mode of ["native", "wasm"]) {
         expect(connection.remote.channel.closed).toBe(false);
         expect(settled).toBe(false);
         connection.flush();
+        expect(Array.isArray(await queued)).toBe(true);
         expect((await other).started).toBe(1);
         await control.open();
         expect(await pending).toBe(1n);
