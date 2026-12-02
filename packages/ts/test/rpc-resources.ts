@@ -39,7 +39,7 @@ async function verify(mode) {
       return () => { socket.removeEventListener('message', message); socket.removeEventListener('close', ended); };
     },
     close() { socket.close(); }
-  }, {maxPending: 2});
+  }, {maxPending: 2, maxQueued: 1});
   try {
     const codec = await getCodec(connection, {orb: 'codec', key: 'main'});
     const control = await connection.get('control', 'main');
@@ -72,14 +72,18 @@ async function verify(mode) {
       if (tries > 1000) throw new Error('stats response never arrived');
       await new Promise(resolve => setTimeout(resolve, 2));
     }
+    let queuedFinished = false;
+    const queued = connection.installedOrbs().then(value => { queuedFinished = true; return value; });
     released.release();
     let exhausted = false;
-    try { await codec.consume(failed); } catch(error) { exhausted = error.code === 'exhausted'; }
+    try { await codec.consume(failed); } catch(error) { exhausted = error.code === 'exhausted' && error.reason === 'pending_requests'; }
     assert(exhausted, mode + ' failed owned submission');
+    assert(!queuedFinished, mode + ' ordinary request waits in the bounded queue');
     assert(!connection.channel.closed && !finished, mode + ' release preserves unrelated saturated work');
     holdStats = false;
     for (const frame of heldFrames.splice(0)) deliver(frame);
     await ordinary;
+    await queued;
     // A response proves that both earlier release frames reached the host before another release.
     await control.stats();
     decoder.release();
