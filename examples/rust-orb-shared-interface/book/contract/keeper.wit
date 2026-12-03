@@ -1,8 +1,34 @@
 package example:keeper@1.0.0;
 
+interface state-keeper {
+  record value {
+    entries: list<state-type-1>,
+  }
+  record state-type-1 {
+    label: string,
+    amount: s64,
+  }
+  record cursor { owner: u64, revision: u64 }
+  record snapshot { cursor: cursor, value: value }
+  record entries-entry { index: u32, value: state-type-1 }
+  variant entries-change { keep, replace(list<state-type-1>), update(list<entries-entry>) }
+  record patch {
+    entries: entries-change,
+  }
+  variant commit { stored(cursor), retained(snapshot) }
+  current: func() -> cursor;
+  read: func() -> snapshot;
+  apply: func(expected: cursor, change: patch) -> commit;
+}
+interface state-keeper-init {
+  use state-keeper.{value};
+  initial: func() -> value;
+  validate: func(value: value) -> result<_, string>;
+}
+
 world keeper {
-  import tembra:guest/state@1.0.0;
-  export tembra:guest/state-init@1.0.0;
+  import state-keeper;
+  export state-keeper-init;
   export example:ledger/book@1.0.0;
 }
 

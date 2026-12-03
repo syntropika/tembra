@@ -36,7 +36,10 @@
 
 extern crate alloc;
 
+// The runtime fixture builds this shared no_std module as a component.
+#[cfg(not(target_arch = "wasm32"))]
 mod typed_state;
+#[cfg(not(target_arch = "wasm32"))]
 pub use typed_state::typed_state as typed;
 pub mod schema_state;
 

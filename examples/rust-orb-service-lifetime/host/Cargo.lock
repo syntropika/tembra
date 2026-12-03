@@ -1410,6 +1410,7 @@ dependencies = [
  "futures-timer",
  "serde",
  "serde_json",
+ "tembra-contracts",
  "tembra-core",
 ]
 

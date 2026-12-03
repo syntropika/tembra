@@ -20,9 +20,76 @@ interface passing {
   add: func(amount: s64) -> s64;
 }
 
+interface state-pinned {
+  record value {
+    total: s64,
+  }
+  record cursor { owner: u64, revision: u64 }
+  record snapshot { cursor: cursor, value: value }
+  variant total-change { keep, set(s64) }
+  record patch {
+    total: total-change,
+  }
+  variant commit { stored(cursor), retained(snapshot) }
+  current: func() -> cursor;
+  read: func() -> snapshot;
+  apply: func(expected: cursor, change: patch) -> commit;
+}
+interface state-pinned-init {
+  use state-pinned.{value};
+  initial: func() -> value;
+  validate: func(value: value) -> result<_, string>;
+}
+
+interface state-lingering {
+  record value {
+    total: s64,
+  }
+  record cursor { owner: u64, revision: u64 }
+  record snapshot { cursor: cursor, value: value }
+  variant total-change { keep, set(s64) }
+  record patch {
+    total: total-change,
+  }
+  variant commit { stored(cursor), retained(snapshot) }
+  current: func() -> cursor;
+  read: func() -> snapshot;
+  apply: func(expected: cursor, change: patch) -> commit;
+}
+interface state-lingering-init {
+  use state-lingering.{value};
+  initial: func() -> value;
+  validate: func(value: value) -> result<_, string>;
+}
+
+interface state-passing {
+  record value {
+    total: s64,
+  }
+  record cursor { owner: u64, revision: u64 }
+  record snapshot { cursor: cursor, value: value }
+  variant total-change { keep, set(s64) }
+  record patch {
+    total: total-change,
+  }
+  variant commit { stored(cursor), retained(snapshot) }
+  current: func() -> cursor;
+  read: func() -> snapshot;
+  apply: func(expected: cursor, change: patch) -> commit;
+}
+interface state-passing-init {
+  use state-passing.{value};
+  initial: func() -> value;
+  validate: func(value: value) -> result<_, string>;
+}
+
 world ledger {
-  import tembra:guest/state@1.0.0;
-  export tembra:guest/state-init@1.0.0;
+  import state-pinned;
+  export state-pinned-init;
+  import state-lingering;
+  export state-lingering-init;
+  import state-passing;
+  export state-passing-init;
   export pinned;
   export lingering;
   export passing;

@@ -43,14 +43,16 @@ deriving one, re-exports its generated module under the interface's name, so the
 The `impl` must provide every function of the interface, with its parameter and result types; a
 missing or extra `pub fn` is a compile error, and a wrong type fails to compile at the bridge.
 
-The derived contract therefore has no interface of its own, only the world:
+The service exports the shared interface. The generated contract also contains the local typed
+state interfaces, which the world imports and exports:
 
 ```wit
 package example:keeper@1.0.0;
 
+// The generated state interfaces precede this world.
 world keeper {
-  import tembra:guest/state@1.0.0;
-  export tembra:guest/state-init@1.0.0;
+  import state-keeper;
+  export state-keeper-init;
   export example:ledger/book@1.0.0;
 }
 ```
@@ -61,15 +63,21 @@ keeper remembers across reloads:
 
 ```rust
 #[state]
-#[derive(Default, serde::Serialize, serde::Deserialize)]
-pub struct Entries { pub entries: Vec<book::Entry> }
+#[derive(Default)]
+pub struct Entries { pub entries: Vec<StoredEntry> }
+
+pub struct StoredEntry {
+    pub label: String,
+    pub amount: i64,
+}
 ```
 
-The state holds the shared package's own record, `book::Entry`, as the functions take and return
-it, with no copy into a type of the module: in an Orb with a state the bindings give the package's
-records `serde`'s derives, so the kernel keeps the entries as the JSON `serde` writes for them. A
-state is not part of the contract unless a method of a derived service mentions it, so `Entries` is
-an ordinary struct of the module, with the `Default` and `serde` derives its author writes.
+The functions take and return the shared package's `book::Entry`. The state uses a local
+`StoredEntry`, with the same fields, because typed state requires locally declared data types.
+`add` moves the input's fields into a `StoredEntry`; `entries` moves them back into `book::Entry`.
+The macro generates the state schema and codecs from these Rust fields. Author Serde derives
+are unnecessary and do not define the stored shape. Reloads keep the entries when the typed
+state schema remains compatible.
 
 ## Build
 
@@ -83,7 +91,7 @@ cargo tembra build --manifest-path examples/rust-orb-shared-interface/book/Cargo
 ```text
 exports, the services of book:
   book::example:ledger/book@1.0.0  methods: add, total, entries
-kernel-managed state: the kernel keeps the state of this Orb's service objects (tembra:guest/state@1.0.0)
+kernel-managed typed state: example:ledger/book@1.0.0, version 1 (example:keeper/state-keeper@1.0.0)
 imports: none; the installer grants nothing
 ```
 
