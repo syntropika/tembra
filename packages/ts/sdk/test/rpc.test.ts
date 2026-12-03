@@ -5,8 +5,9 @@ import { RemoteHost, serve } from "../src/rpc.ts";
 import type { Transport } from "../src/rpc.ts";
 import { messagePackCodec } from "../src/msgpack.ts";
 import { jsonCodec } from "../src/codec.ts";
+import { bindCaptured } from "../src/runtime/adapters.ts";
 
-function pair(): [Transport, Transport] {
+function pair(synchronous = false): [Transport, Transport] {
   const endpoints = [0, 1].map(() => ({
     receive: (_frame: Uint8Array) => {},
     ended: (_error?: unknown) => {},
@@ -15,9 +16,11 @@ function pair(): [Transport, Transport] {
   return endpoints.map((endpoint, index) => ({
     send(frame: Uint8Array) {
       const copied = frame.slice();
-      queueMicrotask(() => {
+      const deliver = () => {
         if (!endpoint.closed) endpoints[1 - index]!.receive(copied);
-      });
+      };
+      if (synchronous) deliver();
+      else queueMicrotask(deliver);
     },
     listen(receive: (frame: Uint8Array) => void, ended: (error?: unknown) => void) {
       endpoint.receive = receive;
@@ -35,6 +38,130 @@ function pair(): [Transport, Transport] {
     },
   })) as [Transport, Transport];
 }
+
+for (const synchronous of [false, true])
+  test(`server announcements admit a FIFO burst without exceeding its window (${synchronous ? "synchronous" : "async"} transport)`, async () => {
+    const host = createHost();
+    const [server, client] = pair(synchronous);
+    const sent: any[] = [];
+    const send = client.send.bind(client);
+    client.send = (frame) => {
+      sent.push(jsonCodec.deserialize(frame));
+      return send(frame);
+    };
+    serve(host, server, { principal: "reader", maxPending: 1 });
+    const remote = new RemoteHost(client, { maxPending: 8 });
+    try {
+      const results = await Promise.all(Array.from({ length: 70 }, () => remote.installedOrbs()));
+      expect(results).toEqual(Array.from({ length: 70 }, () => []));
+      expect(sent[0]).toEqual({ op: "hello" });
+      expect(sent.slice(1).map((value) => value.id)).toEqual(
+        Array.from({ length: 70 }, (_, index) => index + 1),
+      );
+      expect(remote.channel.closed).toBe(false);
+    } finally {
+      remote.close();
+      await host.close();
+    }
+  });
+
+for (const greeted of [false, true])
+  test(`server rejects ${greeted ? "a repeated greeting" : "an application request without a greeting"}`, async () => {
+    const host = createHost();
+    const [server, client] = pair(true);
+    const closed: unknown[] = [];
+    const close = server.close.bind(server);
+    server.close = (cause) => {
+      closed.push(cause);
+      close(cause);
+    };
+    const received: unknown[] = [];
+    client.listen(
+      (bytes) => received.push(jsonCodec.deserialize(bytes)),
+      () => {},
+    );
+    serve(host, server, { principal: "reader", maxPending: 3, maxFrame: 2048 });
+    if (greeted) {
+      await client.send(jsonCodec.serialize({ op: "hello" }));
+      expect(received).toEqual([{ event: "ready", payload: { maxPending: 3, maxFrame: 2048 } }]);
+    }
+    await client.send(jsonCodec.serialize(greeted ? { op: "hello" } : { id: 1, op: "describe" }));
+    expect(closed).toEqual([expect.objectContaining({ reason: "rpc_request" })]);
+    await host.close();
+  });
+
+for (const prepared of [false, true])
+  test(`server retains a cancelled request until ${prepared ? "retained backend work" : "its callback"} settles`, async () => {
+    const host = createHost();
+    let finish!: () => void;
+    let started!: () => void;
+    const actual = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const entered = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const method = prepared
+      ? bindCaptured(
+          () => {
+            throw new Error("prepared data entry required");
+          },
+          undefined,
+          async () => {
+            throw new Error("captured entry is not used");
+          },
+          async (_value, _ctx, _args, retain) => {
+            retain(actual);
+            started();
+            return 7;
+          },
+        )
+      : async () => {
+          started();
+          await actual;
+          return 7;
+        };
+    await host.install(
+      orb({
+        name: "held",
+        apiVersion: 1,
+        services: {
+          held: { create: () => ({}), methods: { wait: method } },
+        },
+      }),
+    );
+    const [server, client] = pair(true);
+    const sent: any[] = [];
+    const send = client.send.bind(client);
+    client.send = (bytes) => {
+      sent.push(jsonCodec.deserialize(bytes));
+      return send(bytes);
+    };
+    serve(host, server, { principal: "reader", maxPending: 1 });
+    const remote = new RemoteHost(client);
+    try {
+      const acquired = await remote.request("get", { service: "held", key: ["main"] });
+      const controller = new AbortController();
+      const call = remote.request(
+        "call",
+        { reference: acquired.reference, method: "wait", arguments: [] },
+        controller.signal,
+      );
+      await entered;
+      const queued = remote.installedOrbs();
+      controller.abort();
+      await expect(call).rejects.toMatchObject({ name: "AbortError" });
+      await Bun.sleep(0);
+      expect(sent.filter((frame) => frame.op === "describe")).toHaveLength(0);
+      finish();
+      await queued;
+      expect(sent.filter((frame) => frame.op === "describe")).toHaveLength(1);
+    } finally {
+      finish();
+      remote.close();
+      await host.close();
+    }
+  });
 
 for (const codec of [undefined, messagePackCodec])
   test(`remote calls, immutable state and disconnect using ${codec?.id ?? "json"}`, async () => {

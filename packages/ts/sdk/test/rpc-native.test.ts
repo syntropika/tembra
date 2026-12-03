@@ -94,6 +94,16 @@ test.skipIf(!process.env.TEMBRA_NATIVE_RPC)(
     const decoder = new TextDecoder();
     let output = "";
     try {
+      child.stdin.write('{"op":"hello"}\n');
+      await child.stdin.flush();
+      while (!output.includes("\n")) {
+        const chunk = await reader.read();
+        expect(chunk.done).toBe(false);
+        output += decoder.decode(chunk.value);
+      }
+      const greeting = output.indexOf("\n");
+      expect(JSON.parse(output.slice(0, greeting)).event).toBe("ready");
+      output = output.slice(greeting + 1);
       child.stdin.write(
         jsonCodec.serialize({
           id: 1,
@@ -167,6 +177,8 @@ test.skipIf(!process.env.TEMBRA_NATIVE_RPC)(
     });
     const stderr = new Response(child.stderr).text();
     await child.stdout.cancel();
+    child.stdin.write('{"op":"hello"}\n');
+    await child.stdin.flush();
     // Bun may close the cancelled stdout only after the provider has written a reply, which the
     // socket then drops without an error. Ask again until a reply meets the closed end.
     const asking = (async () => {
@@ -199,6 +211,15 @@ test.skipIf(!process.env.TEMBRA_NATIVE_RPC)(
     });
     const stderr = new Response(child.stderr).text();
     const reader = child.stdout.getReader();
+    child.stdin.write('{"op":"hello"}\n');
+    await child.stdin.flush();
+    let greeting = "";
+    while (!greeting.includes("\n")) {
+      const chunk = await reader.read();
+      if (chunk.done) throw new Error("native provider ended before its announcement");
+      greeting += new TextDecoder().decode(chunk.value);
+    }
+    expect(JSON.parse(greeting.trim()).event).toBe("ready");
     child.stdin.write(
       jsonCodec.serialize({
         id: 1,

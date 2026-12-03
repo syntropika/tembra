@@ -35,6 +35,9 @@ A change keeps each invariant below. Each one names the tests that guard it, and
 
 - RPC preparation failures reject only their request and free its pending slot. After entering the transport, failed acquisition delivery remains uncertain and closes the connection without replay. Cancellation retains cleanup work only for requests that entered the transport.
   - `packages/ts/sdk/test/rpc-delivery.test.ts`, for local size and serialization failures, transport throws and rejections with the same error code, and cancellation in each delivery phase (`bun run --cwd packages/ts/sdk test`).
+- RPC peers announce receiving limits before application work. Clients send within both windows, queue unsent requests in FIFO order within count and byte budgets, and retain delivered cancellation slots until a reply. Releases use independent capacity. A server returns capacity before publishing a reply.
+  - `packages/ts/sdk/test/rpc-window.test.ts` and `rpc.test.ts`, for mandatory negotiation, bursts, cancellation, queue budgets and synchronous replies (`bun run --cwd packages/ts/sdk test`).
+  - `crates/tembra/tests/rpc/window.rs` and `request_and_reference_budgets_recover_after_work_is_released`, for greeting validation, reentrant replies and physical settlement (`cargo test --locked -p tembra --all-features --test rpc`).
 - A build for wasm32 is a component, whatever the facade's features. A guest gets the facade's `host` feature when its `tembra` keeps the default features, or when another crate of the build enables it. Its component still answers each call as the guest built without `host` does.
   - `a_wasm32_guest_with_the_host_feature_answers_as_a_component` in `crates/executor-wasm/tests/orb_macro_runtime.rs`, which builds `crates/orb-macro/host-feature-fixture` both ways, std and `no_std` (`just test-orb-macro`).
   - `the_facade_checks_for_wasm32_with_macros` in `crates/orb-macro/tests/configurations.rs` (`just test-configurations`).

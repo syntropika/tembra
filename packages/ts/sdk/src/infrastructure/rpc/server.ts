@@ -33,6 +33,8 @@ export function serve(
   const requests = new Map<number, { cancelled: boolean }>();
   let next = 0;
   let pending = 0;
+  let pendingReleases = 0;
+  let greeted = false;
   const pump = (reference: number, record: Claim) => {
     if (record.sending || !record.active || record.closed) return;
     record.sending = true;
@@ -52,6 +54,24 @@ export function serve(
     transport,
     options,
     (message) => {
+      if (message.op === RpcOp.Hello) {
+        if (greeted || message.id !== undefined || message.payload != null) {
+          channel.close(new TembraError(Errors.Invalid.RpcRequest));
+          return;
+        }
+        greeted = true;
+        void channel
+          .send({
+            event: RpcEvent.Ready,
+            payload: { maxPending: channel.maxPending, maxFrame: channel.maxFrame },
+          })
+          .catch((error) => channel.close(error));
+        return;
+      }
+      if (!greeted) {
+        channel.close(new TembraError(Errors.Invalid.RpcRequest, "An RPC greeting is required"));
+        return;
+      }
       if (message.op === RpcOp.Cancel) {
         const request = requests.get(message.payload?.id);
         if (request) request.cancelled = true;
@@ -63,13 +83,15 @@ export function serve(
         channel.close(new TembraError(Errors.Invalid.RpcRequest));
         return;
       }
-      if (pending >= channel.maxPending || requests.has(id)) {
+      const release = message.op === RpcOp.Release;
+      if ((release ? pendingReleases : pending) >= channel.maxPending || requests.has(id)) {
         void channel
           .send({ id, error: errorValue(new TembraError(Errors.Exhausted.PendingRequests)) })
           .catch(() => channel.close());
         return;
       }
-      pending++;
+      if (release) pendingReleases++;
+      else pending++;
       const request = { cancelled: false };
       requests.set(id, request);
       void (async () => {
@@ -148,7 +170,12 @@ export function serve(
                 calls.set(id, ctx);
                 try {
                   return (
-                    (await record.reference[payload.method](...payload.arguments, ctx)) ?? null
+                    (await host.session.calls.invokeSettled(
+                      record.reference,
+                      payload.method,
+                      payload.arguments,
+                      ctx,
+                    )) ?? null
                   );
                 } finally {
                   calls.delete(id);
@@ -162,23 +189,25 @@ export function serve(
         }
       })()
         .then(
-          async (ok) => {
-            await channel.send({ id, ok });
-            if (message.op === RpcOp.Get) {
-              const record = references.get(ok.reference);
-              if (record) {
-                record.active = true;
-                pump(ok.reference, record);
-              }
-            }
-          },
-          (error) => channel.send({ id, error: errorValue(error) }),
+          (ok) => ({ ok }),
+          (error: unknown) => ({ error: errorValue(error) }),
         )
-        .catch((error) => channel.close(error))
-        .finally(() => {
-          pending--;
+        .then(async (reply) => {
+          // Return capacity before a synchronous transport lets the client send its next frame.
           requests.delete(id);
-        });
+          if (release) pendingReleases--;
+          else pending--;
+          await channel.send({ id, ...reply });
+          if (message.op === RpcOp.Get && "ok" in reply) {
+            const reference = (reply.ok as { reference: number }).reference;
+            const record = references.get(reference);
+            if (record) {
+              record.active = true;
+              pump(reference, record);
+            }
+          }
+        })
+        .catch((error) => channel.close(error));
     },
     () => {
       for (const ctx of calls.values()) {

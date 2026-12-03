@@ -24,6 +24,7 @@ const MAX_ID: u64 = 9_007_199_254_740_991;
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Op {
+    Hello,
     Describe,
     Get,
     Release,
@@ -92,6 +93,7 @@ struct Inner {
     send: Sender,
     options: Options,
     closed: Cell<bool>,
+    greeted: Cell<bool>,
     closed_waker: futures::task::AtomicWaker,
     cause: RefCell<Option<Error>>,
     next: Cell<u64>,
@@ -105,6 +107,10 @@ struct Inner {
 pub struct Connection(Rc<Inner>);
 
 /// Serve the existing SDK RPC vocabulary over an externally owned byte channel.
+///
+/// The first incoming frame must be `{"op":"hello"}`. The server answers a `ready` event with
+/// its configured `maxPending` and `maxFrame`. Requests before that greeting and repeated
+/// greetings close the connection. Clients queue application work until they receive the event.
 ///
 /// The sender must accept the entire frame synchronously or return a structured error. It must
 /// never block the host executor: move blocking I/O elsewhere and refuse a full queue. It must
@@ -140,6 +146,7 @@ pub fn serve(
         send: Rc::new(send),
         options,
         closed: Cell::new(false),
+        greeted: Cell::new(false),
         closed_waker: futures::task::AtomicWaker::new(),
         cause: RefCell::new(None),
         next: Cell::new(0),
@@ -181,6 +188,26 @@ impl Connection {
             return Err(size_error());
         }
         let mut request: Request = serde_json::from_slice(bytes).map_err(invalid)?;
+        if matches!(request.op, Op::Hello) {
+            if inner.options.max_pending == 0
+                || inner.options.max_pending as u64 > MAX_ID
+                || inner.options.max_frame == 0
+                || inner.options.max_frame as u64 > MAX_ID
+            {
+                return Err(invalid("RPC limits must be positive safe integers"));
+            }
+            if request.id.is_some() || !request.payload.is_null() || inner.greeted.replace(true) {
+                return Err(invalid("invalid or repeated RPC greeting"));
+            }
+            let frame = inner.encode(&json!({"event": "ready", "payload": {
+                "maxPending": inner.options.max_pending,
+                "maxFrame": inner.options.max_frame,
+            }}))?;
+            return (inner.send)(frame);
+        }
+        if !inner.greeted.get() {
+            return Err(invalid("an RPC greeting is required"));
+        }
         if matches!(request.op, Op::Cancel | Op::Accept) {
             let id = request
                 .payload
@@ -238,6 +265,8 @@ impl Connection {
             let result = state
                 .dispatch(id, request.op, request.payload, prepared)
                 .await;
+            // The reply returns this slot to a client, which may send its next frame synchronously.
+            state.requests.borrow_mut().remove(&id);
             if !state.closed.get() {
                 let activated = if matches!(request.op, Op::Get) {
                     result
@@ -267,7 +296,6 @@ impl Connection {
                     }
                 }
             }
-            state.requests.borrow_mut().remove(&id);
             Ok(())
         });
         if spawned.is_err() {
@@ -416,7 +444,7 @@ impl Inner {
             Op::Get => self.get(id, payload).await,
             Op::Call => self.call(id, prepared.expect("prepared call")?).await,
             Op::Unknown => Err(Error::invalid("rpc_operation", "unknown RPC operation")),
-            Op::Cancel | Op::Accept | Op::Release => unreachable!(),
+            Op::Hello | Op::Cancel | Op::Accept | Op::Release => unreachable!(),
         }
     }
 
