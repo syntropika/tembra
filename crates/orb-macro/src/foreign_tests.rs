@@ -832,7 +832,7 @@ fn a_declared_hooks_types_enter_a_derived_signature() {
                 pub mod admissions {{
                     use super::{{gate, Gate}};
                     #[state]
-                    pub struct Last {{ pub ticket: Option<gate::Ticket> }}
+                    pub struct Last {{ pub ticket: Option<i32> }}
                     #[service]
                     pub struct Admissions;
                     impl Admissions {{ {admit} }}
@@ -856,13 +856,13 @@ fn a_declared_hooks_types_enter_a_derived_signature() {
         &module(
             "pub async fn admit(value: i32) -> i32 {
                 let ticket = Gate::run(gate::Ticket { value }).await;
-                Last::update(|last| last.ticket = Some(ticket));
+                Last::update(|last| last.ticket = Some(ticket.value));
                 value
             }",
         ),
     );
     assert!(
-        tokens(&module).contains("pub struct Last { pub ticket : Option < gate :: Ticket > }"),
+        tokens(&module).contains("pub struct Last { pub ticket : Option < i32 > }"),
         "{}",
         tokens(&module)
     );
@@ -1479,11 +1479,8 @@ fn a_wasi_type_a_consumed_interface_uses_is_refused_as_a_wasi_type() {
     }
 }
 
-/// The bindings derive serde's traits on a consumed type a state reaches in any form the state's
-/// fields write it: through a record of the module, a tuple struct of several fields, an alias
-/// that is more than a path, an array, or a newtype whose name another of the Orb takes, which
-/// the macro does not read through as a newtype; each gives `item` and the `status` it holds a
-/// selector.
+/// Typed state rejects external data through every container and local wrapper, rather than
+/// silently falling back to an author's serialization implementation.
 #[test]
 fn a_state_gives_serde_to_a_consumed_type_in_any_form() {
     let dir = consumed("forms", SHOP);
@@ -1524,22 +1521,18 @@ fn a_state_gives_serde_to_a_consumed_type_in_any_form() {
                 }}
             }}"
         );
-        let generated = tokens(&expanded(shopping(&dir), &module));
-        let expected = concat!(
-            "additional_type_attributes : { ",
-            "\"example:shop/catalog@1.0.0/item\" : [# [derive (:: serde :: Serialize , :: serde :: Deserialize)]] , ",
-            "\"example:shop/kinds@1.0.0/status\" : [# [derive (:: serde :: Serialize , :: serde :: Deserialize)]] } ,",
+        let error = refused(shopping(&dir), &module);
+        assert!(
+            error.contains("typed state requires locally declared records and enums")
+                || error.contains("typed state fields require owned portable WIT values")
+                || error.contains("which is more than a path: the macro follows an alias")
+                || error.contains("this type has no WIT equivalent"),
+            "{field}\n{error}"
         );
-        assert!(generated.contains(expected), "{field}\n{generated}");
     }
 }
 
-/// A state holds a consumed type whose bindings `serde` writes, in its fields or in the module
-/// types they reach, whether it stays out of the WIT, with the author's serde derives, or enters
-/// it; a resource, a type holding a resource handle and a consumed flags are refused. The bindings
-/// derive serde's traits on the consumed types the state holds and on those these hold, `status`
-/// of another interface, each by its full name, and on no other: not on `pick` or `a-b`, which
-/// only a signature names.
+/// Consumed records, flags and resources require an explicit local state representation.
 #[test]
 fn a_state_holds_the_consumed_types_serde_writes() {
     let dir = consumed("state", SHOP);
@@ -1562,59 +1555,19 @@ fn a_state_holds_the_consumed_types_serde_writes() {
             }}"
         )
     };
-    let fields = "pub last: Option<catalog::Item>, pub all: Vec<catalog::Item>, pub size: Option<catalog::Size>";
-    let out = expanded(
-        shopping(&dir),
-        &module(
-            fields,
-            "pub fn choose(pick: catalog::Pick) -> catalog::AB { todo!() }",
-        ),
-    );
-    let generated = tokens(&out);
-    for expected in [
-        "pub struct Kept { pub last : Option < catalog :: Item > , pub all : Vec < catalog :: Item > , pub size : Option < catalog :: Size > }",
-        concat!(
-            "additional_type_attributes : { ",
-            "\"example:shop/catalog@1.0.0/item\" : [# [derive (:: serde :: Serialize , :: serde :: Deserialize)]] , ",
-            "\"example:shop/catalog@1.0.0/size\" : [# [derive (:: serde :: Serialize , :: serde :: Deserialize)]] , ",
-            "\"example:shop/kinds@1.0.0/status\" : [# [derive (:: serde :: Serialize , :: serde :: Deserialize)]] } ,",
-        ),
-    ] {
-        assert!(generated.contains(expected), "{expected}\n{generated}");
-    }
-    for unexpected in ["additional_derives", "/pick\"", "/a-b\""] {
-        assert!(!generated.contains(unexpected), "{unexpected}\n{generated}");
-    }
-    assert!(!wit(&out).contains("record kept"), "{}", wit(&out));
-    let entered = expanded(
-        shopping(&dir),
-        &module(fields, "pub fn stored() -> Kept { Kept::read() }"),
-    );
-    let text = resolved(&entered, &dir);
-    assert!(
-        text.contains("interface shopping {\n  use example:shop/catalog@1.0.0.{item, size};\n  record kept {\n    last: option<item>,\n    all: list<item>,\n    size: option<size>,\n  }\n"),
-        "{text}"
-    );
-    for (fields, message) in [
-        (
-            "pub marks: catalog::Marks",
-            "the state `Kept` holds `Marks`, a flags of the imported interface example:shop/catalog@1.0.0: the bindings give it no `serde` implementation, and the kernel keeps a state as JSON",
-        ),
-        (
-            "pub rack: Rack",
-            "the state `Kept` holds `Rack`, which holds `Tagged`, a record of the imported interface example:shop/catalog@1.0.0 that holds a flags: the bindings give it no `serde` implementation, and the kernel keeps a state as JSON",
-        ),
-        (
-            "pub cart: Option<catalog::Cart>",
-            "the state `Kept` holds `Cart`, a resource of the imported interface example:shop/catalog@1.0.0: a state holds data, which the kernel keeps as JSON",
-        ),
-        (
-            "pub shelf: Shelf",
-            "the state `Kept` holds `Shelf`, which holds `Slot`, a record of the imported interface example:shop/catalog@1.0.0 that holds a resource handle: a state holds data, which the kernel keeps as JSON",
-        ),
+    for fields in [
+        "pub last: Option<catalog::Item>",
+        "pub all: Vec<catalog::Item>",
+        "pub marks: catalog::Marks",
+        "pub rack: Rack",
+        "pub cart: Option<catalog::Cart>",
+        "pub shelf: Shelf",
     ] {
         let error = refused(shopping(&dir), &module(fields, ""));
-        assert!(error.contains(message), "{fields}\n{error}");
+        assert!(
+            error.contains("typed state requires locally declared records and enums"),
+            "{fields}\n{error}"
+        );
     }
 }
 
@@ -1636,15 +1589,11 @@ interface lending {
 }
 ";
 
-/// The bindings derive serde's traits on a consumed type a state holds by its full name, so a
-/// consumed record `serde` writes takes them beside a record of the module of the same name that
-/// holds a resource handle, and a consumed record named like the module's `slot` gives that one
-/// nothing: the record of the module is the author's, which the state holds as it is, with its own
-/// derives.
+/// An external state type remains unsupported even beside a local type with a similar name.
 #[test]
 fn a_state_holds_a_type_named_like_one_serde_cannot_write() {
     let dir = consumed("namesake", CATALOG);
-    let module = expanded(
+    let error = refused(
         shopping(&dir),
         "mod shopper {
             pub mod shopping {
@@ -1666,12 +1615,8 @@ fn a_state_holds_a_type_named_like_one_serde_cannot_write() {
             }
         }",
     );
-    let generated = tokens(&module);
-    for expected in [
-        "additional_type_attributes : { \"example:shop/catalog@1.0.0/entry\" : [# [derive (:: serde :: Serialize , :: serde :: Deserialize)]] } ,",
-        "# [derive (serde :: Serialize , Hash)] pub struct Slot { pub shelf : u32 }",
-    ] {
-        assert!(generated.contains(expected), "{expected}\n{generated}");
-    }
-    assert!(!generated.contains("additional_derives"), "{generated}");
+    assert!(
+        error.contains("typed state requires locally declared records and enums"),
+        "{error}"
+    );
 }

@@ -43,6 +43,8 @@ pub struct ComponentRoles {
     pub hooks: BTreeMap<String, HookComposition>,
     #[serde(default)]
     pub services: BTreeMap<String, ServicePolicy>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub states: BTreeMap<String, crate::StateRole>,
 }
 
 /// A closed source bundle or compiled component, never executable host JavaScript.
@@ -97,6 +99,11 @@ impl Artifact {
             world: contract.world().to_owned(),
         };
         identity.validate()?;
+        if !contract.states().is_empty() {
+            return Err(Error(
+                "source artifacts cannot carry typed state roles".into(),
+            ));
+        }
         contract.check_source_profile()?;
         let mut bytes = COMPONENT_HEADER.to_vec();
         append_section(&mut bytes, ORB, &encode_orb(&identity, contract));
@@ -119,6 +126,11 @@ impl Artifact {
             if !roles.contributions.is_empty() {
                 return Err(Error(
                     "source artifacts declare contributions in their bundle".into(),
+                ));
+            }
+            if !roles.states.is_empty() {
+                return Err(Error(
+                    "source artifacts cannot carry typed state roles".into(),
                 ));
             }
             if !roles.references.is_empty() {
@@ -144,7 +156,9 @@ impl Artifact {
         } else {
             verify_component(&contract, bytes)?;
             contract.check_roles(&roles)?;
-            let contract = contract.with_references(&roles.references)?;
+            let contract = contract
+                .with_references(&roles.references)?
+                .with_states(&roles.states)?;
             (contract, Implementation::Component(bytes.to_vec()))
         };
         let ComponentRoles {
@@ -152,6 +166,7 @@ impl Artifact {
             hooks,
             services,
             references: _,
+            states: _,
         } = roles;
         Ok(Self {
             identity,
@@ -239,12 +254,15 @@ impl PreparedComponent {
         // The same checks as a natively verified artifact: the browser runs declared hooks and
         // service policies exactly as the other hosts do.
         contract.check_roles(&roles)?;
-        let contract = contract.with_references(&roles.references)?;
+        let contract = contract
+            .with_references(&roles.references)?
+            .with_states(&roles.states)?;
         let ComponentRoles {
             contributions,
             hooks,
             services,
             references: _,
+            states: _,
         } = roles;
         Ok(Self {
             identity,
@@ -302,8 +320,8 @@ pub(crate) fn encode_orb(identity: &Identity, contract: &PreparedContract) -> Ve
 
 /// Encode identity, contract and roles. Every payload spells every role map, even when empty:
 /// contributions with their priorities, declared hooks with their composition, service policies
-/// with their lifetime and linger, then reference views with their targets. The format is
-/// deliberately not compatible with payloads written before reference roles.
+/// with their lifetime and linger, then reference views with their targets. A nonempty state
+/// role map appends a trailer; artifacts without typed state retain their existing bytes.
 pub(crate) fn encode_orb_roles(
     identity: &Identity,
     contract: &PreparedContract,
@@ -340,6 +358,15 @@ pub(crate) fn encode_orb_roles(
     for (binding, target) in &roles.references {
         writer.str(binding);
         writer.str(target);
+    }
+    if !roles.states.is_empty() {
+        writer.len(roles.states.len());
+        for (service, state) in &roles.states {
+            writer.str(service);
+            writer.str(&state.binding);
+            writer.str(&state.init);
+            writer.u32(state.version);
+        }
     }
     writer.finish()
 }
@@ -393,6 +420,19 @@ fn decode_orb(bytes: &[u8]) -> Result<(Identity, PreparedContract, ComponentRole
         let target = reader.str()?;
         if roles.references.insert(binding, target).is_some() {
             return Err(Error("duplicate reference view role".into()));
+        }
+    }
+    if !reader.is_empty() {
+        for _ in 0..reader.count(crate::model::MAX_ITEMS)? {
+            let service = reader.str()?;
+            let state = crate::StateRole {
+                binding: reader.str()?,
+                init: reader.str()?,
+                version: reader.u32()?,
+            };
+            if roles.states.insert(service, state).is_some() {
+                return Err(Error("duplicate typed state role".into()));
+            }
         }
     }
     reader.finish()?;

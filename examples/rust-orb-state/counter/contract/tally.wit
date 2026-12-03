@@ -14,8 +14,32 @@ interface counter {
   read: func() -> count;
 }
 
+interface state-counter {
+  record value {
+    total: s64,
+    steps: u32,
+  }
+  record cursor { owner: u64, revision: u64 }
+  record snapshot { cursor: cursor, value: value }
+  variant total-change { keep, set(s64) }
+  variant steps-change { keep, set(u32) }
+  record patch {
+    total: total-change,
+    steps: steps-change,
+  }
+  variant commit { stored(cursor), retained(snapshot) }
+  current: func() -> cursor;
+  read: func() -> snapshot;
+  apply: func(expected: cursor, change: patch) -> commit;
+}
+interface state-counter-init {
+  use state-counter.{value};
+  initial: func() -> value;
+  validate: func(value: value) -> result<_, string>;
+}
+
 world tally {
-  import tembra:guest/state@1.0.0;
-  export tembra:guest/state-init@1.0.0;
+  import state-counter;
+  export state-counter-init;
   export counter;
 }

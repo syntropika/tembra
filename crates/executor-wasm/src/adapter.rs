@@ -1,6 +1,6 @@
 //! Install interpreter-backed callbacks through the existing native Orb facade.
 use crate::{
-    bindings::{BoundMethod, Environment, Import, Roles},
+    bindings::{BoundMethod, Environment, EnvironmentService, Import, Roles},
     failure,
     worker::Session,
 };
@@ -158,7 +158,10 @@ pub(crate) fn orb(
     for service in services {
         let service_session = session.clone();
         let next = next.clone();
-        let create_alias = service.alias;
+        let create_service = EnvironmentService {
+            alias: service.alias,
+            interface: Some(service.interface.clone()),
+        };
         let service_imports = imports.clone();
         let service_contract = contract.clone();
         let gate_session = session.clone();
@@ -169,7 +172,7 @@ pub(crate) fn orb(
                 service_session.clone(),
                 id,
                 declaration,
-                Some(create_alias.clone()),
+                Some(create_service.clone()),
                 service_imports.clone(),
                 service_contract.clone(),
                 service_hooks.clone(),
@@ -305,7 +308,10 @@ fn handler(
             session.clone(),
             allocate_environment(&next)?,
             declaration,
-            Some(alias.clone()),
+            Some(EnvironmentService {
+                alias: alias.clone(),
+                interface: None,
+            }),
             imports.clone(),
             contract.clone(),
             hooks.clone(),

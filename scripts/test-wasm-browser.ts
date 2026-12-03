@@ -83,6 +83,7 @@ const sources = new Map([
 ]);
 // Compiled fixtures whose generated browser adapters the prepared-component page imports.
 const adapters = [
+  "typed-state",
   "arithmetic",
   "pipeline",
   "compiled-keyed-router",

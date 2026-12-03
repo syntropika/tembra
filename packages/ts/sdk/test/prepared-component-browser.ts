@@ -16,6 +16,7 @@ import {
 } from "../src/browser.ts";
 import type { BrowserHostOptions } from "../src/browser.ts";
 import type { HttpHandlerResponse } from "../src/interpreter/http-ingress.ts";
+import { verifyBrowserTypedState } from "./component-state-browser.ts";
 import { verifyKeyedCompiledScenario } from "./keyed-compiled-scenario.ts";
 import {
   verifyBrowserResourceOwnership,
@@ -163,6 +164,7 @@ function probeHost(
 }
 
 interface Adapters {
+  typedState: PreparedComponent;
   arithmetic: PreparedComponent;
   pipeline: PreparedComponent;
   probe: PreparedComponent;
@@ -187,6 +189,7 @@ export async function verifyPreparedComponents(engine?: URL): Promise<string[]> 
   )
     throw new Error("This Chrome lacks JSPI; compiled browser qualification cannot run");
   const adapters: Adapters = {
+    typedState: await adapter("typed-state"),
     arithmetic: await adapter("arithmetic"),
     pipeline: await adapter("pipeline"),
     probe: await adapter("probe"),
@@ -204,6 +207,10 @@ export async function verifyPreparedComponents(engine?: URL): Promise<string[]> 
   };
   const base = engine ? { engine } : {};
   const scenarios: [string, () => Promise<void>][] = [
+    [
+      "compiled typed state exact values, patches, observers and reload",
+      () => verifyBrowserTypedState(base, adapters.typedState),
+    ],
     ["adapter identity and SDK brand", () => brand(adapters)],
     ["registration refuses copies and look-alikes", () => lookalikes(adapters, base)],
     ["unregistered compiled Orb refused", () => unregistered(adapters, base)],

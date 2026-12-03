@@ -242,7 +242,7 @@ fn scenarios() -> Vec<Scenario> {
         ),
         row(
             StateJson,
-            "a state starts from its default and keeps the JSON serde writes for each value",
+            "a state starts from its default and keeps the typed WIT shape of each value",
             vec![
                 State("ledger"),
                 Call("ledger", "open", json!([])),
@@ -266,7 +266,7 @@ fn scenarios() -> Vec<Scenario> {
         ),
         row(
             StateJson,
-            "a state holding an enum serde tags inside its own object, beside the author's derives, reads back the JSON serde writes for it",
+            "a state holding an enum with an unrelated Serde tag reads back its typed WIT shape",
             vec![
                 State("sketching"),
                 Call("sketching", "circle", json!([3])),
@@ -881,11 +881,10 @@ fn the_native_build_and_the_component_answer_alike() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// A state holding an enum `serde` tags inside its own object, `#[serde(tag = "kind")]`, with the
-/// author's derives beside the attribute, keeps the JSON `serde` writes for it and reads it back:
+/// A state holding an enum with `#[serde(tag = "kind")]` keeps its typed WIT shape:
 /// natively here, and as a component in the parity scenario, which answers alike.
 #[test]
-fn a_state_with_an_internally_tagged_enum_round_trips() {
+fn serde_enum_tagging_does_not_change_the_typed_state_shape() {
     let providers = parity::Providers {
         dial: Provider::new(DIALS, 1),
         dial_ref: Provider::new(DIALS, 1),
@@ -908,11 +907,11 @@ fn a_state_with_an_internally_tagged_enum_round_trips() {
     assert_eq!(
         answers,
         [
-            json!({ "shape": { "kind": "Dot" }, "strokes": 0 }),
+            json!({ "shape": { "tag": "dot" }, "strokes": 0 }),
             json!(3),
-            json!({ "shape": { "kind": "Circle", "radius": 3 }, "strokes": 1 }),
+            json!({ "shape": { "tag": "circle", "val": { "radius": 3 } }, "strokes": 1 }),
             json!(4),
-            json!({ "shape": { "kind": "Square", "side": 4 }, "strokes": 2 }),
+            json!({ "shape": { "tag": "square", "val": { "side": 4 } }, "strokes": 2 }),
         ]
     );
     native.close();

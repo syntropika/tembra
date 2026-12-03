@@ -423,7 +423,7 @@ fn walk(pool: &mut LocalPool, host: &Host, name: &str) {
     let state = walker.state::<Value>().unwrap();
     assert_eq!(
         *state.value().unwrap(),
-        json!({"at": {"x": 0, "y": 0}, "facing": "North", "moves": 0}),
+        json!({"at": {"x": 0, "y": 0}, "facing": "north", "moves": 0}),
         "{name}"
     );
     let call = |pool: &mut LocalPool, method: &'static str, arguments: Value| {
@@ -465,14 +465,13 @@ fn walk(pool: &mut LocalPool, host: &Host, name: &str) {
     );
     assert_eq!(
         *state.value().unwrap(),
-        json!({"at": {"x": 0, "y": 0}, "facing": "North", "moves": 6}),
+        json!({"at": {"x": 0, "y": 0}, "facing": "north", "moves": 6}),
         "{name}"
     );
     walker.release().unwrap();
 }
 
-/// A native Orb of the macro keeps a `#[state]` as the JSON a component of the macro keeps for the
-/// same value: the text serde writes, as the kernel reads it. The native fixture's walker keeps a
+/// A native Orb of the macro keeps a `#[state]` in the same WIT shape as a component. The native fixture's walker keeps a
 /// `Position` with the fields and case names of the runtime fixture's, so the two states start
 /// alike, and two walks that end in the same place, each with its fixture's moves, leave the same
 /// JSON, which a host reads from either object the same way.
@@ -538,7 +537,7 @@ fn a_native_state_keeps_the_json_of_a_component() {
             {"tag": "turn", "val": "east"},
         ]]),
     );
-    let walked = json!({"at": {"x": -1, "y": 2}, "facing": "East", "moves": 4});
+    let walked = json!({"at": {"x": -1, "y": 2}, "facing": "east", "moves": 4});
     assert_eq!(*compiled_state.value().unwrap(), walked);
     assert_eq!(*native_state.value().unwrap(), walked);
     assert_eq!(

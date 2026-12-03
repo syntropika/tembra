@@ -37,6 +37,28 @@ export class StateBinding<T = unknown> {
   /** Expose validated updates under the declaring orb's state contract. */
   view(options: StateOptions<T>, check: () => void = () => this.check()): State<T> {
     const binding = this;
+    const updateAt = (
+      context: unknown,
+      expected: string | undefined,
+      change: (current: Readonly<T>) => T,
+    ): Readonly<T> => {
+      check();
+      binding.backend.check(context, binding.object);
+      const previous = binding.backend.snapshot(binding.object);
+      if (expected !== undefined && previous.revision !== expected)
+        refuse(Errors.Conflict.StateRevision);
+      const current = binding.backend.value<T>(previous.value);
+      const candidate = change(current);
+      validate(candidate, options);
+      binding.backend.check(context, binding.object);
+      if (Object.is(candidate, current)) return current;
+      const selected = binding.prepare(candidate);
+      binding.backend.adopt(binding.object, context, previous.revision, candidate);
+      const publish = binding.adopt(selected, candidate);
+      binding.backend.publish(publish);
+      return candidate;
+    };
+
     return {
       /** Read adopted state after checking the view's lifetime. */
       get value() {
@@ -44,21 +66,9 @@ export class StateBinding<T = unknown> {
         return binding.value;
       },
       /** Validate a synchronous candidate before revision-checked adoption. */
-      update(context, change) {
-        check();
-        binding.backend.check(context, binding.object);
-        const previous = binding.backend.snapshot(binding.object);
-        const current = binding.backend.value<T>(previous.value);
-        const candidate = change(current);
-        validate(candidate, options);
-        binding.backend.check(context, binding.object);
-        if (Object.is(candidate, current)) return current;
-        const selected = binding.prepare(candidate);
-        binding.backend.adopt(binding.object, context, previous.revision, candidate);
-        const publish = binding.adopt(selected, candidate);
-        binding.backend.publish(publish);
-        return candidate;
-      },
+      update: (context, change) => updateAt(context, undefined, change),
+      /** Check the cached revision before running author code. */
+      updateAt: (context, expected, change) => updateAt(context, expected, change),
       /** Derive a selection after checking the view's lifetime. */
       select: (compute) => {
         check();

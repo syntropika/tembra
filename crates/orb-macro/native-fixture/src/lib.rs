@@ -34,6 +34,12 @@
 //! });
 //! ```
 
+extern crate alloc;
+
+mod typed_state;
+pub use typed_state::typed_state as typed;
+pub mod schema_state;
+
 use std::cell::{Cell, RefCell};
 
 std::thread_local! {
@@ -337,9 +343,9 @@ pub mod calculator {
         use super::{Heading, Point, context, moves};
 
         /// Where a walker stands, which the kernel keeps for each walker object: a method reads and
-        /// updates it through the kernel, natively as in a component. The kernel keeps it as the
-        /// JSON serde writes, the same in both, which is that of the runtime fixture's walker:
-        /// `{"at": {"x": 0, "y": 0}, "facing": "North", "moves": 0}` to start with.
+        /// updates it through the kernel, natively as in a component. The kernel keeps its WIT
+        /// shape, the same in both, which is that of the runtime fixture's walker:
+        /// `{"at": {"x": 0, "y": 0}, "facing": "north", "moves": 0}` to start with.
         #[state]
         #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
         pub struct Position {
@@ -2130,12 +2136,10 @@ pub mod trail {
     }
 }
 
-/// A sketch whose state holds what `serde` reads through its buffer: an internally tagged enum
-/// and a flattened struct, each holding an `f64`, which natively read back as in a component.
+/// A sketch whose state follows WIT even when Serde tags, renames and flattens its fields.
 #[tembra::orb(package = "example:sketch@1.0.0")]
 pub mod sketch {
-    /// The shape drawn, tagged by `kind` inside its own object. The derives of `serde` are the
-    /// author's, which its attribute follows.
+    /// The shape drawn, whose unrelated Serde representation has an internal tag.
     #[derive(Default, serde::Serialize, serde::Deserialize)]
     #[serde(tag = "kind")]
     pub enum Shape {
@@ -2146,9 +2150,10 @@ pub mod sketch {
         },
     }
 
-    /// How large the sketch is drawn, whose fields sit beside the shape's in the state's JSON.
+    /// How large the sketch is drawn, nested in typed state despite Serde flattening.
     #[derive(Default, serde::Serialize, serde::Deserialize)]
     pub struct Size {
+        #[serde(rename = "magnification")]
         pub scale: f64,
     }
 
@@ -2159,6 +2164,7 @@ pub mod sketch {
         #[state]
         #[derive(Default, serde::Serialize, serde::Deserialize)]
         pub struct Sketch {
+            #[serde(rename = "figure")]
             pub shape: Shape,
             #[serde(flatten)]
             pub size: Size,

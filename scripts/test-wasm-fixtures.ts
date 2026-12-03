@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -499,6 +500,16 @@ builds["resource-pace"] = {
   entry: "resource-pace/orb.ts",
   wit: "resource-pace/contract.wit",
   world: "pacer",
+};
+// Reuse the repository build cache for the generated WIT and its real no-std component.
+const typedTarget = path.resolve(root, process.env.CARGO_TARGET_DIR ?? "target", "orb-macro");
+execFileSync("just", ["build-typed-state", typedTarget], { cwd: root, stdio: "inherit" });
+builds["typed-state"] = {
+  entry: path.join(typedTarget, "typed-state.wasm"),
+  wit: path.join(typedTarget, "typed-state-contract/typed-state.wit"),
+  world: "typed-state",
+  apiVersion: 1,
+  browser: true,
 };
 const artifacts = await build({ root: sources, outDir: directory, builds });
 for (const artifact of artifacts) {

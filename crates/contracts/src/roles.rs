@@ -34,6 +34,24 @@ impl PreparedContract {
                 "{both}: an Orb declares a hook or contributes to it, not both"
             )));
         }
+        for (service, state) in &roles.states {
+            if roles.hooks.contains_key(service)
+                || roles.contributions.contains_key(service)
+                || roles.hooks.contains_key(&state.init)
+                || roles.contributions.contains_key(&state.init)
+                || roles.services.contains_key(&state.init)
+                || roles.references.contains_key(&state.binding)
+                || roles
+                    .references
+                    .values()
+                    .any(|target| target == &state.init)
+            {
+                return Err(Error(
+                    "typed state roles overlap another component role".into(),
+                ));
+            }
+        }
+        self.state_bindings(&roles.states)?;
         self.check_contribution_roles(&roles.contributions)?;
         self.check_hook_roles(&roles.hooks)?;
         self.check_service_policies(roles)

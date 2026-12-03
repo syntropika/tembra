@@ -26,7 +26,7 @@ count on their own and it refuses the key `refused`.
 Its `readings` service imports the same interface plainly, which reaches the provider's `main`
 object, and passes the provider's `tally` record on as it is: `read` returns it in a record of the
 module, `total` and `joined` take it back, alone and in a list, and the service's state keeps the
-last one, which the kernel stores as the JSON `serde` writes for the provider's record. The state
+last one, which the kernel stores in the provider record's WIT shape. The state
 also holds a field under `#[cfg(any())]`, which no build compiles, and the `Default` the macro
 writes for the state leaves the field out with it. Its `library` service takes and returns the
 `book` and `topic` of `example:shelves/shelf@1.0.0`, in `consumed/deps/`, an interface the
@@ -77,6 +77,12 @@ runs the module's native tests, in the module's file: the crate built for the ho
 the facade's `host`, or `native-sdk` for `renamed`, whose tests install the module's `orb()` in a
 native host:
 
+- `typed-state` selects `typed_state`, shared with `native-fixture/src/typed_state.rs`. Its state
+  has exact 64-bit limits, numeric strings, nested records, lists, options and variants without
+  author Serde, Clone or PartialEq implementations. The native `typed_state` tests and the
+  executor's `typed_state` parity test exercise the same mutations, sparse and structural list
+  updates, optional clearing, cancellation, stale candidates, owner changes and reloads. The
+  parity test takes the raw compiled fixture path from `TEMBRA_WASM_ORB_TYPED_STATE`;
 - `keywords` selects the module `list`, whose names are keywords of WIT, which the WIT writes with
   its `%` escape: the world `%list`, whose contract is `contract/%list.wit`, the method `%record`
   and the field `%type`, written `type_`;

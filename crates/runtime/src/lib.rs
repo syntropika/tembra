@@ -7,7 +7,11 @@ mod host;
 mod orb;
 pub mod portable;
 mod state;
+#[cfg(feature = "typed-state")]
+mod typed_state;
 pub use clock::Clock;
+#[cfg(feature = "typed-state")]
+pub use typed_state::TypedStateContract;
 #[cfg(feature = "subscriptions")]
 mod events;
 mod readable;

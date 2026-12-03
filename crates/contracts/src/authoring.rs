@@ -158,6 +158,15 @@ fn dependencies(
 }
 
 impl Contract {
+    /// Attach explicit typed state roles before deriving service and provider metadata.
+    pub fn with_states(
+        mut self,
+        roles: &std::collections::BTreeMap<String, crate::StateRole>,
+    ) -> Result<Self, Error> {
+        self.prepared = self.prepared.with_states(roles)?;
+        Ok(self)
+    }
+
     /// Prepare the compact runtime contract once for a resolved world. `explicit` lists the
     /// world's own imports; `None` (unknown provenance) treats every import as explicit.
     pub(crate) fn new(
@@ -469,6 +478,7 @@ impl Contract {
         self.prepared.check_resource_profile()?;
         self.prepared.check_roles(roles)?;
         self.prepared.reference_bindings(&roles.references)?;
+        self.prepared.state_bindings(&roles.states)?;
         let identity = Identity {
             name: name.into(),
             api_version,

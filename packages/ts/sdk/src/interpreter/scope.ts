@@ -4,6 +4,10 @@ import type { Declaration } from "../authoring/declaration.ts";
 import type { DynamicReference, Resource } from "../authoring/types.ts";
 import type { Context } from "../runtime/context.ts";
 import type { State } from "../state.ts";
+import { portableState } from "../state/portable.ts";
+import { Code, Reason } from "../bridge/identifiers.ts";
+import { isDescriptor } from "../error.ts";
+import type { ComponentState } from "./component/state.ts";
 import type { ExecutionScope } from "./types.ts";
 import {
   type AsyncHostRequest,
@@ -21,7 +25,7 @@ const scopeEnded = Object.freeze(new Error("Interpreter callback scope ended"));
 /** The host-issued authority one callback's requests are served under. */
 export type Authority =
   | { declaration: Declaration }
-  | { context: Context }
+  | { context: Context; signal?: AbortSignal }
   | { signal: AbortSignal }
   | { validation: true };
 
@@ -41,6 +45,8 @@ export type ScopeRevision = Pick<
   | "hooks"
   | "signatures"
 > & {
+  /** Checked component state roles, absent for source Orbs. */
+  readonly states?: ReadonlyMap<string, ComponentState>;
   /**
    * Run a resource callback the guest numbered with the scope its `authority` issued. A source
    * revision needs only the scope; a prepared component also admits its dependency calls with
@@ -51,7 +57,7 @@ export type ScopeRevision = Pick<
 
 /** Read cancellation from the host-issued authority without transferring it to the guest. */
 function authoritySignal(authority: Authority): AbortSignal | undefined {
-  if ("context" in authority) return authority.context.signal;
+  if ("context" in authority) return authority.signal ?? authority.context.signal;
   if ("signal" in authority) return authority.signal;
   return undefined;
 }
@@ -62,6 +68,7 @@ export class Scope {
   readonly parent: Scope | undefined;
   readonly validators: number[] = [];
   readonly states = new Map<number, State<unknown>>();
+  readonly typedStates = new Map<number, ComponentState>();
   /**
    * Declared references belong to this environment. A `root` marks a `Context.get` handle: the
    * runtime's root claim list owns it and releases it when that root ends.
@@ -73,7 +80,10 @@ export class Scope {
   readonly resources = new Map<number, Resource<number>>();
   readonly hooks = new Map<
     number,
-    { handle: ReturnType<Declaration["hook"]>; binding: import("./types.ts").HookBinding }
+    {
+      handle: ReturnType<Declaration["hook"]>;
+      binding: import("./types.ts").HookBinding;
+    }
   >();
   #next = 0;
 
@@ -82,6 +92,7 @@ export class Scope {
     readonly revision: ScopeRevision,
     readonly declaration: Declaration,
     readonly service: string | null,
+    readonly stateService?: string,
   ) {
     this.id = declaration.environment.id;
     const parent = service === null ? undefined : declaration.environment.orb.scope;
@@ -94,6 +105,8 @@ export class Scope {
     let ended: AbortController | undefined;
     let cancelled = false;
     const signal = authoritySignal(authority);
+    // Keep the admitted root's signal through physical completion, including after logical cleanup.
+    const issued = "context" in authority && signal ? { ...authority, signal } : authority;
     return {
       cancel: () => {
         if (cancelled) return;
@@ -105,11 +118,11 @@ export class Scope {
         if ("context" in authority) authority.context.check();
         if ("signal" in authority) checkSignal(authority.signal);
       },
-      sync: (request) => this.sync(request, authority),
+      sync: (request) => this.sync(request, issued),
       async: (request) => {
         if (cancelled) return Promise.reject(scopeEnded);
         ended ??= new AbortController();
-        return this.async(request, authority, ended.signal);
+        return this.async(request, issued, ended.signal);
       },
       deliver: (request, value, publish) => {
         let accepted = false;
@@ -175,18 +188,27 @@ export class Scope {
    * guest already retains the current revision, only the identity crosses back; the protected value
    * is omitted because a revision never names two different values.
    */
-  private snapshot(value: unknown, object: number, known?: string): unknown {
+  private snapshot(value: unknown, object: number, known?: string) {
     const snapshot = this.declaration.session.snapshot(object);
     return snapshot.revision === known
       ? { revision: snapshot.revision, version: snapshot.version }
       : { value, revision: snapshot.revision, version: snapshot.version };
   }
 
+  /** Read an authoritative cursor using the kernel object identity, never a table handle. */
+  private cursor(): { owner: string; revision: string } {
+    const object = this.declaration.environment.object!.id;
+    return {
+      owner: String(object),
+      revision: this.declaration.session.snapshot(object).revision,
+    };
+  }
+
   /** Service synchronous requests against one immutable authority selected by the host callback. */
   private sync(request: HostRequest, authority: Authority): unknown {
     if (request.operation === "console")
       throw new Error("Console records are consumed by the interpreter port");
-    if ("validation" in authority && request.operation !== "state.read")
+    if ("validation" in authority && !["state.read", "state.current"].includes(request.operation))
       throw new Error("Validators may only read retained state");
     if (!survivesCancellation(request)) {
       if ("context" in authority) authority.context.check();
@@ -207,22 +229,78 @@ export class Scope {
       case "state.declare": {
         const declaration = this.factory(authority);
         const id = this.allocate();
-        const state = declaration.state(request.initial, { version: request.version });
+        const typed =
+          this.stateService === undefined
+            ? undefined
+            : this.revision.states?.get(this.stateService);
+        if (request.binding !== undefined && request.binding !== typed?.binding.binding)
+          throw new Error("State binding is not the checked state role of this service");
+        if (typed && typed.binding.version !== request.version)
+          throw new Error("State version differs from the checked state role");
+        const state = declaration.state(typed ? typed.domain(request.initial) : request.initial, {
+          version: request.version,
+          ...(typed ? { schema: typed.binding.schema } : {}),
+        });
+        if (typed) this.typedStates.set(id, typed);
         this.states.set(id, state);
         if (request.validate !== null) this.validators.push(request.validate);
         return id;
       }
       case "state.read": {
-        // Ownership and the state's lifetime are checked even when its value is not resent.
+        // Check ownership and lifetime even when an unchanged value does not cross the boundary.
         const selected = this.selected(request.scope);
-        return selected.snapshot(
-          this.handle(selected.states, request.id, "state").value,
+        const value = this.handle(selected.states, request.id, "state").value;
+        const snapshot = selected.snapshot(
+          value,
           selected.declaration.environment.object!.id,
           request.known,
         );
+        const typed = selected.typedStates.get(request.id);
+        return {
+          ...snapshot,
+          ...(typed
+            ? {
+                owner: selected.cursor().owner,
+                ...(Object.hasOwn(snapshot, "value") ? { value: typed.wire(value) } : {}),
+              }
+            : {}),
+        };
+      }
+      case "state.current": {
+        const selected = this.selected(request.scope);
+        void selected.handle(selected.states, request.id, "state").value;
+        return selected.cursor();
+      }
+      case "state.apply": {
+        const selected = this.selected(request.scope);
+        const state = this.handle(selected.states, request.id, "state");
+        const typed = this.handle(selected.typedStates, request.id, "typed state");
+        const retained = () => ({
+          tag: "retained",
+          val: { cursor: selected.cursor(), value: typed.wire(state.value) },
+        });
+        if (selected.cursor().owner !== request.expected.owner) return retained();
+        // Logical root cleanup can precede physical completion; a cancelled callback only reads.
+        if (authoritySignal(authority)?.aborted) return retained();
+        try {
+          state.updateAt(this.context(authority), request.expected.revision, (current) =>
+            typed.apply(current, request.change),
+          );
+          return { tag: "stored", val: selected.cursor() };
+        } catch (error) {
+          if (
+            isDescriptor(error) &&
+            (error.code === Code.Cancelled ||
+              (error.code === Code.Conflict && error.reason === Reason.StateRevision))
+          )
+            return retained();
+          throw error;
+        }
       }
       case "state.update": {
         const selected = this.selected(request.scope);
+        if (selected.typedStates.has(request.id))
+          throw new Error("Typed state requires a revision-checked patch");
         const state = this.handle(selected.states, request.id, "state");
         const value = state.update(this.context(authority), () => request.value);
         return selected.snapshot(value, selected.declaration.environment.object!.id);
@@ -255,7 +333,12 @@ export class Scope {
       case "reference.state": {
         const reference = this.reference(request, authority).reference;
         const record = this.declaration.session.handles.reference(reference);
-        return this.snapshot(reference.state.value, record.object, request.known);
+        const snapshot = this.snapshot(reference.state.value, record.object, request.known);
+        return {
+          ...snapshot,
+          ...(Object.hasOwn(snapshot, "value") ? { value: portableState(snapshot.value) } : {}),
+          portable: true,
+        };
       }
       case "resource.declare": {
         const declaration = this.factory(authority);

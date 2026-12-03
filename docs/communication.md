@@ -37,6 +37,10 @@ The default JSON codec uses explicit tags for BigInt and bytes.
 Use JS `BigInt` for integers outside the safe `Number` range.
 Rust provides `codec::Integer` for portable decimal integers.
 The optional `@syntropika/tembra-sdk/msgpack` codec preserves BigInts with an extension type.
+Typed WIT state observations also use an explicit tag for finite floating-point values such as
+`1e20` that lie outside the safe integer range. Clients still receive `number` for WIT floats
+and `bigint` for WIT 64-bit integers. Custom codecs receive the original domain values.
+Ordinary untyped numbers outside the safe integer range remain refused by the JSON codec.
 Binary encoding alone does not fix numeric precision.
 Provide a custom codec for other data types.
 

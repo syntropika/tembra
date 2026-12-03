@@ -30,6 +30,14 @@ impl Reference {
         Ok((snapshot, self.host.portable_value(snapshot.value)?))
     }
 
+    /// Whether this live reference observes a schema-driven portable state boundary.
+    pub fn state_is_typed(&self) -> Result<bool> {
+        if self.status()? != core::Status::Live {
+            return Err(Error::invalid(Reason::NotReady, "reference is not live"));
+        }
+        self.host.kernel().state_is_typed(self.object)
+    }
+
     /// Read this reference's kernel identity.
     pub fn id(&self) -> core::Id {
         self.id

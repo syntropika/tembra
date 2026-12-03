@@ -109,6 +109,7 @@ impl Host {
                     gate: None,
                     min_version: code_version,
                     state: None,
+                    state_schema: None,
                     dependencies: BTreeSet::new(),
                 },
             );

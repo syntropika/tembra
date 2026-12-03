@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createHost, directoryFilesystem } from "../dist/node.js";
 import { signature } from "../dist/runtime/adapters.js";
+import { verifyTypedState } from "./component-state-scenario.mjs";
 import { dependencies } from "./component-dependencies.mjs";
 
 // The no-std probe component imports WASI 0.3 through its generated WIT bindings.
@@ -203,6 +204,12 @@ async function inAdapter(directory, bytes, script, ...args) {
   const { prepareBrowserComponent } = await import("../dist/tooling/index.js");
   const digest = createHash("sha256").update(bytes).digest("hex");
   const adapter = await prepareBrowserComponent(bytes, digest, path.join(directory, "adapter"));
+  // An artifact directory may sit inside another checkout with the same package name.
+  // Give the scratch adapter its own package scope before resolving the explicit SDK link.
+  await writeFile(
+    path.join(directory, "package.json"),
+    JSON.stringify({ private: true, type: "module" }),
+  );
   await mkdir(path.join(directory, "node_modules/@syntropika"), { recursive: true });
   await symlink(
     path.resolve(import.meta.dirname, ".."),
@@ -412,5 +419,19 @@ test(
         assert.deepEqual(quarantined, { ...trap, reason: "wasm_executor_quarantined" });
       }
       assert.equal(adapted[0].message, `component trap: ${refusal}`);
+    }),
+);
+
+test(
+  "typed state keeps exact values, patches, observers and reload in both executors",
+  { skip: missing("TEMBRA_WASM_TYPED_STATE"), timeout: 120000 },
+  () =>
+    scratch(async (directory) => {
+      const bytes = new Uint8Array(await readFile(process.env.TEMBRA_WASM_TYPED_STATE));
+      const identity = JSON.parse(new binding.NodeArtifact(bytes).description());
+      await verifyTypedState(createHost(), bytes, identity.name);
+      assert.deepEqual(await inAdapter(directory, bytes, "component-state-adapter.mjs"), [
+        { ok: true },
+      ]);
     }),
 );

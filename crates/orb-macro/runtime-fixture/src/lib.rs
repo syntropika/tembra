@@ -5,6 +5,10 @@
 #![cfg_attr(all(target_arch = "wasm32", feature = "no-std"), no_std)]
 extern crate alloc;
 
+#[cfg(feature = "typed-state")]
+#[path = "../../native-fixture/src/typed_state.rs"]
+mod typed_state;
+
 #[cfg(feature = "rpc-provider")]
 #[path = "../../native-fixture/src/rpc_provider.rs"]
 mod rpc_provider;

@@ -69,6 +69,7 @@ impl PreparedContract {
             }).collect::<Vec<_>>(),
             "javascriptNames": names,
             "references": self.references(),
+            "states": self.states(),
         })
     }
 }

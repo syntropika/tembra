@@ -279,7 +279,7 @@ fn the_crate_option_names_the_facade_dependency() {
         "bitflags_path : \"::sdk::__wit_bindgen::rt::bitflags\"",
         ":: sdk :: __host !",
         ":: sdk :: __guest ! { pub use self :: tembra :: guest :: context ; }",
-        "exports :: tembra :: guest :: state_init",
+        "exports :: example :: counter :: state_counter_init",
     ] {
         assert!(renamed.contains(expected), "{expected}\n{renamed}");
     }
@@ -603,19 +603,22 @@ const COUNTER: &str = "mod tally {
 fn a_validated_state_declares_so_and_updates_fallibly() {
     let module = expanded("example:counter@1.0.0", COUNTER);
     let generated = tokens(&module);
-    assert!(generated.contains("validated : true"), "{generated}");
-    assert!(generated.contains("value . validate () ? ;"), "{generated}");
-    assert!(
-        generated.contains("Ok (state) => state . validate () ,"),
-        "{generated}"
-    );
+    assert!(generated.contains("self . validate () ? ;"), "{generated}");
+    assert!(generated.contains("fn validate (value :"), "{generated}");
     assert!(!generated.contains("# [validate]"), "{generated}");
-    assert!(
-        wit(&module).contains("add: func(by: s64) -> result<count, string>;"),
-        "{}",
-        wit(&module)
+    let text = wit(&module);
+    for expected in [
+        "add: func(by: s64) -> result<count, string>;",
+        "interface state-counter-init",
+        "validate: func(value: value) -> result<_, string>;",
+    ] {
+        assert!(text.contains(expected), "{expected}\n{text}");
+    }
+    let role: serde_json::Value = serde_json::from_str(&manifest(&module).unwrap()).unwrap();
+    assert_eq!(
+        role["states"]["example:counter/counter@1.0.0"]["version"],
+        1
     );
-    // The marked function may have any name and stay private.
     let renamed = tokens(&expanded(
         "example:counter@1.0.0",
         &COUNTER.replace(
@@ -623,27 +626,14 @@ fn a_validated_state_declares_so_and_updates_fallibly() {
             "fn non_negative(&self) -> Result<(), String>",
         ),
     ));
-    assert!(renamed.contains("validated : true"), "{renamed}");
-    assert!(renamed.contains("value . non_negative () ? ;"), "{renamed}");
-    assert!(
-        renamed.contains("Ok (state) => state . non_negative () ,"),
-        "{renamed}"
-    );
-    // Without the marker, `validate` is an ordinary function: a reload still reads the inherited
-    // value as the state's type, and runs no rule.
+    assert!(renamed.contains("self . non_negative () ? ;"), "{renamed}");
     let plain = tokens(&expanded(
         "example:counter@1.0.0",
         &COUNTER.replace("#[validate]\n", ""),
     ));
-    assert!(plain.contains("validated : true"), "{plain}");
-    assert!(!plain.contains("validated : false"), "{plain}");
-    assert!(
-        plain.contains("\"example:counter/counter@1.0.0\" => match :: serde_json :: from_str :: < counter :: Count > (& value) { :: core :: result :: Result :: Ok (_) => :: core :: result :: Result :: Ok (()) , :: core :: result :: Result :: Err (error) =>"),
-        "{plain}"
-    );
     assert!(plain.contains("pub fn validate (& self)"), "{plain}");
-    assert!(!plain.contains("value . validate ()"), "{plain}");
-    assert!(!plain.contains("state . validate ()"), "{plain}");
+    assert!(!plain.contains("self . validate () ? ;"), "{plain}");
+    assert!(plain.contains("NativeState for Count"), "{plain}");
     for wrong in [
         "pub fn validate(&mut self) -> Result<(), String>",
         "pub fn validate(&self) -> bool",
@@ -657,10 +647,7 @@ fn a_validated_state_declares_so_and_updates_fallibly() {
     }
     let error = refused(
         "example:counter@1.0.0",
-        &COUNTER.replace(
-            "#[validate]\n            pub fn validate",
-            "#[validate]\n            pub fn other(&self) -> Result<(), String> { Ok(()) }\n            #[validate]\n            pub fn validate",
-        ),
+        &COUNTER.replace("#[validate]\n            pub fn validate", "#[validate]\n            pub fn other(&self) -> Result<(), String> { Ok(()) }\n            #[validate]\n            pub fn validate"),
     );
     assert!(
         error.contains("two functions marked #[validate]"),
@@ -668,31 +655,37 @@ fn a_validated_state_declares_so_and_updates_fallibly() {
     );
 }
 
-/// A value whose JSON would not read back as the state, a NaN float for one, never reaches the
-/// kernel: `update` checks the round trip first and a refusal leaves the stored value in place,
-/// answered like the rule's own when the state has one and trapping otherwise; the declaration
-/// checks the initial value the same way.
+/// Structural state codecs reject nonfinite floats and normalize zero before storage.
 #[test]
 fn a_state_json_cannot_hold_is_never_stored() {
-    let validated = tokens(&expanded("example:counter@1.0.0", COUNTER));
-    for expected in [
-        "value . validate () ? ; __tembra_state :: update (& value , \"Count\") }",
-        "initial : __tembra_state :: initial (& < counter :: Count as :: core :: default :: Default > :: default () , \"Count\") ,",
-        "let json = storable (value , name) ? ; Ok (parse (& super :: tembra :: guest :: state :: update (& json)))",
-        "match :: serde_json :: from_str :: < T > (& json) { Ok (_) => Ok (json) , Err (error) => Err (format ! (",
-        "Err (refusal) => panic ! (\"{}\" , refusal) ,",
-    ] {
-        assert!(validated.contains(expected), "{expected}\n{validated}");
-    }
-    assert!(!validated.contains("to_json"), "{validated}");
-    let plain = tokens(&expanded(
+    let module = expanded(
         "example:counter@1.0.0",
-        &COUNTER.replace("#[validate]\n", ""),
-    ));
-    assert!(
-        plain.contains("change (& mut value) ; match __tembra_state :: update (& value , \"Count\") { :: core :: result :: Result :: Ok (stored) => stored , :: core :: result :: Result :: Err (refusal) => :: core :: panic ! (\"{}\" , refusal) , }"),
-        "{plain}"
+        "mod tally {
+        pub mod counter {
+            #[state] #[derive(Default)] pub struct Count { pub amount: f64 }
+            #[service] pub struct Counter;
+            impl Counter { pub fn amount() -> f64 { Count::read().amount } }
+        }
+    }",
     );
+    let generated = tokens(&module);
+    for expected in [
+        "typed state cannot store NaN or infinite floats",
+        "is_finite",
+        "number == 0.0",
+        "__tembra_state_counter_encode",
+    ] {
+        assert!(generated.contains(expected), "{expected}\n{generated}");
+    }
+    for obsolete in [
+        "storable",
+        "DeserializeOwned",
+        ":: serde :: Serialize",
+        "serde_json :: from_str",
+    ] {
+        assert!(!generated.contains(obsolete), "{obsolete}\n{generated}");
+    }
+    assert!(wit(&module).contains("amount: f64"));
 }
 
 /// A marker goes on a function of a struct of its kind, in an inherent impl block, and a
@@ -3819,7 +3812,7 @@ fn the_constructor_is_the_marked_function_not_the_one_named_new() {
     }
 }
 
-/// A state no method mentions stays the author's struct, as written, and out of the WIT.
+/// A state has an independent WIT schema while its Rust type stays the author's.
 #[test]
 fn a_state_enters_the_wit_only_when_a_method_mentions_it() {
     let module = expanded(
@@ -3834,7 +3827,17 @@ fn a_state_enters_the_wit_only_when_a_method_mentions_it() {
             }
         }",
     );
-    assert!(!wit(&module).contains("record"), "{}", wit(&module));
+    assert!(
+        wit(&module).contains("interface state-pinned"),
+        "{}",
+        wit(&module)
+    );
+    assert!(
+        wit(&module).contains("record value {\n    total: s64,"),
+        "{}",
+        wit(&module)
+    );
+    assert!(!wit(&module).contains("record balance"), "{}", wit(&module));
     let generated = tokens(&module);
     assert!(
         generated.contains("pub struct Balance { pub total : i64 }"),
@@ -3844,9 +3847,7 @@ fn a_state_enters_the_wit_only_when_a_method_mentions_it() {
     assert!(!generated.contains("pub use exports :: example :: ledger :: pinned :: { Balance }"));
 }
 
-/// A state that stays out of the WIT, and every type of the module its fields reach that stays out
-/// too, is the author's as written: the macro adds no serde derive to any of them, whose derives
-/// the author writes. A type a method mentions enters the WIT.
+/// Structural state schemas preserve all author types and serialization attributes as written.
 #[test]
 fn the_types_a_state_out_of_the_wit_reaches_stay_as_written() {
     let module = expanded(
@@ -3901,7 +3902,7 @@ fn only_a_type_that_enters_the_wit_needs_a_wit_spelling() {
                 pub mod vault {{
                     use super::{{Banner, Digest, Shape}};
                     #[state]
-                    pub struct Sealed {{ pub digest: [u8; 4], pub shape: Shape }}
+                    pub struct Sealed {{ pub count: u32 }}
                     #[service]
                     pub struct Vault;
                     impl Vault {{ pub fn get() -> {returned} {{ todo!() }} }}
@@ -3910,14 +3911,19 @@ fn only_a_type_that_enters_the_wit_needs_a_wit_spelling() {
         )
     };
     let kept = expanded("example:vault@1.0.0", &module("u32"));
-    assert_eq!(
-        wit(&kept),
-        "package example:vault@1.0.0;\n\ninterface vault {\n  get: func() -> u32;\n}\n\nworld safe {\n  import tembra:guest/state@1.0.0;\n  export tembra:guest/state-init@1.0.0;\n  import tembra:guest/resources@1.0.0;\n  export tembra:guest/resources-init@1.0.0;\n  export vault;\n}\n"
-    );
+    let text = wit(&kept);
+    for expected in [
+        "get: func() -> u32;",
+        "interface state-vault",
+        "import tembra:guest/resources@1.0.0;",
+    ] {
+        assert!(text.contains(expected), "{expected}\n{text}");
+    }
+    assert!(!text.contains("record digest"), "{text}");
     let generated = tokens(&kept);
     for expected in [
         "pub struct Digest { pub bytes : [u8 ; 32] }",
-        "pub struct Sealed { pub digest : [u8 ; 4] , pub shape : Shape }",
+        "pub struct Sealed { pub count : u32 }",
         "pub enum Shape { Circle { radius : u32 } , Rectangle (u32 , u32) }",
         "pub struct Banner { pub text : & 'static str }",
     ] {
@@ -4576,13 +4582,7 @@ fn modules_of_one_name_under_cfg_are_each_read_as_their_own() {
     }
 }
 
-/// A state's `Default`, its initial value, and serde's traits, which keep it as JSON, are the
-/// author's: the macro writes no `Default` and no serde derive, only an assertion that the state
-/// implements the three traits, on the state's name, where rustc reports a missing one; it names
-/// the state as `Self` in the state's impl, so a path rustc refuses is reported once. A state
-/// that enters the WIT stays the author's struct, with its derive of `Default`, under another name
-/// too, `SmartDefault` or `Derivative` with `#[derivative(Default)]`. An impl the author writes
-/// under `#[cfg(..)]` is the compiler's to evaluate, so the macro refuses none.
+/// State initialization uses the author's Default, while structural codecs need no Serde traits.
 #[test]
 fn a_states_default_and_serde_derives_are_the_authors() {
     let state = |attributes: &str, extra: &str, returned: &str| {
@@ -4600,11 +4600,6 @@ fn a_states_default_and_serde_derives_are_the_authors() {
             }}"
         )
     };
-    let asserted = |path: &str| {
-        format!(
-            "impl {path} {{ # [allow (dead_code)] const __TEMBRA_STATE : () = {{ fn state < T > () where T : :: core :: default :: Default + :: serde :: Serialize + :: serde :: de :: DeserializeOwned , {{ }} let _ = state :: < Self > ; }} ;"
-        )
-    };
     let written = "impl :: core :: default :: Default for";
     for attributes in [
         "#[derive(Default, serde::Serialize, serde::Deserialize)]",
@@ -4615,10 +4610,7 @@ fn a_states_default_and_serde_derives_are_the_authors() {
                 "example:ledger@1.0.0",
                 &state(attributes, "", returned),
             ));
-            assert!(
-                generated.contains(&asserted("pinned :: Balance")),
-                "{generated}"
-            );
+            assert!(generated.contains("NativeState for Balance"), "{generated}");
             assert!(!generated.contains(written), "{generated}");
             assert!(!generated.contains("# [derive (:: serde"), "{generated}");
         }
@@ -4667,19 +4659,22 @@ fn a_states_default_and_serde_derives_are_the_authors() {
             )),
             "{entered}"
         );
-        assert!(
-            entered.contains(&asserted("pinned :: Balance")),
-            "{entered}"
-        );
-        for unexpected in [written, "additional_type_attributes", "pub use exports"] {
+        assert!(entered.contains("NativeState for Balance"), "{entered}");
+        for unexpected in [written, "pub use exports"] {
             assert!(!entered.contains(unexpected), "{unexpected}\n{entered}");
         }
     }
-    // Each of two states of one name is asserted through its own path.
-    let generated = tokens(&expanded("example:ledger@1.0.0", LEDGER));
-    for path in ["pinned :: Balance", "passing :: Balance"] {
-        assert!(generated.contains(&asserted(path)), "{path}\n{generated}");
-    }
+    // Independent scoped states can retain the same author identifier.
+    let module = expanded("example:ledger@1.0.0", LEDGER);
+    let generated = tokens(&module);
+    assert_eq!(
+        generated.matches("NativeState for Balance").count(),
+        2,
+        "{generated}"
+    );
+    let text = wit(&module);
+    assert!(text.contains("interface state-pinned"), "{text}");
+    assert!(text.contains("interface state-passing"), "{text}");
     assert!(!generated.contains(written), "{generated}");
 }
 
@@ -4789,8 +4784,7 @@ fn a_derived_hooks_input_resolves_as_a_signatures_name() {
 }
 
 /// A state's fields and the module types they reach name their types through forms the macro
-/// follows: a glob import or a `crate::` path there is refused with how to name the type, as the
-/// macro gives the types a state reaches what serde needs, and the `use` by name expands.
+/// follows: a glob import or a `crate::` path is refused, while an explicit named import expands.
 #[test]
 fn a_state_names_its_types_through_forms_the_macro_follows() {
     let ledger = |uses: &str, field: &str| {
@@ -5366,21 +5360,33 @@ const LEDGER: &str = "mod ledger {
 }";
 
 /// A sub-module groups a service with its state: the state belongs to its module's service, two
-/// states of two modules may share a name when they stay out of the WIT, a type's conversions are
+/// states of two modules may share a name in independent state schemas, a type's conversions are
 /// generated where the author declared it, and the bridges in the service's module, naming the Orb
 /// module through `super::`.
 #[test]
 fn sub_modules_group_a_service_with_its_state() {
     let module = expanded("example:ledger@1.0.0", LEDGER);
+    let text = wit(&module);
+    for expected in [
+        "interface pinned",
+        "record balance",
+        "interface passing",
+        "interface state-pinned",
+        "interface state-passing",
+        "import state-pinned;",
+        "import state-passing;",
+    ] {
+        assert!(text.contains(expected), "{expected}\n{text}");
+    }
+    let role: serde_json::Value = serde_json::from_str(&manifest(&module).unwrap()).unwrap();
+    assert_eq!(role["states"].as_object().unwrap().len(), 2);
     assert_eq!(
-        wit(&module),
-        "package example:ledger@1.0.0;\n\n/// A ledger pinned until the host closes.\ninterface pinned {\n  /// The balance of a pinned ledger object.\n  record balance {\n    total: s64,\n  }\n  /// Add to the balance and return it.\n  add: func(amount: s64) -> balance;\n}\n\ninterface passing {\n  add: func(amount: s64) -> s64;\n}\n\nworld ledger {\n  import tembra:guest/state@1.0.0;\n  export tembra:guest/state-init@1.0.0;\n  export pinned;\n  export passing;\n}\n"
+        role["states"]["example:ledger/pinned@1.0.0"]["binding"],
+        "example:ledger/state-pinned@1.0.0"
     );
     assert_eq!(
-        manifest(&module).as_deref(),
-        Some(
-            r#"{"contributes":{},"declares":{},"services":{"example:ledger/pinned@1.0.0":{"lifetime":"host","linger_ms":0}}}"#
-        )
+        role["services"]["example:ledger/pinned@1.0.0"]["lifetime"],
+        "host"
     );
     let generated = tokens(&module);
     for expected in [
@@ -5388,12 +5394,8 @@ fn sub_modules_group_a_service_with_its_state() {
         "impl super :: exports :: example :: ledger :: pinned :: Guest for super :: __TembraExports { fn add (amount : i64) -> super :: exports :: example :: ledger :: pinned :: Balance { :: core :: convert :: Into :: into (Pinned :: add (amount)) } }",
         "impl super :: exports :: example :: ledger :: passing :: Guest for super :: __TembraExports { fn add (amount : i64) -> i64 { Passing :: add (amount) } }",
         "pub struct Balance { pub total : i64 }",
-        "impl pinned :: Balance {",
-        "impl passing :: Balance {",
         "< pinned :: Balance as :: core :: default :: Default > :: default ()",
         "< passing :: Balance as :: core :: default :: Default > :: default ()",
-        "\"example:ledger/pinned@1.0.0\" => :: core :: option :: Option :: Some (",
-        "\"example:ledger/passing@1.0.0\" => :: core :: option :: Option :: Some (",
     ] {
         assert!(generated.contains(expected), "{expected}\n{generated}");
     }
@@ -5476,19 +5478,17 @@ fn the_owner_is_the_service_of_the_nearest_services_module() {
     for expected in [
         "interface passing {\n  resource receipt {\n    total: func() -> s64;\n  }\n  add: func(amount: s64) -> receipt;\n}\n",
         "interface pinned {\n  count: func() -> u32;\n}\n",
-        "  import tembra:guest/state@1.0.0;\n",
+        "  import state-passing;\n",
     ] {
         assert!(text.contains(expected), "{expected}\n{text}");
     }
     let generated = tokens(&module);
     assert!(
-        generated
-            .contains("\"example:ledger/passing@1.0.0\" => :: core :: option :: Option :: Some ("),
+        generated.contains("state_passing_init :: Guest"),
         "{generated}"
     );
     assert!(
-        !generated
-            .contains("\"example:ledger/pinned@1.0.0\" => :: core :: option :: Option :: Some ("),
+        !generated.contains("state_pinned_init :: Guest"),
         "{generated}"
     );
 }
@@ -6453,7 +6453,11 @@ fn a_state_holding_no_consumed_type_asks_the_bindings_for_no_derive() {
     )
     .unwrap_or_else(|error| panic!("{error}"));
     let generated = tokens(&module);
-    for unexpected in ["additional_derives", "additional_type_attributes"] {
+    for unexpected in [
+        "additional_derives",
+        ":: serde :: Serialize",
+        ":: serde :: Deserialize",
+    ] {
         assert!(!generated.contains(unexpected), "{unexpected}\n{generated}");
     }
     // Without a state the bindings derive nothing more, and nothing is left out.
@@ -6700,11 +6704,27 @@ fn generated_code_names_prelude_items_by_their_paths() {
     assert!(found.is_empty(), "{found:?}\n{}", tokens(&module));
     let generated = tokens(&module);
     for expected in [
+        "super :: example :: keeper :: state_keeper as bindings",
+        "exports :: example :: keeper :: state_keeper_init :: Guest",
+    ] {
+        assert!(generated.contains(expected), "{expected}\n{generated}");
+    }
+    assert!(
+        !generated.contains("exports :: example :: ledger :: state_keeper_init"),
+        "{generated}"
+    );
+    let roles: serde_json::Value = serde_json::from_str(&manifest(&module).unwrap()).unwrap();
+    assert_eq!(
+        roles["states"]["example:ledger/book@1.0.0"]["binding"],
+        "example:keeper/state-keeper@1.0.0"
+    );
+
+    for expected in [
         "fn find (label : __tembra_alloc :: string :: String) -> :: core :: option :: Option < i64 >",
         "fn check (amount : i64) -> :: core :: result :: Result < i64 , __tembra_alloc :: string :: String >",
         ":: core :: result :: Result :: Ok (item) => :: core :: result :: Result :: Ok (:: core :: convert :: Into :: into (item))",
-        "-> :: core :: option :: Option < exports :: tembra :: guest :: state_init :: Declaration >",
-        "pub fn update (change : impl :: core :: ops :: FnOnce (& mut Self) ,) -> :: core :: result :: Result < Self , __tembra_state :: String >",
+        "fn validate (value :",
+        "pub fn update (change : impl :: core :: ops :: FnOnce (& mut Self)) -> :: core :: result :: Result < Self , __tembra_state :: String >",
         "if let :: core :: option :: Option :: Some (value) = __TEMBRA_RESOURCE_COUNTS . close ()",
     ] {
         assert!(generated.contains(expected), "{expected}\n{generated}");
@@ -7732,7 +7752,7 @@ fn the_factory_of_its_service_declares_a_state_natively() {
     let ledger = native(&module, &["ledger"]);
     for expected in [
         format!("pub (crate) fn __tembra_service_ledger (orb : & str) -> :: tembra :: Service < (() , {stated}) >"),
-        "| declaration | { let state = self :: super :: __tembra_state :: declare :: < super :: ledger :: Total > (& declaration , 1u32 , \"Total\" , | _ : & super :: ledger :: Total | :: core :: result :: Result :: Ok (()) ,) ? ; :: core :: result :: Result :: Ok ((() , state)) }".to_owned(),
+        "| declaration | { let state = self :: super :: __tembra_state :: declare :: < super :: ledger :: Total > (& declaration , self :: super :: __TEMBRA_CONTRACT , \"example:book/ledger@1.0.0\" , \"example:book/state-ledger@1.0.0\" , \"example:book/state-ledger-init@1.0.0\" , 1u32 , \"Total\" ,) ? ; :: core :: result :: Result :: Ok ((() , state)) }".to_owned(),
         format!(". method_with (\"count\" , move | __tembra_object : :: std :: rc :: Rc < (() , {stated}) > , __tembra_context : :: tembra :: Context , () : () | self :: super :: __tembra_state :: scoped (__tembra_context . clone () , __tembra_object . 1 . clone () , async move {{ __tembra_context . check () ? ; :: core :: result :: Result :: Ok (Ledger :: count ()) }}) , __TEMBRA_CODEC_COUNT ,)"),
         format!(". payload_method (\"issue\" , move | __tembra_object : :: std :: rc :: Rc < (() , {stated}) > , __tembra_context : :: tembra :: Context , mut __tembra_payload : :: tembra :: portable :: Payload | self :: super :: __tembra_state :: scoped (__tembra_context . clone () , __tembra_object . 1 . clone () , async move {{"),
         format!(", | object : & (() , {stated}) | object . 1 . clone ())"),
@@ -7752,7 +7772,7 @@ fn the_factory_of_its_service_declares_a_state_natively() {
     let notes = native(&module, &["notes"]);
     for expected in [
         format!("-> :: tembra :: Service < (Notes , {stated}) >"),
-        "move | declaration | { let state = self :: super :: __tembra_state :: declare :: < super :: notes :: kept :: Kept > (& declaration , 2u32 , \"Kept\" , | state : & super :: notes :: kept :: Kept | state . bounded () ,) ? ; :: core :: result :: Result :: Ok ((Notes :: create (& inputs , & declaration) ? , state)) }".to_owned(),
+        "move | declaration | { let state = self :: super :: __tembra_state :: declare :: < super :: notes :: kept :: Kept > (& declaration , self :: super :: __TEMBRA_CONTRACT , \"example:book/notes@1.0.0\" , \"example:book/state-notes@1.0.0\" , \"example:book/state-notes-init@1.0.0\" , 2u32 , \"Kept\" ,) ? ; :: core :: result :: Result :: Ok ((Notes :: create (& inputs , & declaration) ? , state)) }".to_owned(),
         format!(". method_with (\"title\" , move | __tembra_object : :: std :: rc :: Rc < (Notes , {stated}) > , __tembra_context : :: tembra :: Context , () : () | self :: super :: __tembra_state :: scoped (__tembra_context . clone () , __tembra_object . 1 . clone () , async move {{ __tembra_context . check () ? ; :: core :: result :: Result :: Ok (Notes :: title (& __tembra_object . 0)) }}) , __TEMBRA_CODEC_TITLE ,)"),
         format!(". local_method (\"kept\" , move | __tembra_object : :: std :: rc :: Rc < (Notes , {stated}) > , __tembra_context : :: tembra :: Context , () : () | self :: super :: __tembra_state :: scoped (__tembra_context . clone () , __tembra_object . 1 . clone () , async move {{ __tembra_context . check () ? ; :: core :: result :: Result :: Ok (Notes :: kept ()) }}) ,)"),
     ] {
@@ -7760,17 +7780,17 @@ fn the_factory_of_its_service_declares_a_state_natively() {
     }
     let generated = tokens(&module);
     assert!(
-        generated.contains(":: tembra :: __guest ! { pub fn read < T : :: serde :: de :: DeserializeOwned > () -> T { parse (& super :: tembra :: guest :: state :: read ()) }"),
+        generated.contains("pub (crate) fn __tembra_state_guest_read () -> Self"),
         "{generated}"
     );
     let state = native(&module, &["__tembra_state"]);
     for expected in [
         "pub (crate) fn scoped < F : :: core :: future :: Future > (context : :: tembra :: Context , state : :: tembra :: State < :: tembra :: serde_json :: Value > , future : F ,) -> impl :: core :: future :: Future < Output = F :: Output > {",
-        "pub fn read < T : :: serde :: de :: DeserializeOwned > () -> T {",
-        "pub fn update < T : :: serde :: Serialize + :: serde :: de :: DeserializeOwned > (value : & T , name : & str ,) -> :: core :: result :: Result < T , String > {",
-        "let json = storable (value , name) ? ;",
-        "let state = declaration . state (kept (& json) , version , | _ | :: core :: result :: Result :: Ok (())) ? ;",
-        "declaration . validate_on_reload (move || {",
+        "pub fn read < T : NativeState > () -> T {",
+        "pub fn mutate < T : NativeState >",
+        "object . state . update_at",
+        ":: tembra :: TypedStateContract :: new",
+        "declaration . typed_state (initial , contract , | _ | :: core :: result :: Result :: Ok (())) ?",
     ] {
         assert!(state.contains(expected), "{expected}\n{state}");
     }
@@ -9814,13 +9834,8 @@ fn the_contract_is_written_into_the_crate_compiled_for_itself_alone() {
         std::fs::read_to_string(contract.join("tally.wit")).unwrap(),
         wit(&expanded)
     );
-    // The state imports the kernel's package, which goes to deps/, and the directory reads back
-    // as the contract, as a consumer's `wit = "../counter/contract"` reads it.
-    let deps: Vec<String> = std::fs::read_dir(contract.join("deps"))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
-    assert_eq!(deps, ["tembra-guest.wit"]);
+    // Structural state interfaces belong to this package and need no legacy guest dependency.
+    assert!(!contract.join("deps").exists());
     tembra_contracts::Contract::from_dir(&contract, Some("tally")).unwrap();
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -9884,8 +9899,8 @@ fn only_the_library_target_writes_the_contract() {
 
 /// A module that reads its consumed directory from every place the expansion reads it: an
 /// implemented interface and an imported one, a hook it contributes to, an interface imported by
-/// key, a type of an import in a derived signature and in a state, whose serde derives make the
-/// expansion read the WIT as the bindings do, and a WASI import, which nests the bundled packages.
+/// key, a type of an import in a derived signature, a local typed state, and a WASI import,
+/// which nests the bundled packages.
 /// The derived WIT is resolved as a contract once, which reads the directory as `cargo tembra
 /// build` reads it, for the checks of the signatures, of the roles and of the consumed copies of
 /// the bundled packages, for the signature of each service, and for what the native side requires
@@ -9933,7 +9948,7 @@ interface counter {
             pub mod keeper {
                 use super::{book, reports};
                 #[state]
-                pub struct Kept { pub total: i64, pub last: Option<reports::Report> }
+                pub struct Kept { pub total: i64, pub last: Option<i64> }
                 #[service(\"example:ledger/book@1.0.0\")]
                 pub struct Keeper;
                 impl Keeper { pub fn add(entry: book::Entry) -> u32 { 0 } }
@@ -9966,10 +9981,7 @@ interface counter {
         assert!(text.contains(expected), "{expected}\n{text}");
     }
     let generated = tokens(&module);
-    assert!(
-        generated.contains("additional_type_attributes : { \"example:ledger/reports@1.0.0/report\" : [# [derive (:: serde :: Serialize , :: serde :: Deserialize)]]"),
-        "{generated}"
-    );
+    assert!(!generated.contains(":: serde :: Serialize"), "{generated}");
     assert_eq!(
         (
             super::wit::DIRECTORY_PARSES.get() - directories,
@@ -10037,10 +10049,8 @@ interface counter {
 }
 
 /// A module whose expansion reads the bundled WASI packages in every place that reads them: a WASI
-/// import, which nests the packages it needs in the inline WIT, and a state holding a WASI record,
-/// which the expansion looks up in the bundled packages and whose bindings take serde's derives
-/// by its full name. A test build counts a parse of the bundled packages wherever the expansion
-/// parses them.
+/// import, which nests the packages it needs in the inline WIT, beside a local typed state.
+/// A test build counts a parse wherever the expansion reads the bundled packages.
 #[test]
 fn every_reader_of_the_bundled_packages_takes_them_parsed_once() {
     let options = Options {
@@ -10054,7 +10064,7 @@ fn every_reader_of_the_bundled_packages_takes_them_parsed_once() {
             pub mod clock {
                 use super::system_clock;
                 #[state]
-                pub struct Seen { pub last: Option<system_clock::Instant> }
+                pub struct Seen { pub last: Option<i64> }
                 #[service]
                 pub struct Clock;
                 impl Clock {
@@ -10064,10 +10074,7 @@ fn every_reader_of_the_bundled_packages_takes_them_parsed_once() {
         }",
     );
     let generated = tokens(&module);
-    assert!(
-        generated.contains("additional_type_attributes : { \"wasi:clocks/system-clock@0.3.0/instant\" : [# [derive (:: serde :: Serialize , :: serde :: Deserialize)]] } ,"),
-        "{generated}"
-    );
+    assert!(!generated.contains(":: serde :: Serialize"), "{generated}");
     assert_eq!(
         super::wasi::BUNDLED_PARSES.get() - bundled,
         1,
@@ -10168,4 +10175,271 @@ fn resource_context_and_transport_results_are_explicitly_native_only() {
                 .to_string();
         assert!(generated.contains(&refused), "{generated}");
     }
+}
+
+/// State-only values derive their field and patch schema without author serialization traits.
+#[test]
+fn typed_state_has_explicit_optional_and_sparse_list_changes() {
+    let module = expanded(
+        "example:typed-state@1.0.0",
+        "mod typed_state {
+            pub mod counter {
+                #[state] #[derive(Default)]
+                pub struct Count { pub note: Option<u64>, pub entries: Vec<u64> }
+                #[service] pub struct Counter;
+                impl Counter { pub fn count() -> u32 { Count::read().entries.len() as u32 } }
+            }
+        }",
+    );
+    let text = wit(&module);
+    for expected in [
+        "variant note-change { keep, set(option<u64>) }",
+        "record entries-entry { index: u32, value: u64 }",
+        "variant entries-change { keep, replace(list<u64>), update(list<entries-entry>) }",
+        "record cursor { owner: u64, revision: u64 }",
+        "variant commit { stored(cursor), retained(snapshot) }",
+        "apply: func(expected: cursor, change: patch) -> commit;",
+    ] {
+        assert!(text.contains(expected), "{expected}\n{text}");
+    }
+    let roles: serde_json::Value = serde_json::from_str(&manifest(&module).unwrap()).unwrap();
+    let state = &roles["states"]["example:typed-state/counter@1.0.0"];
+    assert_eq!(state["binding"], "example:typed-state/state-counter@1.0.0");
+    assert_eq!(
+        state["init"],
+        "example:typed-state/state-counter-init@1.0.0"
+    );
+    assert_eq!(state["version"], 1);
+    let generated = tokens(&module);
+    for obsolete in ["DeserializeOwned", ":: serde :: Serialize", "storable"] {
+        assert!(!generated.contains(obsolete), "{obsolete}\n{generated}");
+    }
+}
+
+/// Serde field renames and flattening remain author attributes and do not alter WIT state.
+#[test]
+fn serde_attributes_do_not_define_the_state_schema() {
+    let module = expanded(
+        "example:typed-state@1.0.0",
+        "mod typed_state {
+            #[derive(Default)] pub struct Detail { pub serial_number: u64 }
+            pub mod counter {
+                use super::Detail;
+                #[state] #[derive(Default)]
+                pub struct Count {
+                    #[serde(rename = \"unrelated\")] pub total_amount: u64,
+                    #[serde(flatten)] pub detail: Detail,
+                }
+                #[service] pub struct Counter;
+                impl Counter { pub fn count() -> u64 { Count::read().total_amount } }
+            }
+        }",
+    );
+    let text = wit(&module);
+    assert!(text.contains("total-amount: u64"), "{text}");
+    assert!(text.contains("detail: state-type-1"), "{text}");
+    assert!(text.contains("serial-number: u64"), "{text}");
+    assert!(!text.contains("unrelated"), "{text}");
+    let generated = tokens(&module);
+    assert!(generated.contains("serde (flatten)"), "{generated}");
+    assert!(
+        generated.contains("String :: from (\"totalAmount\")"),
+        "{generated}"
+    );
+}
+
+/// Unsupported or recursive state shapes fail while the macro derives their contract.
+#[test]
+fn typed_state_refuses_unrepresentable_shapes() {
+    for (field, message) in [
+        ("Vec<Count>", "typed state cannot contain recursive types"),
+        (
+            "Option<Option<u64>>",
+            "typed state cannot contain nested options",
+        ),
+        (
+            "std::collections::BTreeMap<String, u64>",
+            "`BTreeMap` is declared outside the Orb module",
+        ),
+        ("serde_json::Value", "free JSON are unsupported"),
+        ("u128", "typed state"),
+    ] {
+        let error = refused(
+            "example:typed-state@1.0.0",
+            &format!(
+                "mod typed_state {{ pub mod counter {{
+                #[state] pub struct Count {{ pub value: {field} }}
+                #[service] pub struct Counter;
+                impl Counter {{ pub fn count() -> u32 {{ 0 }} }}
+            }} }}"
+            ),
+        );
+        assert!(error.contains(message), "{field}: {error}");
+    }
+}
+
+/// WIT result values preserve their tags, optional payloads and empty result sides.
+#[test]
+fn typed_state_supports_result_payloads_and_unit_sides() {
+    for (field, expected) in [
+        (
+            "Result<Option<u64>, String>",
+            "outcome: result<option<u64>, string>",
+        ),
+        ("Result<(), String>", "outcome: result<_, string>"),
+        ("Result<u64, ()>", "outcome: result"),
+        ("Result<(), ()>", "outcome: result"),
+    ] {
+        let module = expanded(
+            "example:typed-state@1.0.0",
+            &format!(
+                "mod typed_state {{
+            pub mod counter {{
+                #[state] pub struct State {{ pub outcome: {field} }}
+                #[service] pub struct Counter;
+                impl Counter {{ pub fn count() -> u32 {{ 0 }} }}
+            }}
+        }}"
+            ),
+        );
+        let text = wit(&module);
+        assert!(text.contains(expected), "{field}: {expected}\n{text}");
+        let generated = tokens(&module);
+        assert!(
+            generated.contains("unknown state result case or invalid payload"),
+            "{field}\n{generated}"
+        );
+        assert!(!generated.contains("DeserializeOwned"), "{generated}");
+    }
+}
+
+/// Author validators see the canonical value once, after structural normalization.
+#[test]
+fn typed_state_validates_after_structural_encoding() {
+    let module = expanded("example:counter@1.0.0", COUNTER);
+    let generated = tokens(&module);
+    let initial = generated
+        .split("fn initial ()")
+        .nth(1)
+        .expect("typed initializer");
+    let encoded = initial
+        .find("__tembra_state_to_mirror")
+        .expect("encode initial state");
+    let canonical = initial
+        .find("__tembra_state_from_mirror")
+        .expect("decode canonical initial state");
+    let validated = initial
+        .find("__tembra_state_guest_validate")
+        .expect("validate canonical initial state");
+    assert!(encoded < canonical && canonical < validated, "{initial}");
+
+    let guest = generated
+        .split("pub (crate) fn __tembra_state_guest_update")
+        .nth(1)
+        .expect("typed guest update");
+    let encoded = guest
+        .find("let proposed = value . __tembra_state_to_mirror () ?")
+        .expect("encode candidate");
+    let validated = guest.find("Self :: __tembra_state_from_mirror (proposed . clone ()) . __tembra_state_guest_validate () ?").expect("validate canonical candidate");
+    let applied = guest.find("bindings :: apply").expect("apply typed patch");
+    assert!(encoded < validated && validated < applied, "{guest}");
+    assert_eq!(
+        guest[..applied]
+            .matches("__tembra_state_guest_validate")
+            .count(),
+        1,
+        "{guest}"
+    );
+    assert!(
+        !guest[..applied].contains("value . __tembra_state_guest_validate"),
+        "{guest}"
+    );
+
+    let native = native(&module, &["__tembra_state"]);
+    let mutate = native
+        .split("pub fn mutate")
+        .nth(1)
+        .expect("native mutation")
+        .split("pub (crate) fn declare")
+        .next()
+        .unwrap();
+    let encoded = mutate
+        .find("let candidate = value . encode () ?")
+        .expect("encode native candidate");
+    let validated = mutate
+        .find("T :: validate_value (& candidate) ?")
+        .expect("validate canonical candidate before checking call or cursor");
+    let applied = mutate
+        .find("object . state . update_at")
+        .expect("central native adoption");
+    assert!(encoded < validated && validated < applied, "{mutate}");
+    assert_eq!(mutate.matches("T :: validate_value").count(), 1, "{mutate}");
+    assert!(!mutate.contains("value . validate ()"), "{mutate}");
+    assert!(
+        mutate.contains("error . code == :: tembra :: core :: Code :: Cancelled"),
+        "{mutate}"
+    );
+    assert!(mutate.contains("error . code == :: tembra :: core :: Code :: Conflict && error . reason == :: tembra :: core :: Reason :: StateRevision . as_str ()"),"{mutate}");
+    assert!(
+        mutate.contains("return :: core :: result :: Result :: Err (error . to_string ())"),
+        "{mutate}"
+    );
+    assert!(!mutate.contains("Result :: Err (_)"), "{mutate}");
+    let declared = native
+        .split("pub (crate) fn declare")
+        .nth(1)
+        .expect("native declaration");
+    let encoded = declared
+        .find("let initial = initial . encode ()")
+        .expect("encode native initial state");
+    let validated = declared
+        .find("T :: validate_value (& initial)")
+        .expect("validate canonical initial state");
+    let declared_at = declared
+        .find("declaration . typed_state")
+        .expect("central schema-only validator");
+    assert!(encoded < validated && validated < declared_at, "{declared}");
+    assert!(declared.contains("declaration . typed_state (initial , contract , | _ | :: core :: result :: Result :: Ok (())) ?"),"{declared}");
+    let reload = declared
+        .split("declaration . validate_on_reload")
+        .nth(1)
+        .expect("separate retained business validator");
+    assert!(reload.contains("retained . value () ?"), "{reload}");
+    assert!(
+        reload.contains("T :: validate_value (value . as_ref ())"),
+        "{reload}"
+    );
+    assert!(reload.contains("\"state_validation\""), "{reload}");
+}
+
+/// A schema-only state does not copy a full candidate to run an absent business rule.
+#[test]
+fn typed_state_without_a_rule_omits_validation_copies() {
+    let module = expanded(
+        "example:counter@1.0.0",
+        "mod notebook {pub mod counter {#[state] pub struct Kept {pub rows: Vec<u64>} #[service] pub struct Counter; impl Counter {pub fn count()->u32 {0}}}}",
+    );
+    let generated = tokens(&module);
+    assert!(generated.contains("fn validate_value (value : & :: tembra :: serde_json :: Value) -> :: core :: result :: Result < () , :: std :: string :: String > { let _ = value ; :: core :: result :: Result :: Ok (()) }"),"{generated}");
+    let initial = generated
+        .split("fn initial ()")
+        .nth(1)
+        .expect("initializer")
+        .split("fn validate")
+        .next()
+        .unwrap();
+    assert!(!initial.contains("__tembra_state_from_mirror"), "{initial}");
+    let guest = generated
+        .split("pub (crate) fn __tembra_state_guest_update")
+        .nth(1)
+        .expect("guest update");
+    let before_apply = guest.split("bindings :: apply").next().unwrap();
+    assert!(
+        !before_apply.contains("Self :: __tembra_state_from_mirror (proposed . clone ())"),
+        "{before_apply}"
+    );
+    assert!(
+        !before_apply.contains("__tembra_state_guest_validate"),
+        "{before_apply}"
+    );
 }

@@ -48,12 +48,12 @@ host = ["dep:tembra-runtime"]
 # Guest crates enable macros without linking the application's host implementation. The feature
 # brings the wit-bindgen the generated bindings use: the macro follows the rules of one version,
 # so the facade picks it, not the guest.
-macros = ["dep:tembra-orb-macro", "dep:wit-bindgen"]
+macros = ["dep:tembra-orb-macro", "dep:wit-bindgen", "tembra-runtime?/typed-state"]
 contracts = ["dep:tembra-contracts"]
 # WIT parsing and artifact packaging are build-time tools, separate from prepared contracts.
 authoring = ["contracts", "tembra-contracts/authoring"]
 # Native Wasmtime execution is optional and never compiled into the browser target.
-wasm = ["host", "contracts", "dep:tembra-executor-wasm"]
+wasm = ["host", "contracts", "dep:tembra-executor-wasm", "tembra-runtime/typed-state"]
 rpc = ["host", "tembra-runtime/rpc"]
 hooks = ["host", "tembra-runtime/hooks"]
 subscriptions = ["host", "tembra-runtime/subscriptions"]

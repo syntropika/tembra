@@ -20,6 +20,15 @@ pub(crate) struct InterfaceShape {
 }
 
 impl PreparedContract {
+    /// Compare structural data types with aliases expanded and arena indexes omitted.
+    pub(crate) fn same_type(&self, left: Ty, right: Ty) -> Result<bool, Error> {
+        let mut a = Writer::default();
+        let mut b = Writer::default();
+        self.shape(&mut a, left, 0)?;
+        self.shape(&mut b, right, 0)?;
+        Ok(a.finish() == b.finish())
+    }
+
     /// Identify one hook callback independently of its import/export spelling.
     pub fn function_signature(
         &self,

@@ -1,0 +1,158 @@
+//! The same typed mutations run natively and in the real generated component.
+use futures::{FutureExt, executor::LocalPool};
+use serde_json::{Value, json};
+use std::rc::Rc;
+use tembra::{Host, Reference};
+use tembra_contracts::ModuleContract;
+use tembra_executor_wasm::{Engine, Install, Limits};
+use tembra_orb_native_fixture::typed;
+
+fn artifact(bytes: &[u8]) -> Vec<u8> {
+    let module = ModuleContract::from_component(bytes, None)
+        .unwrap()
+        .unwrap();
+    let contract = module.contract();
+    let roles = contract.embedded_roles(bytes).unwrap();
+    contract
+        .component_artifact(bytes, "compiled", 1, &roles)
+        .unwrap()
+}
+
+fn reference(pool: &mut LocalPool, host: &Host, name: &str, key: &str) -> Rc<Reference> {
+    let reference = Rc::new(
+        host.get(
+            &format!("{name}::example:typed-state/ledger@1.0.0"),
+            vec![key.into()],
+            "host",
+        )
+        .unwrap(),
+    );
+    pool.run_until(reference.ready()).unwrap();
+    reference
+}
+
+fn call(
+    pool: &mut LocalPool,
+    host: &Host,
+    reference: &Rc<Reference>,
+    method: &'static str,
+    arguments: Value,
+) -> Value {
+    let called = reference.clone();
+    pool.run_until(host.root("host", move |context| {
+        async move {
+            called
+                .call_portable::<_, Value>(&context, method, arguments)
+                .await
+        }
+        .boxed_local()
+    }))
+    .unwrap_or_else(|error| panic!("{method}: {error}"))
+}
+
+#[test]
+#[ignore = "requires TEMBRA_WASM_ORB_TYPED_STATE"]
+fn native_and_compiled_typed_state_keep_exact_values_for_the_same_operations() {
+    let path = std::env::var_os("TEMBRA_WASM_ORB_TYPED_STATE")
+        .expect("TEMBRA_WASM_ORB_TYPED_STATE is required");
+    let bytes = std::fs::read(path).unwrap();
+    let artifact = artifact(&bytes);
+    let engine = Engine::new(Limits::default()).unwrap();
+    let mut pool = LocalPool::new();
+    let host = Host::new(pool.spawner());
+    host.install(vec![
+        typed::orb().unwrap(),
+        engine.load(&artifact, Install::default()).unwrap(),
+    ])
+    .unwrap();
+    let native = reference(&mut pool, &host, "calculator", "main");
+    let compiled = reference(&mut pool, &host, "compiled", "main");
+    let other = reference(&mut pool, &host, "compiled", "other");
+    let native_state = native.state::<Value>().unwrap();
+    let compiled_state = compiled.state::<Value>().unwrap();
+    let initial = (*compiled_state.value().unwrap()).clone();
+    assert_eq!(initial["amount"], json!(9_007_199_254_740_993_u64));
+    assert_eq!(initial["label"], "18446744073709551615");
+    assert_eq!(*native_state.value().unwrap(), initial);
+    let mut other_expected = initial.clone();
+    other_expected["items"][0]["serial"] = json!(77);
+    other_expected["mutations"] = json!(1);
+    assert_eq!(
+        call(&mut pool, &host, &other, "sparse", json!([0, 77]))["val"],
+        other_expected,
+    );
+    for (method, arguments) in [
+        ("read", json!([])),
+        ("set-bounds", json!([])),
+        ("sparse", json!([1, u64::MAX])),
+        ("sparse-samples", json!([0, u64::MAX])),
+        ("append", json!([9_007_199_254_740_993_u64])),
+        ("remove-first", json!([])),
+        ("clear-optional", json!([])),
+        ("refuse", json!([])),
+        ("negative-zero", json!([])),
+        ("large-finite", json!([])),
+        ("negative-finite", json!([])),
+        ("nonfinite", json!([])),
+        ("nested", json!([])),
+        ("nested-refused", json!([])),
+        ("cancel-refused", json!([])),
+        ("cancel", json!([])),
+        ("cancel-calls", json!([])),
+    ] {
+        let native_answer = call(&mut pool, &host, &native, method, arguments.clone());
+        if matches!(method, "cancel" | "cancel-refused") {
+            // A cancelled mutation must also refresh a cache holding another owner's snapshot.
+            assert_eq!(
+                call(&mut pool, &host, &other, "read", json!([])),
+                other_expected
+            );
+        }
+        let compiled_answer = call(&mut pool, &host, &compiled, method, arguments);
+        assert_eq!(compiled_answer, native_answer, "{method}");
+        assert_eq!(
+            *compiled_state.value().unwrap(),
+            *native_state.value().unwrap(),
+            "{method}"
+        );
+        // Alternating objects must not reuse a cache for another owner with the same revision.
+        assert_eq!(
+            call(&mut pool, &host, &other, "read", json!([])),
+            other_expected,
+            "{method}: other owner"
+        );
+        assert_eq!(
+            call(&mut pool, &host, &compiled, "read", json!([])),
+            *compiled_state.value().unwrap(),
+            "{method}: original owner"
+        );
+    }
+    let retained = compiled_state.value().unwrap();
+    assert_eq!(retained["amount"], json!(u64::MAX));
+    assert_eq!(retained["debt"], json!(i64::MIN));
+    assert_eq!(retained["optional"], Value::Null);
+    assert_eq!(retained["ratio"], json!(1e20));
+    pool.run_until(host.reload(
+        vec![
+            typed::orb().unwrap(),
+            engine.load(&artifact, Install::default()).unwrap(),
+        ],
+        5_000,
+    ))
+    .unwrap();
+    pool.run_until(host.settled());
+    assert_eq!(
+        call(&mut pool, &host, &compiled, "read", json!([])),
+        *retained
+    );
+    assert_eq!(
+        call(&mut pool, &host, &native, "read", json!([])),
+        *retained
+    );
+    native.release().unwrap();
+    compiled.release().unwrap();
+    other.release().unwrap();
+    pool.run_until(host.close()).unwrap();
+    assert_eq!(engine.instances(), 0);
+    assert!(host.errors().is_empty(), "{:?}", host.errors());
+}

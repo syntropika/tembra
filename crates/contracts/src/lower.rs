@@ -169,7 +169,10 @@ impl PreparedContract {
         let mut interfaces = Vec::new();
         let mut aliases = BTreeMap::new();
         for entry in &self.model().exports {
-            if is_ingress(entry) {
+            if is_ingress(entry)
+                || matches!(&entry.item, Item::Interface(interface)
+                if interface.contract.as_deref().is_some_and(|identity| self.state_callback(identity)))
+            {
                 continue;
             }
             let Entry { key, item } = entry;
@@ -318,7 +321,9 @@ impl PreparedContract {
                 .ok_or_else(|| Error(format!("missing provider for {binding}")))?;
             used.insert(binding.to_owned());
             let reference = self.references().get(binding);
-            if guest::reserved(&contract) != matches!(selected, Binding::Kernel) {
+            if (guest::reserved(&contract) || self.state_for_binding(binding).is_some())
+                != matches!(selected, Binding::Kernel)
+            {
                 return Err(Error(format!(
                     "{binding}: kernel interfaces bind to the kernel and nothing else does"
                 )));
@@ -330,7 +335,7 @@ impl PreparedContract {
                     )));
                 }
                 Binding::Kernel => {
-                    if !guest::serves(&contract) {
+                    if !guest::serves(&contract) && self.state_for_binding(binding).is_none() {
                         return Err(Error(format!(
                             "{binding}: the kernel serves only {}",
                             guest::IMPORTS.join(", ")

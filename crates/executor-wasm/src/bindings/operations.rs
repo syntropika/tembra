@@ -8,7 +8,10 @@ impl Environment {
     pub(super) fn sync(&self, scope: &Scope, packet: &str) -> Result<Value> {
         let request = Request::decode(packet).map_err(failure)?;
         if matches!(scope, Scope::Validation)
-            && !matches!(request, Request::StateRead { .. } | Request::Console { .. })
+            && !matches!(
+                request,
+                Request::StateRead { .. } | Request::StateCurrent { .. } | Request::Console { .. }
+            )
         {
             return Err(failure(
                 "reload validators may only read their retained state",
@@ -45,18 +48,59 @@ impl Environment {
                 initial,
                 version,
                 validate,
+                binding,
             } => {
                 let declaration = Self::declaration(scope)?;
-                let state = declaration.state(initial, version, |_| Ok(()))?;
+                let contract = self
+                    .state_service
+                    .as_deref()
+                    .filter(|service| self.contract.states().contains_key(*service))
+                    .map(|service| {
+                        tembra::TypedStateContract::from_prepared(self.contract.clone(), service)
+                    })
+                    .transpose()?;
+                if let Some(binding) = binding.as_deref()
+                    && contract
+                        .as_ref()
+                        .map(|contract| contract.binding().binding.as_str())
+                        != Some(binding)
+                {
+                    return Err(failure(
+                        "state binding differs from the checked service state",
+                    ));
+                }
+                let state = match &contract {
+                    Some(contract) => {
+                        if version != contract.version() {
+                            return Err(failure(
+                                "state version differs from the checked declaration",
+                            ));
+                        }
+                        // The guest owns initial/update author rules; this boundary checks WIT
+                        // shape. Reload runs the exported validator on the retained value below.
+                        declaration.typed_state(
+                            contract.from_wire(initial)?,
+                            contract.clone(),
+                            |_| Ok(()),
+                        )?
+                    }
+                    None => declaration.state(initial, version, |_| Ok(()))?,
+                };
                 if let Some(callback) = validate {
                     let check_state = state.clone();
+                    let codec = contract.clone();
                     let environment = self.clone();
                     declaration.validate_on_reload(move || {
+                        let value = check_state.value()?;
+                        let value = match &codec {
+                            Some(contract) => contract.to_wire(value.as_ref().clone())?,
+                            None => value.as_ref().clone(),
+                        };
                         environment.session.blocking(
                             crate::abi::Operation::Declare,
                             serde_json::to_string(&GuestCommand::Validate {
                                 callback,
-                                value: check_state.value()?.as_ref(),
+                                value: &value,
                             })
                             .map_err(failure)?,
                             |packet, _| environment.sync(&Scope::Validation, packet),
@@ -65,7 +109,10 @@ impl Environment {
                     })?;
                 }
                 let id = self.handles.allocate()?;
-                self.handles.states.borrow_mut().insert(id, state);
+                self.handles
+                    .states
+                    .borrow_mut()
+                    .insert(id, StateHandle { state, contract });
                 encode(&id)
             }
             Request::StateRead {
@@ -75,13 +122,15 @@ impl Environment {
             } => {
                 // Handle ownership and the live kernel snapshot are checked on every read.
                 let state = self.state(owner, id)?;
-                let snapshot = state.snapshot()?;
-                snapshot_reply(
+                let snapshot = state.state.snapshot()?;
+                let mut reply = snapshot_reply(
                     snapshot.revision,
                     snapshot.version,
                     known.as_deref(),
-                    || Ok(state.value()?.as_ref().clone()),
-                )
+                    || state.wire(),
+                )?;
+                reply["owner"] = Value::String(state.state.owner().to_string());
+                Ok(reply)
             }
             Request::StateUpdate {
                 scope: owner,
@@ -90,9 +139,59 @@ impl Environment {
             } => {
                 let context = Self::context(scope)?;
                 let state = self.state(owner, id)?;
-                let value = state.update(context, |_| Ok(value))?;
-                let snapshot = state.snapshot()?;
-                snapshot_value(Value::clone(&value), snapshot.revision, snapshot.version)
+                if state.contract.is_some() {
+                    return Err(failure("typed state requires a revision-checked patch"));
+                }
+                state.state.update(context, |_| Ok(value))?;
+                state.snapshot()
+            }
+            Request::StateCurrent { scope: owner, id } => {
+                let state = self.state(owner, id)?;
+                state.cursor()
+            }
+            Request::StateApply {
+                scope: owner,
+                id,
+                expected,
+                change,
+            } => {
+                // Keep the captured invocation so update_at can refuse cancellation and this
+                // adapter can return the physically running call's retained snapshot.
+                let Scope::Call(context) = scope else {
+                    return Err(failure("operation requires an admitted invocation"));
+                };
+                let state = self.state(owner, id)?;
+                let contract = state
+                    .contract
+                    .as_ref()
+                    .ok_or_else(|| failure("state is not typed"))?;
+                // Owner identity is never an environment-local handle. A foreign cursor can only
+                // retain the authoritative snapshot; it cannot select a different object.
+                let expected_owner = exact_id(&expected.owner)?;
+                let revision = exact_id(&expected.revision)?;
+                if expected_owner != state.state.owner() {
+                    return state.retained();
+                }
+                match state.state.update_at(context, revision, |value| {
+                    let arguments = contract
+                        .contract()
+                        .from_wire(
+                            contract.binding().apply,
+                            true,
+                            serde_json::json!([expected, change]),
+                        )
+                        .map_err(failure)?;
+                    contract.apply_patch(value, &arguments[1])
+                }) {
+                    Ok(_) => Ok(serde_json::json!({"tag":"stored", "val":state.cursor()?})),
+                    Err(error)
+                        if error.reason == tembra::core::Reason::StateRevision.as_str()
+                            || error.code == tembra::core::Code::Cancelled =>
+                    {
+                        state.retained()
+                    }
+                    Err(error) => Err(error),
+                }
             }
             Request::HookDeclare { name } => {
                 let declaration = Self::declaration(scope)?;
@@ -160,13 +259,18 @@ impl Environment {
                 id,
                 known,
             } => {
-                let (snapshot, value) = self.reference(scope, owner, id)?.0.state_snapshot()?;
-                snapshot_reply(
+                let reference = self.reference(scope, owner, id)?.0;
+                let (snapshot, value) = reference.state_snapshot()?;
+                let mut reply = snapshot_reply(
                     snapshot.revision,
                     snapshot.version,
                     known.as_deref(),
                     || Ok(value),
-                )
+                )?;
+                if reference.state_is_typed()? {
+                    reply["portable"] = Value::Bool(true);
+                }
+                Ok(reply)
             }
             Request::ResourceDeclare {
                 name,
@@ -377,7 +481,7 @@ impl Environment {
     }
 
     /// Resolve a state handle from this environment or its issued parent.
-    fn state(&self, scope: Option<ScopeId>, id: u32) -> Result<State<Value>> {
+    fn state(&self, scope: Option<ScopeId>, id: u32) -> Result<StateHandle> {
         self.selected_handles(scope)?
             .states
             .borrow()
@@ -568,6 +672,49 @@ async fn ready(signal: &Cancellation, reference: &tembra::Reference) -> Result<(
     cancellable(signal, reference.ready()).await
 }
 
+impl StateHandle {
+    /// Encode the retained native value with the owning service's checked state codec.
+    fn wire(&self) -> Result<Value> {
+        let value = self.state.value()?.as_ref().clone();
+        match &self.contract {
+            Some(contract) => contract.to_wire(value),
+            None => Ok(value),
+        }
+    }
+
+    /// Read the actual kernel object identity together with its current revision.
+    fn cursor(&self) -> Result<Value> {
+        Ok(serde_json::json!({
+            "owner": self.state.owner().to_string(),
+            "revision": self.state.snapshot()?.revision.to_string(),
+        }))
+    }
+
+    /// Return the retained wire value with the kernel's exact identity.
+    fn snapshot(&self) -> Result<Value> {
+        let snapshot = self.state.snapshot()?;
+        let mut reply = snapshot_value(self.wire()?, snapshot.revision, snapshot.version)?;
+        reply["owner"] = Value::String(self.state.owner().to_string());
+        Ok(reply)
+    }
+
+    /// Answer a refused typed commit with the authoritative retained snapshot.
+    fn retained(&self) -> Result<Value> {
+        Ok(serde_json::json!({"tag":"retained", "val": {
+            "cursor": self.cursor()?, "value": self.wire()?,
+        }}))
+    }
+}
+
+/// Parse a canonical unsigned identity without accepting alternate decimal spellings.
+fn exact_id(value: &str) -> Result<u64> {
+    let id: u64 = value.parse().map_err(failure)?;
+    if id.to_string() != value {
+        return Err(failure("state cursor is not a canonical u64"));
+    }
+    Ok(id)
+}
+
 /// Run `work` under `signal`; a cancellation, before or during it, answers with its own error.
 async fn cancellable<T>(
     signal: &Cancellation,
@@ -619,6 +766,25 @@ fn snapshot_reply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn state_cursors_require_canonical_exact_unsigned_integers() {
+        for value in ["0", "9007199254740993", "18446744073709551615"] {
+            assert_eq!(exact_id(value).unwrap().to_string(), value);
+        }
+        for value in [
+            "",
+            "00",
+            "01",
+            "+1",
+            "-0",
+            "-1",
+            "1.0",
+            "18446744073709551616",
+        ] {
+            assert!(exact_id(value).is_err(), "accepted {value:?}");
+        }
+    }
 
     /// A wait cancelled while it runs answers with the cancellation, as one cancelled before it
     /// starts does: the guest's call fails as cancelled, never as a failed timer.

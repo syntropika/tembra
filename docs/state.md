@@ -39,8 +39,26 @@ For an array length, select `items.length`; a different length produces a differ
 Observer failures are reported without undoing an adopted change.
 
 Rust `State<T>` uses checked updates and returns `Rc<T>` snapshots.
-The validator belongs to the Rust service.
-The Rust wrapper does not expose the SDK's selector and observer helpers.
+The validator belongs to the Rust service. `readable()` exposes native selections and subscriptions;
+a reference-bound readable expires when its reference is released.
+
+## Typed component state
+
+Rust `#[state]` declarations derive a data-only WIT schema shared by initialization, reads,
+updates, observations and reload validation. Author types need `Default`; Serde attributes do
+not control the state shape. JavaScript observes WIT 64-bit integer fields as `bigint`, optional
+values as `null`, and lists as immutable plain arrays. Numeric text remains text.
+
+Generated guests cache snapshots by owner and revision and send typed field or list patches.
+The host checks the schema; the kernel checks ownership and revision before adoption.
+A stale or cancelled commit retains the authoritative snapshot without replaying the mutation.
+The author validates canonical candidate data before attempting a commit, so an author refusal
+can precede a stale or cancelled commit. SDK callers still observe cancellation of their call.
+
+Reloading typed state requires the same structural schema and version. Incompatible schemas,
+legacy/typed transitions and adding typed state to an already live stateless object need an
+explicit migration adapter; this API does not provide one. Existing dynamic SDK state migrations
+remain supported. See [Rust state types](rust.md#reactive-state-and-deadlines) for supported shapes.
 
 See [native state](../crates/runtime/src/state.rs), [SDK state](../packages/ts/sdk/src/state/binding.ts)
 and [state migration](updates.md).

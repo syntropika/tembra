@@ -12,6 +12,8 @@ export interface Readable<T> {
 
 export interface StateOptions<T> {
   version?: number;
+  /** Structural identity checked before retained state is interpreted. */
+  schema?: string;
   validate?: (candidate: Readonly<T>) => boolean | void;
   migrate?: (previous: unknown, fromVersion: number) => T;
 }
@@ -39,6 +41,9 @@ export interface StateBackend {
 export interface State<T> extends Readable<T> {
   /** Validate and adopt a synchronous candidate under the supplied context. */
   update(context: unknown, change: (current: Readonly<T>) => T): Readonly<T>;
+
+  /** Refuse stale revisions before invoking the candidate closure. */
+  updateAt(context: unknown, expected: string, change: (current: Readonly<T>) => T): Readonly<T>;
 }
 
 export interface PreparedSelection {

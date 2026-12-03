@@ -676,6 +676,11 @@ fn canonical(value: &Value, signed: bool) -> bool {
     let Some(text) = value.as_str() else {
         return false;
     };
+    canonical_integer(text, signed)
+}
+
+/// Check the exact decimal spelling shared by wire packets and portable bigint tags.
+pub(crate) fn canonical_integer(text: &str, signed: bool) -> bool {
     let digits = match text.strip_prefix('-') {
         Some(digits) if signed => digits,
         Some(_) => return false,

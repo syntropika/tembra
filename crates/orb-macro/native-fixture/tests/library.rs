@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::{cell::RefCell, rc::Rc};
 use tembra::{
     Host, Reference,
-    contracts::{Binding, Contract, guest},
+    contracts::{Binding, Contract, StateRole},
 };
 use tembra_orb_native_fixture::library;
 
@@ -45,8 +45,20 @@ fn the_root_runs_once_and_every_object_reads_its_value() {
         events: events.clone(),
     })
     .unwrap();
-    let kernel = [(guest::STATE.to_owned(), Binding::Kernel)].into();
+    let kernel = [("example:library/state-shelf@1.0.0".into(), Binding::Kernel)].into();
     let expected = Contract::from_source("library.wit", library::WIT, Some("library"))
+        .unwrap()
+        .with_states(
+            &[(
+                "example:library/shelf@1.0.0".into(),
+                StateRole {
+                    binding: "example:library/state-shelf@1.0.0".into(),
+                    init: "example:library/state-shelf-init@1.0.0".into(),
+                    version: 1,
+                },
+            )]
+            .into(),
+        )
         .unwrap()
         .plan("calculator", 2, &kernel)
         .unwrap()

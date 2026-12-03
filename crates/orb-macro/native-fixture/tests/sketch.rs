@@ -1,6 +1,4 @@
-//! `sketch::orb()` in a native host: a state holding an internally tagged enum and a flattened
-//! struct, each with an `f64`, which `serde` reads through its buffer, reads back natively as in a
-//! component.
+//! Serde tags, renames and flattening leave the typed WIT state shape unchanged.
 use futures::{FutureExt, executor::LocalPool};
 use serde_json::{Value, json};
 use std::rc::Rc;
@@ -11,7 +9,7 @@ const PAD: &str = "calculator::example:sketch/pad@1.0.0";
 
 /// The state keeps the circle and its scale, the method reads both back, and so does the host.
 #[test]
-fn a_state_read_through_the_buffer_of_serde_reads_back_its_floats() {
+fn serde_attributes_do_not_change_typed_state_shape() {
     let mut pool = LocalPool::new();
     let host = Host::new(pool.spawner());
     host.install(vec![sketch::orb().unwrap()]).unwrap();
@@ -31,6 +29,6 @@ fn a_state_read_through_the_buffer_of_serde_reads_back_its_floats() {
     assert_eq!(answer, json!([1.5, 0.25]));
     assert_eq!(
         *pad.state::<Value>().unwrap().value().unwrap(),
-        json!({ "shape": { "kind": "Circle", "radius": 1.5 }, "scale": 0.25 })
+        json!({ "shape": { "tag": "circle", "val": { "radius": 1.5 } }, "size": { "scale": 0.25 } })
     );
 }
