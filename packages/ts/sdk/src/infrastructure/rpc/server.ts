@@ -33,12 +33,8 @@ export function serve(
   const requests = new Map<number, { cancelled: boolean }>();
   let next = 0;
   let pending = 0;
-  let controlPending = 0;
+  let pendingReleases = 0;
   let greeted = false;
-  const window = {
-    maxPending: options.maxPending ?? 128,
-    maxFrame: options.maxFrame ?? 1024 * 1024,
-  };
   const pump = (reference: number, record: Claim) => {
     if (record.sending || !record.active || record.closed) return;
     record.sending = true;
@@ -65,7 +61,10 @@ export function serve(
         }
         greeted = true;
         void channel
-          .send({ event: RpcEvent.Ready, payload: window })
+          .send({
+            event: RpcEvent.Ready,
+            payload: { maxPending: channel.maxPending, maxFrame: channel.maxFrame },
+          })
           .catch((error) => channel.close(error));
         return;
       }
@@ -84,14 +83,14 @@ export function serve(
         channel.close(new TembraError(Errors.Invalid.RpcRequest));
         return;
       }
-      const control = message.op === RpcOp.Release;
-      if ((control ? controlPending : pending) >= channel.maxPending || requests.has(id)) {
+      const release = message.op === RpcOp.Release;
+      if ((release ? pendingReleases : pending) >= channel.maxPending || requests.has(id)) {
         void channel
           .send({ id, error: errorValue(new TembraError(Errors.Exhausted.PendingRequests)) })
           .catch(() => channel.close());
         return;
       }
-      if (control) controlPending++;
+      if (release) pendingReleases++;
       else pending++;
       const request = { cancelled: false };
       requests.set(id, request);
@@ -172,7 +171,7 @@ export function serve(
                 try {
                   return (
                     (await host.session.calls.invokeSettled(
-                      host.session.handles.reference(record.reference),
+                      record.reference,
                       payload.method,
                       payload.arguments,
                       ctx,
@@ -196,7 +195,7 @@ export function serve(
         .then(async (reply) => {
           // Return capacity before a synchronous transport lets the client send its next frame.
           requests.delete(id);
-          if (control) controlPending--;
+          if (release) pendingReleases--;
           else pending--;
           await channel.send({ id, ...reply });
           if (message.op === RpcOp.Get && "ok" in reply) {

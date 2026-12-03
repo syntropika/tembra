@@ -6,7 +6,7 @@ import { TembraError } from "../../error.ts";
 import { Errors } from "../../errors.ts";
 import type { Context } from "../../runtime/context.ts";
 
-import { Channel, type Limits, type Transport } from "./channel.ts";
+import { Channel, DEFAULT_MAX_FRAME, type Limits, type Transport } from "./channel.ts";
 import { RemoteState } from "./state.ts";
 import { RequestWindow } from "./window.ts";
 import { bindWitReference } from "../../runtime/wit-client.ts";
@@ -33,7 +33,7 @@ export class RemoteHost {
   >();
   #states = new Map<number, RemoteState>();
   readonly #ordinary: RequestWindow;
-  readonly #control: RequestWindow;
+  readonly #releases: RequestWindow;
   #ready = false;
 
   /** Attach response routing and revoke state on disconnect. */
@@ -46,12 +46,13 @@ export class RemoteHost {
     });
     // Callers can issue requests immediately; they need not observe readiness separately.
     void this.ready.catch(() => {});
+    const maxFrame = options.maxFrame ?? DEFAULT_MAX_FRAME;
     this.#ordinary = new RequestWindow(
       0,
       options.maxQueued ?? 1024,
-      options.maxQueuedBytes ?? 8 * (options.maxFrame ?? 1024 * 1024),
+      options.maxQueuedBytes ?? 8 * maxFrame,
     );
-    this.#control = new RequestWindow(0, Number.MAX_SAFE_INTEGER, options.maxFrame ?? 1024 * 1024);
+    this.#releases = new RequestWindow(0, Number.MAX_SAFE_INTEGER, maxFrame);
     this.channel = new Channel(
       transport,
       options,
@@ -73,7 +74,7 @@ export class RemoteHost {
           ready();
           const limit = Math.min(this.channel.maxPending, window.maxPending);
           this.#ordinary.configure(limit);
-          this.#control.configure(limit);
+          this.#releases.configure(limit);
           return;
         }
         if (!this.#ready)
@@ -90,14 +91,14 @@ export class RemoteHost {
         this.#pending.delete(message.id!);
         if (message.error) pending.reject(new TembraError(message.error));
         else pending.resolve(message.ok);
-        pending.window.freed();
+        pending.window.release(message.id!);
       },
       (error) => {
         failed(error);
         for (const pending of this.#pending.values()) pending.reject(error);
         this.#pending.clear();
         this.#ordinary.close();
-        this.#control.close();
+        this.#releases.close();
         this.#states.clear();
       },
     );
@@ -119,7 +120,7 @@ export class RemoteHost {
     if (signal) checkSignal(signal);
     if (this.channel.closed) throw new TembraError(Errors.Gone.Connection);
     // Releases use a separate, equally bounded window so ordinary work cannot block cleanup.
-    const window = op === RpcOp.Release ? this.#control : this.#ordinary;
+    const window = op === RpcOp.Release ? this.#releases : this.#ordinary;
     const resources =
       op === RpcOp.Call &&
       typeof payload === "object" &&
@@ -165,8 +166,7 @@ export class RemoteHost {
           });
         } else {
           this.#pending.delete(id);
-          if (pending.started) window.freed();
-          else window.remove(id);
+          window.release(id);
         }
         reject(signal?.reason ?? new TembraError(Errors.Cancelled.Request));
         if (deliveryStarted)
@@ -181,8 +181,7 @@ export class RemoteHost {
         if (this.#pending.get(id) !== pending) return;
         this.#pending.delete(id);
         reject(error);
-        if (pending.started) window.freed();
-        else window.remove(id);
+        window.release(id);
       };
       void (async () => {
         const frame = this.channel.prepare({ id, op, payload });
@@ -206,7 +205,7 @@ export class RemoteHost {
     }
   }
 
-  /** Release a late or unusable acquisition within the reserved control budget. */
+  /** Release a service reference, including late or unusable acquisitions, within its reserved budget. */
   #release(reference: unknown): void {
     if (!Number.isSafeInteger(reference) || (reference as number) <= 0 || this.channel.closed)
       return;

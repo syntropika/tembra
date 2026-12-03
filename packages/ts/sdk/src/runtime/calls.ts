@@ -1,5 +1,5 @@
 import { capturedMethod, capturedDataMethod, type CapturedInvocation } from "#tembra-adapters";
-import type { Completion } from "../authoring/types.ts";
+import type { Completion, DynamicReference } from "../authoring/types.ts";
 import { Code } from "../bridge/identifiers.ts";
 import type { Invocation } from "../bridge/kernel.ts";
 import { KernelOp, Outcome } from "../bridge/protocol.ts";
@@ -94,16 +94,23 @@ export class Calls {
 
   /** Keep an RPC request's slot and root until its admitted callback and retained work settle. */
   async invokeSettled(
-    reference: ReferenceRecord,
+    reference: DynamicReference,
     method: string,
     arguments_: unknown[],
     ctx: Context,
   ): Promise<unknown> {
     let completion: Promise<void> | undefined;
     try {
-      return await this.invokePhysical(reference, method, arguments_, ctx, undefined, (actual) => {
-        completion = actual;
-      });
+      return await this.invokePhysical(
+        this.session.handles.reference(reference),
+        method,
+        arguments_,
+        ctx,
+        undefined,
+        (actual) => {
+          completion = actual;
+        },
+      );
     } finally {
       await completion;
     }

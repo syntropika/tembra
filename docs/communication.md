@@ -77,9 +77,10 @@ cannot change while waiting. Frames prepared before the announcement are size-ch
 delivery. Servers retain their own admission checks against peers that exceed the announced window.
 
 The queue defaults to 1,024 requests and eight times the client's `maxFrame` in encoded bytes.
-Configure `maxQueued` and `maxQueuedBytes` on `RemoteHost` to change those bounds. A full count
-budget rejects only the new request with `exhausted/pending_requests`; a full byte budget or an
-oversized frame answers `exhausted/frame_size`. Neither retries a request or closes a healthy channel.
+Configure `maxQueued` and `maxQueuedBytes` on `RemoteHost` to change those bounds. For ordinary
+requests, a full count budget rejects only the new request with `exhausted/pending_requests`; a full
+byte budget or an oversized frame answers `exhausted/frame_size`. Neither retries a request or
+closes a healthy channel.
 Zero disables the respective waiting budget; await `remote.ready` before requesting with no queue.
 
 ```ts
@@ -105,7 +106,10 @@ replaying work. Server rejections are never retried.
 
 Releases have a separate sending window and a byte-bounded queue, so ordinary requests cannot block
 cleanup. Their active window uses the same negotiated bound; queued release bytes remain limited
-to the client's `maxFrame`. Cancel and resource-acceptance messages bypass ordinary admission.
+to the client's `maxFrame`. High-level reference and resource release operations, including cleanup
+of late replies, close the connection if their release cannot be queued. This prevents silently
+discarding ownership cleanup.
+Cancel and resource-acceptance messages bypass ordinary admission.
 Transport implementations must still bound their own queued and in-flight output bytes.
 
 ## Native Rust server

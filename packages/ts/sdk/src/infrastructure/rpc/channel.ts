@@ -5,6 +5,8 @@ import { jsonCodec } from "../../codecs/json.ts";
 import { failure, TembraError } from "../../error.ts";
 import { Errors } from "../../errors.ts";
 
+export const DEFAULT_MAX_FRAME = 1024 * 1024;
+
 /** Adapters for WebSocket, MessagePort, or an application channel implement this byte boundary. */
 export interface Transport {
   /** Send one encoded frame through the application transport. */
@@ -57,7 +59,7 @@ export class Channel {
     readonly ended: (error: unknown) => void,
   ) {
     this.codec = options.codec ?? jsonCodec;
-    this.maxFrame = options.maxFrame ?? 1024 * 1024;
+    this.maxFrame = options.maxFrame ?? DEFAULT_MAX_FRAME;
     this.maxPending = options.maxPending ?? 128;
     this.#sendLimit = this.maxFrame;
     if (

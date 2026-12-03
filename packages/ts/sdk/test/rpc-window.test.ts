@@ -70,6 +70,7 @@ test("queued cancellation removes unsent work and returns its count and byte bud
   controller.abort(cause);
   await expect(queued).rejects.toBe(cause);
   const replacement = wire.remote.installedOrbs();
+  expect(wire.requests().map((value) => value.id)).toEqual([1]);
   expect(wire.sent.some((value) => value.op === "cancel")).toBe(false);
   wire.reply(1);
   expect(wire.requests().map((value) => value.id)).toEqual([1, 4]);

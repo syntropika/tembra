@@ -3,7 +3,7 @@ import { Errors } from "../../errors.ts";
 
 /** One connection's sending window and FIFO of captured requests that have not entered transport. */
 export class RequestWindow {
-  #active = 0;
+  readonly #active = new Set<number>();
   #bytes = 0;
   #draining = false;
   readonly #waiting = new Map<number, { frame: Uint8Array; start: (frame: Uint8Array) => void }>();
@@ -34,8 +34,8 @@ export class RequestWindow {
 
   /** Start immediately when capacity is free, otherwise retain the request within both queue budgets. */
   submit(id: number, frame: Uint8Array, start: (frame: Uint8Array) => void): void {
-    if (!this.#waiting.size && this.#active < this.limit) {
-      this.#active++;
+    if (!this.#waiting.size && this.#active.size < this.limit) {
+      this.#active.add(id);
       start(frame);
       return;
     }
@@ -48,18 +48,19 @@ export class RequestWindow {
     this.#bytes += frame.length;
   }
 
-  /** Remove a request cancelled before delivery without consuming or returning an active slot. */
-  remove(id: number): void {
+  /** Remove unsent work or return its active slot after a reply or failure known to precede delivery. */
+  release(id: number): void {
+    if (this.#takeQueued(id)) return;
+    if (this.#active.delete(id)) this.#drain();
+  }
+
+  /** Transfer a queued frame out of the byte budget exactly once. */
+  #takeQueued(id: number) {
     const queued = this.#waiting.get(id);
     if (!queued) return;
     this.#waiting.delete(id);
     this.#bytes -= queued.frame.length;
-  }
-
-  /** Return a slot only after a reply or a failure known to precede transport delivery. */
-  freed(): void {
-    this.#active--;
-    this.#drain();
+    return queued;
   }
 
   /** Send waiting requests in order, including requests queued by a synchronous response handler. */
@@ -67,10 +68,10 @@ export class RequestWindow {
     if (this.#draining) return;
     this.#draining = true;
     try {
-      while (this.#active < this.limit && this.#waiting.size) {
-        const [id, queued] = this.#waiting.entries().next().value!;
-        this.remove(id);
-        this.#active++;
+      while (this.#active.size < this.limit && this.#waiting.size) {
+        const id = this.#waiting.keys().next().value!;
+        const queued = this.#takeQueued(id)!;
+        this.#active.add(id);
         queued.start(queued.frame);
       }
     } finally {
@@ -81,6 +82,7 @@ export class RequestWindow {
   /** Discard unsent frames after their callers have been rejected by connection closure. */
   close(): void {
     this.#waiting.clear();
+    this.#active.clear();
     this.#bytes = 0;
   }
 }
