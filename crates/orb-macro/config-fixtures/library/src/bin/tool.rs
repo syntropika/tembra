@@ -1,6 +1,6 @@
 //! A binary with an Orb module of its own.
 
-#[tembra::orb(package = "example:tool@1.0.0")]
+#[tembra::orb(package = "example:tool@1.0.0", ts_client = "browser/clients")]
 mod tool {
     pub mod hammer {
         /// The tool.

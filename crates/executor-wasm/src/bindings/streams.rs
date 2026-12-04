@@ -50,12 +50,7 @@ impl Environment {
                 .await
         }
         .boxed_local();
-        // Drive the call until its head. It stays admitted throughout: the same future goes on.
-        match futures::future::select(published, &mut dispatch).await {
-            Either::Left((Ok(()), _)) => {}
-            Either::Left((Err(_), _)) => return Err(no_stream(dispatch.await)),
-            Either::Right((result, _)) => return Err(no_stream(result)),
-        }
+        let finished = stream_head(published, &mut dispatch).await?;
         let settlement = Rc::new(RefCell::new(Settlement::default()));
         let mut head = Payload::data(Value::Null);
         let index = head.attach_stream(ByteStream::new(Source {
@@ -65,10 +60,32 @@ impl Environment {
         let head = head.map_value(|_| Ok(serde_json::json!(index)));
         let guard = Settle(Some(settlement));
         Ok(Outcome::continuing(head, async move {
-            let result = dispatch.await.map(drop);
+            let result = match finished {
+                Some(result) => result,
+                None => dispatch.await.map(drop),
+            };
             guard.finish(result.clone());
             result
         }))
+    }
+}
+
+/// Wait for the stream head and return the settlement if the dispatch has already finished.
+async fn stream_head(
+    published: oneshot::Receiver<()>,
+    dispatch: &mut (impl Future<Output = Result<Value>> + Unpin),
+) -> Result<Option<Result<()>>> {
+    match futures::future::select(published, &mut *dispatch).await {
+        Either::Left((Ok(()), _)) => Ok(None),
+        Either::Left((Err(_), _)) => Err(no_stream(dispatch.await)),
+        Either::Right((result, mut published)) => {
+            // Polling the dispatch can publish the head and finish before select polls it again.
+            if matches!(published.try_recv(), Ok(Some(()))) {
+                Ok(Some(result.map(drop)))
+            } else {
+                Err(no_stream(result))
+            }
+        }
     }
 }
 
@@ -256,6 +273,22 @@ mod tests {
         sync::atomic::{AtomicUsize, Ordering},
         task::Wake,
     };
+
+    #[test]
+    fn a_dispatch_can_publish_its_stream_and_finish_in_the_same_poll() {
+        for result in [Ok(Value::Null), Err(failure("producer trapped"))] {
+            let expected = result.clone().map(drop);
+            let (head, published) = oneshot::channel();
+            let mut dispatch = async move {
+                head.send(()).unwrap();
+                result
+            }
+            .boxed_local();
+            let finished =
+                futures::executor::block_on(stream_head(published, &mut dispatch)).unwrap();
+            assert_eq!(finished, Some(expected));
+        }
+    }
 
     #[derive(Default)]
     struct Wakes(AtomicUsize);

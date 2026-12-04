@@ -138,19 +138,21 @@ fn a_manifest_in_toml_1_1_builds_natively() {
     }
 }
 
-/// Only the library writes the crate's `contract/`. The Orb modules of an integration test, a
-/// bench, a binary and an example built as one are not the library's: `cargo test` and
-/// `cargo build --all-targets` leave the contract as the library wrote it, also with the test's
-/// module in the library's package, which would remove the library's contract.
+/// Native and Wasm library builds write the same WIT and clients for both kinds of services.
+/// Cargo tests, benches, binaries and binary examples preserve those outputs.
 #[test]
 #[ignore = "runs cargo on a fixture: just test-configurations"]
-fn the_other_targets_of_a_library_leave_its_contract_unchanged() {
+fn the_other_targets_of_a_library_leave_its_outputs_unchanged() {
     let manifest = fixture("library/Cargo.toml");
     let contract = fixture("library/contract");
+    let clients = fixture("library/browser/clients");
     // Each target compiles again, so each module expands and writes whatever it writes.
     cargo(&manifest, &["clean", "--package", "tembra-config-library"]).unwrap();
     if contract.exists() {
         std::fs::remove_dir_all(&contract).unwrap();
+    }
+    if clients.exists() {
+        std::fs::remove_dir_all(&clients).unwrap();
     }
     if let Err(errors) = cargo(&manifest, &["build", "--lib"]) {
         panic!("{errors}");
@@ -158,15 +160,50 @@ fn the_other_targets_of_a_library_leave_its_contract_unchanged() {
     let written = files(&contract);
     assert_eq!(
         written.keys().collect::<Vec<_>>(),
-        [Path::new("shelf.wit")],
+        [Path::new("library/shelf.wit")],
         "the library writes its world"
     );
+    let generated = files(&clients);
+    assert_eq!(
+        generated.keys().collect::<Vec<_>>(),
+        [
+            Path::new("example-library-catalog.ts"),
+            Path::new("example-shelf-books.ts"),
+        ]
+    );
+    assert!(
+        generated[Path::new("example-shelf-books.ts")]
+            .contains("count(context?: Context): Promise<number>;")
+    );
+    let lookup = &generated[Path::new("example-library-catalog.ts")];
+    assert!(lookup.contains("export type Query = { volume: bigint };"));
+    assert!(lookup.contains("lookupVolume(query: Query, context?: Context): Promise<bigint>;"));
+    let resolved = tembra_contracts::Contract::from_dir(contract.join("library"), None).unwrap();
+    for (identity, digest) in resolved.service_signatures().unwrap() {
+        let stem = identity.split('@').next().unwrap().replace([':', '/'], "-");
+        assert!(
+            generated[Path::new(&format!("{stem}.ts"))]
+                .contains(&format!("\"signature\":\"{digest}\""))
+        );
+    }
     for args in [&["test"][..], &["build", "--all-targets"]] {
         if let Err(errors) = cargo(&manifest, args) {
             panic!("cargo {args:?}\n{errors}");
         }
         assert_eq!(files(&contract), written, "after cargo {args:?}");
+        assert_eq!(files(&clients), generated, "after cargo {args:?}");
     }
+    for file in written.keys() {
+        std::fs::remove_file(contract.join(file)).unwrap();
+    }
+    for file in generated.keys() {
+        std::fs::remove_file(clients.join(file)).unwrap();
+    }
+    if let Err(errors) = cargo(&manifest, &COMPONENT) {
+        panic!("{errors}");
+    }
+    assert_eq!(files(&contract), written, "after the component build");
+    assert_eq!(files(&clients), generated, "after the component build");
 }
 
 /// A crate with two Orb modules builds natively, each module an Orb of its own, but a component
@@ -197,15 +234,27 @@ fn a_crate_with_two_orbs_builds_natively_and_fails_as_a_component() {
 #[ignore = "runs cargo on a fixture: just test-configurations"]
 fn an_orb_crate_depending_on_another_builds_natively_and_fails_as_a_component() {
     let manifest = fixture("orb-dependency/Cargo.toml");
+    let clients = fixture("orb-dependency/provider/dist/clients");
+    let before = files(&clients);
     let consumer = ["-p", "tembra-config-consumer"];
     if let Err(errors) = cargo(&manifest, &[&["build", "--lib"][..], &consumer].concat()) {
         panic!("{errors}");
     }
+    assert_eq!(
+        files(&clients),
+        before,
+        "a dependency does not write clients"
+    );
     let errors = cargo(&manifest, &[&COMPONENT[..], &consumer].concat())
         .expect_err("a component of an Orb crate and its Orb dependency builds");
     assert!(
         errors.contains(&format!("duplicate symbol: {ONE_ORB}")),
         "{errors}"
+    );
+    assert_eq!(
+        files(&clients),
+        before,
+        "a dependency does not write clients"
     );
 }
 

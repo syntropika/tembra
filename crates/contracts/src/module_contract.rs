@@ -5,6 +5,7 @@
 //! files. Both go through [`ModuleContract`], so a native-only Orb has the contract a compiled
 //! consumer reads, and a compiled one the same whichever tool wrote it last.
 use crate::{Contract, Error, authoring::parse_source};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use wit_component::{DecodedWasm, WitPrinter};
@@ -55,6 +56,41 @@ impl ModuleContract {
         Self::nested(wit, consumed, None)
     }
 
+    /// Package the module's source with the dependencies from its selected, resolved contract.
+    /// Pass the same WIT source used to resolve the contract.
+    pub fn from_resolved(wit: &str, contract: Contract) -> Result<Self, Error> {
+        let group = parse_source("contract.wit", wit)?;
+        let resolve = &contract.resolve;
+        let world = &resolve.worlds[contract.world];
+        let package = world.package.map(|id| &resolve.packages[id].name);
+        if package != Some(&group.main.name)
+            || !group
+                .main
+                .worlds
+                .iter()
+                .any(|(_, item)| item.name == world.name)
+        {
+            return Err(Error(
+                "the module source does not declare the resolved world".into(),
+            ));
+        }
+        let world = escaped(&world.name);
+        let text = with_consumed(wit, &group, Some(resolve), None)?;
+        let dependencies = contract.standard_dependencies_from(
+            std::iter::once(&group.main)
+                .chain(&group.nested)
+                .filter_map(|package| resolve.package_names.get(&package.name).copied()),
+        );
+        resolves_alone(&format!("{DIRECTORY}/{world}.wit"), &text, &dependencies)?;
+        Ok(Self {
+            text,
+            world,
+            package: group.main.name,
+            contract,
+            dependencies,
+        })
+    }
+
     /// The contract a component built with the macro carries: the WIT of its `tembra:wit`
     /// section, with the consumed packages nested whole from `consumed` when it is given, else
     /// from the component's types, which keep only the functions the component calls. `None` for
@@ -102,15 +138,7 @@ impl ModuleContract {
             }
             None => None,
         };
-        let own = package.to_string();
-        let named = group.main.foreign_deps.keys().cloned().collect();
-        let mut text = wit.to_owned();
-        for (source, id) in consumed_packages(&own, named, whole.as_ref(), types) {
-            let mut printer = WitPrinter::default();
-            printer.print_package(source, id, false).map_err(parser)?;
-            text.push('\n');
-            text.push_str(&String::from(printer.output));
-        }
+        let text = with_consumed(wit, &group, whole.as_ref(), types)?;
         let file = format!("{DIRECTORY}/{world}.wit");
         let contract = Contract::from_source(&file, &text, Some(&world))?;
         let dependencies = contract.standard_dependencies();
@@ -135,7 +163,7 @@ impl ModuleContract {
         &self.world
     }
 
-    /// The contract as read from the text, with the world selected.
+    /// The resolved contract with the module's world selected.
     pub fn contract(&self) -> &Contract {
         &self.contract
     }
@@ -202,7 +230,27 @@ fn standard(name: &PackageName) -> bool {
     matches!(name.namespace.as_str(), "wasi" | "tembra")
 }
 
-/// The packages the module's own package `own` consumes, each with the resolve to print it from:
+/// Append the module's missing consumed packages in dependency discovery order.
+fn with_consumed(
+    wit: &str,
+    group: &UnresolvedPackageGroup,
+    whole: Option<&Resolve>,
+    types: Option<&Resolve>,
+) -> Result<String, Error> {
+    let packages = std::iter::once(&group.main).chain(&group.nested);
+    let inline = packages.clone().map(|package| &package.name).collect();
+    let named = packages.flat_map(|package| package.foreign_deps.keys().cloned());
+    let mut text = wit.to_owned();
+    for (source, id) in consumed_packages(&inline, named, whole, types) {
+        let mut printer = WitPrinter::default();
+        printer.print_package(source, id, false).map_err(parser)?;
+        text.push('\n');
+        text.push_str(&String::from(printer.output));
+    }
+    Ok(text)
+}
+
+/// The packages the module consumes, each with the resolve to print it from:
 /// the consumed directory `whole` when it holds the package, else the component's `types`, which
 /// keep only the functions the component calls. In the order the module's WIT `named` them, then
 /// any other these packages build on, as a package printed whole may name one the component never
@@ -211,14 +259,14 @@ fn standard(name: &PackageName) -> bool {
 /// are a source only. A package found nowhere, an import the linker dropped because the code
 /// never calls it, is left to the reading of the contract, which names it.
 fn consumed_packages<'a>(
-    own: &str,
-    named: Vec<PackageName>,
+    inline: &BTreeSet<&PackageName>,
+    named: impl Iterator<Item = PackageName>,
     whole: Option<&'a Resolve>,
     types: Option<&'a Resolve>,
 ) -> Vec<(&'a Resolve, PackageId)> {
     // Each package wanted, by name, with the resolve that names it.
     let mut wanted: Vec<(PackageName, Option<&'a Resolve>)> =
-        named.into_iter().map(|name| (name, types)).collect();
+        named.map(|name| (name, types)).collect();
     let mut packages: Vec<(&'a Resolve, PackageId)> = Vec::new();
     let mut next = 0;
     while let Some((name, named_by)) = wanted.get(next).cloned() {
@@ -226,7 +274,7 @@ fn consumed_packages<'a>(
         let taken = packages
             .iter()
             .any(|(source, id)| source.packages[*id].name == name);
-        if standard(&name) || name.to_string() == own || taken {
+        if standard(&name) || inline.contains(&name) || taken {
             continue;
         }
         let Some((source, id)) = whole
@@ -310,7 +358,12 @@ fn temporary_name(name: &str) -> bool {
 
 /// Write `content` into `file` unless the file holds it already, through a temporary file
 /// `.<name>.<pid>.tmp` in the same directory renamed into place.
-fn write_if_changed(file: &Path, content: &str) -> Result<(), Error> {
+pub(crate) fn write_if_changed(file: &Path, content: &str) -> Result<(), Error> {
+    // The temporary name is unique across processes. Serialize writers within this process.
+    static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _writer = WRITER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     match std::fs::read(file) {
         Ok(current) if current == content.as_bytes() => return Ok(()),
         Ok(_) => {}
@@ -322,11 +375,15 @@ fn write_if_changed(file: &Path, content: &str) -> Result<(), Error> {
         .and_then(|name| name.to_str())
         .ok_or_else(|| Error(format!("{} has no file name", file.display())))?;
     let temporary = file.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-    std::fs::write(&temporary, content).map_err(|error| io("writing", &temporary, error))?;
-    std::fs::rename(&temporary, file).map_err(|error| {
+    let written = std::fs::write(&temporary, content)
+        .map_err(|error| io("writing", &temporary, error))
+        .and_then(|()| {
+            std::fs::rename(&temporary, file).map_err(|error| io("writing", file, error))
+        });
+    if written.is_err() {
         let _ = std::fs::remove_file(&temporary);
-        io("writing", file, error)
-    })
+    }
+    written
 }
 
 /// The contracts an earlier write left in `dir` under a former name of the world: the `.wit`

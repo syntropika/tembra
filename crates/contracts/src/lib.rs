@@ -34,6 +34,8 @@ mod state_patch;
 mod state_shape;
 mod state_value;
 mod states;
+#[cfg(feature = "authoring")]
+mod typescript;
 mod validate;
 
 pub use artifact::{

@@ -364,8 +364,12 @@ import { client } from "@syntropika/tembra-sdk/tooling";
 await client({ wit: "contract.wit", world: "calculator", out: "src/clients" });
 ```
 
-Each exported interface becomes `<out>/<namespace>-<package>-<interface>.ts`, a module the
-application commits and regenerates when the contract changes. It exports the interface identity,
+For a Rust Orb, add `ts_client = "src/clients"` to `#[tembra::orb]` to run the same generator
+when Cargo builds the Orb's primary library. The path is relative to the Orb's `Cargo.toml`.
+
+Each callable exported interface becomes `<out>/<namespace>-<package>-<interface>.ts`, a module the
+application commits and regenerates when the contract changes. The generator updates the current
+modules and preserves files from former interfaces and other Orbs. It exports the interface identity,
 the service's type (`Calculation` for `calculation`, with a `_` where the module already uses the
 name, as in `Context_` and `Promise_`) and `get`, which acquires the service of an Orb through a
 `Host` or a `Context` and wraps the reference with camelCase methods that call the kebab-case keys:

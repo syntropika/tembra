@@ -1,7 +1,7 @@
 //! An integration test with an Orb module of its own, in the library's package: were it to write
 //! the crate's `contract/`, it would also remove the library's contract, whose package it shares.
 
-#[tembra::orb(package = "example:shelf@1.0.0")]
+#[tembra::orb(package = "example:shelf@1.0.0", contract = "contract/library", ts_client = "browser/clients")]
 mod probe {
     pub mod echo {
         /// The echo.

@@ -3,7 +3,7 @@
 /// The number of books a shelf starts with, which the consumer reads.
 pub const FIRST: u32 = 3;
 
-#[tembra::orb(package = "example:shelf@1.0.0")]
+#[tembra::orb(package = "example:shelf@1.0.0", ts_client = "dist/clients")]
 pub mod shelf {
     pub mod books {
         /// The shelf.

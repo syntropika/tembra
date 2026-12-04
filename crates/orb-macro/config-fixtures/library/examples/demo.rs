@@ -2,7 +2,7 @@
 //! with `crate-type = ["lib"]`, would write the crate's `contract/`: the macro does not tell it
 //! from the library today.
 
-#[tembra::orb(package = "example:demo@1.0.0")]
+#[tembra::orb(package = "example:demo@1.0.0", ts_client = "browser/clients")]
 mod demo {
     pub mod show {
         /// The demonstration.

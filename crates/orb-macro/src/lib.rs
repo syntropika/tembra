@@ -150,6 +150,15 @@ fn options(attribute: proc_macro2::TokenStream) -> syn::Result<Options> {
             }
         } else if meta.path.is_ident("contract") {
             options.contract = Some(contract_output::parse(meta.value()?.parse()?)?);
+        } else if meta.path.is_ident("ts_client") {
+            let path = meta.value()?.parse::<LitStr>()?;
+            if path.value().is_empty() {
+                return Err(syn::Error::new(
+                    path.span(),
+                    "the TypeScript client output directory is empty",
+                ));
+            }
+            options.ts_client = Some(path);
         } else if meta.path.is_ident("import") && meta.input.peek(syn::token::Paren) {
             options.keyed.push(keyed::option(&meta)?);
         } else if meta.path.is_ident("import") {
@@ -168,7 +177,7 @@ fn options(attribute: proc_macro2::TokenStream) -> syn::Result<Options> {
             })?);
         } else {
             return Err(meta.error(
-                "unknown option; use #[orb(package = \"ns:name@1.0.0\", wit = \"dir\", contract = env!(\"OUT_DIR\"), import = \"ns:name/interface@version\", import(\"ns:name/interface@version\", keyed), context, no_std, crate = \"name\")]",
+                "unknown option; use #[orb(package = \"ns:name@1.0.0\", wit = \"dir\", contract = env!(\"OUT_DIR\"), ts_client = \"dir\", import = \"ns:name/interface@version\", import(\"ns:name/interface@version\", keyed), context, no_std, crate = \"name\")]",
             ));
         }
         Ok(())
@@ -243,6 +252,8 @@ struct Options {
     wit_roots: Vec<String>,
     /// The explicit contract output directory, literal or named by Cargo's environment.
     contract: Option<contract_output::Output>,
+    /// The optional TypeScript client directory, relative to the crate manifest.
+    ts_client: Option<LitStr>,
     /// The module imports the kernel's `tembra:guest/context` interface.
     context: bool,
     /// Supply the allocator and panic handler for a freestanding Wasm guest.
@@ -1818,8 +1829,8 @@ impl Analysis {
 /// it into the author's module, after the WIT both sides share. The native side names the Orb
 /// after the crate manifest's `[package.metadata.tembra]`, read by the caller, and alone reports
 /// a manifest the caller could not read: a component build never needs it. With `crate_dir`,
-/// the directory of the crate whose library is compiled for itself, its `contract/` is written
-/// too, as `cargo tembra build` writes it; the token tests pass none.
+/// the directory of the crate whose library is compiled for itself, write its WIT contract
+/// and any requested TypeScript clients. The token tests pass no directory.
 fn expand(
     options: Options,
     module: ItemMod,
@@ -1844,14 +1855,27 @@ fn expand(
     // rewritten only when their content changes. A compile error names what went wrong.
     if let Some(crate_dir) = crate_dir {
         let output = contract_output::directory(analysis.options.contract.as_ref(), crate_dir)?;
-        tembra_contracts::ModuleContract::new(&analysis.wit, analysis.wit_dir.as_deref())
-            .and_then(|contract| contract.write_to(&output))
-            .map_err(|error| {
-                syn::Error::new(
-                    analysis.ident.span(),
-                    format!("writing the contract into {}: {error}", output.display()),
-                )
-            })?;
+        let contract_error = |error| {
+            syn::Error::new(
+                analysis.ident.span(),
+                format!("writing the contract into {}: {error}", output.display()),
+            )
+        };
+        let module = tembra_contracts::ModuleContract::from_resolved(&analysis.wit, contract)
+            .map_err(contract_error)?;
+        module.write_to(&output).map_err(contract_error)?;
+        if let Some(path) = &analysis.options.ts_client {
+            let out = crate_dir.join(path.value());
+            module
+                .contract()
+                .write_typescript_clients(&out, &format!("{}.wit", module.world()))
+                .map_err(|error| {
+                    syn::Error::new(
+                        path.span(),
+                        format!("writing TypeScript clients into {}: {error}", out.display()),
+                    )
+                })?;
+        }
     }
     let (outer_attrs, inner_attrs) = placed(&analysis.attrs);
     let vis = &analysis.vis;

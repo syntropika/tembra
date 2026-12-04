@@ -1,0 +1,8 @@
+package example:library@1.0.0;
+
+interface catalog {
+  record query {
+    volume: u64,
+  }
+  lookup-volume: func(query: query) -> u64;
+}
