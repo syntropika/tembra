@@ -151,7 +151,7 @@ implementation types; the facade adds no serialization, wrapper runtime or dispa
 a compiled orb in Rust without a WIT file, see
 [the Rust orb example](../examples/rust-orb-service/README.md): `#[orb]` derives the
 contract from a module and `cargo tembra build` packages the artifact. The module's types stay the
-author's, with their own derives, and a state's `Default` and `serde` derives are the author's;
+author's, with their own derives, and a state's `Default` supplies its initial value;
 [the macro guide](../crates/orb-macro/README.md#moving-an-existing-orb-to-these-rules) lists the
 steps for an Orb written before that. A service of such an orb
 can own kernel-managed state with `#[state]`, validated by the state's own rule; see
@@ -590,6 +590,32 @@ subscription callback.
 detaches on drop. A reference-bound view becomes invalid and all its observations stop
 when the reference is released. Notification failures do not revert adopted state.
 The observer handle must be retained for as long as observation is desired.
+
+Generated Rust `#[state]` declarations use a per-service WIT schema for initialization,
+reads, updates and reload validation. They need `Default`, but do not require author
+`Serialize`, `Deserialize`, `Clone` or `PartialEq` implementations. Serde attributes such as
+`rename`, `flatten` and enum tagging do not change this schema. Native `Value` snapshots
+contain exact Rust 64-bit integer numbers; JavaScript snapshots and RPC clients receive
+`bigint` values at the corresponding WIT positions. Numeric strings remain strings, including
+inside nested records and lists. An absent option is `null` in portable snapshots.
+
+The state root must be a data-only record. Its fields can contain supported WIT scalars,
+records, variants, lists, options, results and tuples. Resources, recursive types, opaque JSON,
+unsupported external types and containers, and 128-bit integers are rejected at compile time.
+Nested options remain outside the portable profile. Floating-point state must be finite;
+stored negative zero becomes positive zero.
+
+The kernel checks the object's identity and revision before adopting a candidate. A cancelled
+or stale update returns the authoritative retained snapshot and does not rerun the author's
+mutation closure. The generated guest may cache a snapshot and send changed fields or root-list
+elements. The shared contract checks patch shapes, the author applies its business rule to
+canonical data, and the kernel owns revision checks, adoption and publication.
+
+A reload requires the same structural state schema and version, then decodes and validates the
+retained value again. Changing an integer field to a string, renaming a field, or crossing between
+typed generated state and the low-level legacy JSON state interface requires an explicit migration
+outside this API. There is no automatic migration or recovery of previously rounded integers.
+Source Orb state remains dynamic.
 
 The native host drives kernel clock ticks and keeps one timer for the next deadline,
 including idle/linger expiry. `Host::with_clock` permits a supplied monotonic `Clock`

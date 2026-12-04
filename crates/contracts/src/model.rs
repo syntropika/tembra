@@ -316,13 +316,16 @@ pub(crate) struct Prepared {
     /// Checked keyed-reference views, keyed by import binding. Empty unless an artifact's
     /// metadata declared reference roles; derived and checked once when the artifact is decoded.
     pub references: BTreeMap<String, crate::ReferenceBinding>,
+    pub states: BTreeMap<String, crate::StateBinding>,
 }
 
 impl PartialEq for PreparedContract {
-    /// Compare the declared contract and its checked reference roles, independent of how it was
+    /// Compare the declared contract and its checked reference and state roles, independent of how it was
     /// produced.
     fn eq(&self, other: &Self) -> bool {
-        self.0.model == other.0.model && self.0.references == other.0.references
+        self.0.model == other.0.model
+            && self.0.references == other.0.references
+            && self.0.states == other.0.states
     }
 }
 
@@ -371,6 +374,7 @@ impl PreparedContract {
             spellings,
             wide,
             references: BTreeMap::new(),
+            states: BTreeMap::new(),
         })))
     }
 
@@ -417,6 +421,18 @@ impl PreparedContract {
     /// contracts that were not decoded from an artifact, and for components without roles.
     pub fn references(&self) -> &BTreeMap<String, crate::ReferenceBinding> {
         &self.0.references
+    }
+
+    /// Attach only state bindings derived by the role checker.
+    pub(crate) fn set_states(&mut self, states: BTreeMap<String, crate::StateBinding>) {
+        if self.0.states != states {
+            Arc::make_mut(&mut self.0).states = states;
+        }
+    }
+
+    /// Checked typed state bindings, keyed by their owning service identity.
+    pub fn states(&self) -> &BTreeMap<String, crate::StateBinding> {
+        &self.0.states
     }
 
     /// Resolve a type reference that `Model::check` has already bounded.

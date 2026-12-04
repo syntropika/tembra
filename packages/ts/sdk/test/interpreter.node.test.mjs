@@ -9,6 +9,8 @@ import path from "node:path";
 import { readFile, mkdtemp, writeFile, rm, readdir } from "node:fs/promises";
 import { createHost, directoryFilesystem } from "../dist/node.js";
 import { verifyPrecisionScenario } from "./precision-scenario.ts";
+import { verifyStateObservationScenario } from "./component-state-observation-scenario.ts";
+import { signature } from "../dist/runtime/adapters.js";
 import { verifyContextAcquireScenario } from "./context-acquire-scenario.ts";
 import { verifyKeyedCompiledScenario } from "./keyed-compiled-scenario.ts";
 import {
@@ -23,6 +25,29 @@ import {
 } from "./ingress-scenario.ts";
 
 const fixtures = process.env.TEMBRA_WASM_FIXTURES;
+
+test(
+  "Node: source reference snapshots keep typed and untyped numeric policies through reload",
+  { skip: missing("TEMBRA_WASM_FIXTURES"), timeout: 60000 },
+  async () => {
+    const host = createHost();
+    try {
+      const metadata = JSON.parse(
+        await readFile(path.join(fixtures, "state-observation.json"), "utf8"),
+      );
+      await verifyStateObservationScenario(
+        host,
+        async (name) => new Uint8Array(await readFile(path.join(fixtures, `${name}.wasm`))),
+        signature,
+        metadata.providerSignature,
+      );
+    } finally {
+      await host.close();
+    }
+    assert.equal(host.diagnostics().references, 0);
+    assert.equal(host.diagnostics().values, 0);
+  },
+);
 
 test(
   "Node: source Orbs select keyed instances per request",

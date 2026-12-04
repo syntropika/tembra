@@ -10,6 +10,7 @@ description = "Isolated WebAssembly execution over the Tembra host"
 [dependencies]
 tembra = { package = "tembra-runtime", path = "../runtime", version = "=0.4.0", features = [
   "hooks",
+  "typed-state",
 ] }
 tembra-contracts.workspace = true
 serde.workspace = true

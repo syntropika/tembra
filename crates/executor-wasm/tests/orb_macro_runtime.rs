@@ -53,6 +53,8 @@ fn contract(bytes: &[u8]) -> (String, Contract) {
         .map(|rest| rest.trim_end_matches('{').trim())
         .expect("the embedded WIT declares a world");
     let contract = Contract::from_source("runtime.wit", &text, Some(world)).unwrap();
+    let roles = contract.embedded_roles(bytes).unwrap();
+    let contract = contract.with_states(&roles.states).unwrap();
     (text, contract)
 }
 
@@ -128,7 +130,18 @@ fn host(import: &str, provider: &str) -> (String, Binding) {
 /// types its view `use`s, binds to nothing.
 fn bindings() -> BTreeMap<String, Binding> {
     BTreeMap::from([
-        ("tembra:guest/state@1.0.0".to_owned(), Binding::Kernel),
+        (
+            "example:runtime/state-walker@1.0.0".to_owned(),
+            Binding::Kernel,
+        ),
+        (
+            "example:runtime/state-readings@1.0.0".to_owned(),
+            Binding::Kernel,
+        ),
+        (
+            "example:runtime/state-permits@1.0.0".to_owned(),
+            Binding::Kernel,
+        ),
         host(RANDOM, "random"),
         host(CLOCK, "clocks"),
         view(),
@@ -175,7 +188,7 @@ fn guests() -> [Guest; 2] {
             .collect();
         assert_eq!(
             dependencies,
-            ["wasi-clocks.wit", "wasi-random.wit", "tembra-guest.wit"],
+            ["wasi-clocks.wit", "wasi-random.wit"],
             "{name}"
         );
         // The keyed imports' views and the plain imports need their providers named; the WASI
@@ -423,7 +436,7 @@ fn walk(pool: &mut LocalPool, host: &Host, name: &str) {
     let state = walker.state::<Value>().unwrap();
     assert_eq!(
         *state.value().unwrap(),
-        json!({"at": {"x": 0, "y": 0}, "facing": "North", "moves": 0}),
+        json!({"at": {"x": 0, "y": 0}, "facing": "north", "moves": 0}),
         "{name}"
     );
     let call = |pool: &mut LocalPool, method: &'static str, arguments: Value| {
@@ -465,20 +478,19 @@ fn walk(pool: &mut LocalPool, host: &Host, name: &str) {
     );
     assert_eq!(
         *state.value().unwrap(),
-        json!({"at": {"x": 0, "y": 0}, "facing": "North", "moves": 6}),
+        json!({"at": {"x": 0, "y": 0}, "facing": "north", "moves": 6}),
         "{name}"
     );
     walker.release().unwrap();
 }
 
-/// A native Orb of the macro keeps a `#[state]` as the JSON a component of the macro keeps for the
-/// same value: the text serde writes, as the kernel reads it. The native fixture's walker keeps a
+/// A native Orb of the macro keeps a `#[state]` in the same WIT shape as a component. The native fixture's walker keeps a
 /// `Position` with the fields and case names of the runtime fixture's, so the two states start
 /// alike, and two walks that end in the same place, each with its fixture's moves, leave the same
 /// JSON, which a host reads from either object the same way.
 #[test]
 #[ignore = "requires TEMBRA_WASM_ORB_MACRO_STD"]
-fn a_native_state_keeps_the_json_of_a_component() {
+fn native_and_component_state_keep_values_with_their_own_wit_types() {
     let bytes = component("TEMBRA_WASM_ORB_MACRO_STD");
     let (_, contract) = contract(&bytes);
     let roles = contract.embedded_roles(&bytes).unwrap();
@@ -538,12 +550,21 @@ fn a_native_state_keeps_the_json_of_a_component() {
             {"tag": "turn", "val": "east"},
         ]]),
     );
-    let walked = json!({"at": {"x": -1, "y": 2}, "facing": "East", "moves": 4});
+    let walked = json!({"at": {"x": -1, "y": 2}, "facing": "east", "moves": 4});
     assert_eq!(*compiled_state.value().unwrap(), walked);
     assert_eq!(*native_state.value().unwrap(), walked);
+    assert_eq!(compiled.state_snapshot().unwrap().1, walked);
+    // The native walker's coordinates are s64; the component walker's are s32.
     assert_eq!(
-        compiled.state_snapshot().unwrap().1,
-        native.state_snapshot().unwrap().1
+        native.state_snapshot().unwrap().1,
+        json!({
+            "at": {
+                "x": {"$tembra": ["bigint", "-1"]},
+                "y": {"$tembra": ["bigint", "2"]},
+            },
+            "facing": "east",
+            "moves": 4,
+        })
     );
     compiled.release().unwrap();
     native.release().unwrap();
@@ -2449,19 +2470,16 @@ fn a_contribution_builds_with_or_without_the_runtimes_hooks() {
     module_natively("contributor,native-hooks");
 }
 
-/// A state's version across a reload, in a component build, std and freestanding: the counter of
-/// the `versioned` feature keeps its state at version 1, and its next revision, built with
-/// `revised`, at version 2. The versions are compared on reload. Changing the version of a living
-/// object's state needs a migration of its value, which the macro does not declare: the reload is
-/// refused with `invalid/state_version`, as a native host refuses it, and the running revision
-/// keeps serving the object. Once the object is released the reload goes through, and a new
-/// object starts from the next revision's state at its version; going back to version 1 is then
-/// refused the same way.
+/// A state schema across a version change, std and freestanding: `revised` adds a field and
+/// raises version 1 to 2. The schema guard refuses the live object's reinterpretation with
+/// `conflict/state` before comparing versions, and the running revision keeps serving it.
+/// Once the object is released the reload goes through and a new object starts at version 2;
+/// going back to version 1 is refused by the same schema guard.
 /// Natively, each revision keeps its state at its version, across a reload of its own code: one
 /// build of the crate holds one revision, so a native host cannot reload one into the other.
 #[test]
 #[ignore = "requires TEMBRA_WASM_ORB_MACRO_STD"]
-fn a_state_version_is_compared_across_a_reload() {
+fn a_state_schema_change_requires_migration_across_versions() {
     const COUNTER: &str = "tallies::example:versioned/counter@1.0.0";
     let engine = Engine::new(Limits::default()).unwrap();
     for runtime in ["", ",no-std"] {
@@ -2488,7 +2506,7 @@ fn a_state_version_is_compared_across_a_reload() {
         let refused = reload(&mut pool, &next).expect_err("a raised version needs a migration");
         assert_eq!(
             (refused.code, refused.reason.as_str()),
-            (Code::Invalid, "state_version"),
+            (Code::Conflict, "state"),
             "{runtime}: {refused}"
         );
         assert_eq!(add(&mut pool, &counter, 1), json!(4), "{runtime}");
@@ -2513,7 +2531,7 @@ fn a_state_version_is_compared_across_a_reload() {
         let refused = reload(&mut pool, &first).expect_err("a lowered version needs a migration");
         assert_eq!(
             (refused.code, refused.reason.as_str()),
-            (Code::Invalid, "state_version"),
+            (Code::Conflict, "state"),
             "{runtime}: {refused}"
         );
         assert_eq!(add(&mut pool, &counter, 1), json!(3), "{runtime}");
@@ -3128,16 +3146,13 @@ fn wasi_provider_imports_answer_in_a_component_under_their_grants() {
     module_natively("io");
 }
 
-/// A module with a state, a root resource and the `context` that implements an interface of a
-/// contract whose `deps/` holds the kernel's package, `tembra-guest.wit`, as `cargo tembra build`
-/// writes it, in a component build, std and freestanding, and natively: the module `steady` of the
-/// `steady` feature consumes the state example's contract. The macro reads the kernel's package
-/// once, from that directory, and the component answers: each object counts in its state, through
-/// the root's resource, and the `context` names the call's principal, which the counter refuses
-/// for `mallory`; so does the module's `orb()` in the fixture's native test.
+/// A module with its own state, a root resource and context implements an interface from the
+/// typed state example's generated contract, std, freestanding and natively. Each object keeps
+/// its count through a local data type while methods take and return the consumed type. The
+/// context names the call's principal, which the counter refuses for `mallory`.
 #[test]
 #[ignore = "requires TEMBRA_WASM_ORB_MACRO_STD"]
-fn a_contract_holding_the_kernel_package_is_consumed_both_ways() {
+fn a_typed_state_contract_is_consumed_both_ways() {
     const COUNTER: &str = "steady::example:counter/counter@1.0.0";
     let engine = Engine::new(Limits::default()).unwrap();
     for features in ["steady", "steady,no-std"] {

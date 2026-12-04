@@ -24,6 +24,17 @@ pub struct PreparedState {
 impl Host {
     /// Attach initial state once while the object is loading.
     pub fn initialize_state(&self, object: Id, value: Id, version: Version) -> Result<Snapshot> {
+        self.initialize_state_with_schema(object, value, version, None)
+    }
+
+    /// Attach initial state with its immutable, adapter-checked structural identity.
+    pub fn initialize_state_with_schema(
+        &self,
+        object: Id,
+        value: Id,
+        version: Version,
+        schema: Option<String>,
+    ) -> Result<Snapshot> {
         if value == 0 || !crate::valid_version(version) {
             return Err(Error::invalid(
                 Reason::State,
@@ -43,8 +54,42 @@ impl Host {
             version,
             revision: 0,
         };
+        object.state_schema = schema;
         object.state = Some(snapshot);
         Ok(snapshot)
+    }
+
+    /// Refuse reinterpretation of retained state under a different structural contract.
+    pub fn check_state_schema(&self, object: Id, expected: Option<&str>) -> Result<()> {
+        let inner = self.inner.borrow();
+        let object = inner
+            .objects
+            .get(&object)
+            .ok_or_else(|| gone(Reason::Object))?;
+        if object.state.is_none() {
+            return Err(gone(Reason::State));
+        }
+        if object.state_schema.as_deref() != expected {
+            return Err(Error::new(
+                Code::Conflict,
+                Reason::State,
+                "retained state requires the same structural schema",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Identify snapshots whose portable boundary is schema-driven.
+    pub fn state_is_typed(&self, object: Id) -> Result<bool> {
+        let inner = self.inner.borrow();
+        let object = inner
+            .objects
+            .get(&object)
+            .ok_or_else(|| gone(Reason::Object))?;
+        if object.state.is_none() {
+            return Err(gone(Reason::State));
+        }
+        Ok(object.state_schema.is_some())
     }
 
     /// Read state metadata without decoding the adapter-owned value.

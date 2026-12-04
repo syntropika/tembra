@@ -1,7 +1,7 @@
 import { EnvironmentPhase, KernelOp } from "../bridge/protocol.ts";
 import { Errors } from "../errors.ts";
 
-import { refuse } from "../error.ts";
+import { refuse, TembraError } from "../error.ts";
 import type { Context } from "../runtime/context.ts";
 import type { Environment } from "../runtime/records.ts";
 import type { Session } from "../runtime/session.ts";
@@ -59,6 +59,24 @@ export class Declaration {
       refuse(Errors.Invalid.State, "An object declares exactly one state");
     const version = options.version ?? 1;
     if (!Number.isInteger(version) || version <= 0) refuse(Errors.Invalid.StateVersion);
+    if (object.live) {
+      try {
+        this.session.kernel.command(KernelOp.StateSchema, {
+          object: object.id,
+          schema: options.schema,
+        });
+      } catch (error) {
+        if (!(error instanceof TembraError) || error.code !== "gone" || error.reason !== "state")
+          throw error;
+        if (options.schema !== undefined)
+          refuse({
+            code: "unsupported",
+            reason: "state_migration",
+            message:
+              "Adding typed state during replacement requires a transactional migration adapter",
+          });
+      }
+    }
     let binding = object.binding;
     if (!binding && object.live)
       binding = new StateBinding(this.session, object.id, validate(initial, options));
@@ -66,7 +84,12 @@ export class Declaration {
       const value = validate(initial, options);
       const id = this.session.values.put(value);
       try {
-        this.session.kernel.command(KernelOp.StateInit, { object: object.id, value: id, version });
+        this.session.kernel.command(KernelOp.StateInit, {
+          object: object.id,
+          value: id,
+          version,
+          schema: options.schema,
+        });
       } catch (error) {
         this.session.values.drop(id);
         throw error;

@@ -30,6 +30,9 @@ mod signatures;
 #[cfg(feature = "authoring")]
 mod standard;
 mod standard_sources;
+mod state_shape;
+mod state_value;
+mod states;
 mod validate;
 
 pub use artifact::{
@@ -62,6 +65,7 @@ pub use roles::ServicePolicy;
 pub use selection::OrbProvider;
 #[doc(hidden)]
 pub use standard_sources::{WASI_SOURCES, bundled};
+pub use states::{StateBinding, StateRole};
 /// The kernel's rules on what an Orb declares, which it checks when it installs one: re-exported
 /// for the `#[tembra::orb]` macro, which checks them at `cargo check`.
 #[cfg(feature = "authoring")]
@@ -119,3 +123,6 @@ mod resource_profile_tests;
 mod tests;
 #[cfg(all(test, feature = "authoring"))]
 mod wire_tests;
+
+#[cfg(all(test, feature = "authoring"))]
+mod state_tests;

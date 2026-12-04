@@ -86,10 +86,17 @@ struct Handles {
     /// The Orb table of a service environment: it holds Store-local imported handles and views.
     root: Option<Weak<Handles>>,
     next: Cell<u32>,
-    states: RefCell<BTreeMap<u32, State<Value>>>,
+    states: RefCell<BTreeMap<u32, StateHandle>>,
     references: RefCell<BTreeMap<u32, ReferenceHandle>>,
     resources: RefCell<BTreeMap<u32, Resource<u32>>>,
     hooks: RefCell<BTreeMap<u32, BoundHook>>,
+}
+
+/// A state handle keeps its checked wire codec beside the native retained value.
+#[derive(Clone)]
+struct StateHandle {
+    state: State<Value>,
+    contract: Option<tembra::TypedStateContract>,
 }
 
 impl Handles {
@@ -120,6 +127,13 @@ impl Drop for Handles {
     }
 }
 
+/// A checked service keeps its public alias separate from its contract identity.
+#[derive(Clone)]
+pub(crate) struct EnvironmentService {
+    pub alias: String,
+    pub interface: Option<String>,
+}
+
 /// A scope owns its native handles; numeric guest values cannot select another scope.
 #[derive(Clone)]
 pub(crate) struct Environment {
@@ -127,6 +141,7 @@ pub(crate) struct Environment {
     pub id: u64,
     handles: Rc<Handles>,
     service: Option<String>,
+    state_service: Option<String>,
     imports: Rc<BTreeMap<String, Rc<Import>>>,
     parent: Option<Rc<Handles>>,
     contract: tembra_contracts::PreparedContract,
@@ -139,7 +154,7 @@ impl Environment {
         session: Session,
         id: u64,
         declaration: Declaration,
-        service: Option<String>,
+        service: Option<EnvironmentService>,
         imports: Rc<BTreeMap<String, Rc<Import>>>,
         contract: tembra_contracts::PreparedContract,
         hook_bindings: Rc<BTreeMap<String, tembra_contracts::HookBinding>>,
@@ -163,7 +178,10 @@ impl Environment {
             session,
             id,
             handles,
-            service,
+            state_service: service
+                .as_ref()
+                .and_then(|service| service.interface.clone()),
+            service: service.map(|service| service.alias),
             imports,
             parent,
             contract,

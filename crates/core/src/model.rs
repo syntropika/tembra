@@ -275,6 +275,7 @@ pub(crate) struct Object {
     pub gate: Option<BTreeSet<Id>>,
     pub min_version: Version,
     pub state: Option<crate::Snapshot>,
+    pub state_schema: Option<String>,
     pub dependencies: BTreeSet<Id>,
 }
 

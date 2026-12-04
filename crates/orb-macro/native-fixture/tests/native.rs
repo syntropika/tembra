@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::{cell::RefCell, rc::Rc};
 use tembra::{
     Context, Host, LogRecord, Reference,
-    contracts::{Binding, Contract, guest},
+    contracts::{Binding, Contract, StateRole, guest},
     core::{Code, Lifetime},
 };
 use tembra_orb_native_fixture::calculator::{
@@ -27,7 +27,30 @@ const UNITS: &str = "calculator::example:calculator/units@1.0.0";
 /// The module's contract, read from its `WIT`, as a compiled or TypeScript caller validates what
 /// it sends to the Orb and what it receives.
 fn contract() -> Contract {
-    Contract::from_source("calculator.wit", calculator::WIT, Some("calculator")).unwrap()
+    Contract::from_source("calculator.wit", calculator::WIT, Some("calculator"))
+        .unwrap()
+        .with_states(
+            &[
+                (
+                    "example:calculator/walker@1.0.0".into(),
+                    StateRole {
+                        binding: "example:calculator/state-walker@1.0.0".into(),
+                        init: "example:calculator/state-walker-init@1.0.0".into(),
+                        version: 1,
+                    },
+                ),
+                (
+                    "example:calculator/accumulators@1.0.0".into(),
+                    StateRole {
+                        binding: "example:calculator/state-accumulators@1.0.0".into(),
+                        init: "example:calculator/state-accumulators-init@1.0.0".into(),
+                        version: 1,
+                    },
+                ),
+            ]
+            .into(),
+        )
+        .unwrap()
 }
 
 /// Whether the contract accepts `value` as the arguments, or as the result, of the method of an
@@ -70,14 +93,15 @@ fn with_main(
 #[test]
 fn the_declaration_is_the_plan_of_the_contract() {
     let orb = calculator::orb().unwrap();
-    let kernel = [guest::CONTEXT, guest::STATE, guest::RESOURCE]
-        .map(|interface| (interface.to_owned(), Binding::Kernel))
-        .into();
-    let mut expected = Contract::from_source("calculator.wit", calculator::WIT, Some("calculator"))
-        .unwrap()
-        .plan("calculator", 2, &kernel)
-        .unwrap()
-        .orb;
+    let kernel = [
+        guest::CONTEXT,
+        guest::RESOURCE,
+        "example:calculator/state-walker@1.0.0",
+        "example:calculator/state-accumulators@1.0.0",
+    ]
+    .map(|interface| (interface.to_owned(), Binding::Kernel))
+    .into();
+    let mut expected = contract().plan("calculator", 2, &kernel).unwrap().orb;
     for service in &mut expected.services {
         match service.name.as_str() {
             TALLY => service.lifetime = Lifetime::Host,

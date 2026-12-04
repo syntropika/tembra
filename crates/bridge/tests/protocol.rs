@@ -11,6 +11,38 @@ fn execute(kernel: &Kernel, request: &Value) -> std::result::Result<Value, Value
 }
 
 #[test]
+fn state_observation_profile_comes_from_the_retained_kernel_schema() {
+    let kernel = Kernel::new();
+    let mut orb = Orb::new("profiles", 1);
+    orb.services.push(Service::new("counter", ["read"]));
+    let prepared = kernel.host.prepare(vec![orb], vec![]).unwrap();
+    kernel.host.commit(prepared.id, vec![]).unwrap();
+    for (key, schema) in [("typed", Some("record<f64>")), ("legacy", None)] {
+        let claim = kernel
+            .host
+            .acquire(
+                Address {
+                    service: "counter".into(),
+                    key: vec![key.into()],
+                    principal: "host".into(),
+                },
+                1,
+                Default::default(),
+            )
+            .unwrap();
+        let request = json!({"op": "state-typed", "object": claim.object});
+        assert_eq!(execute(&kernel, &request).unwrap_err()["reason"], "state");
+        kernel
+            .host
+            .initialize_state_with_schema(claim.object, 100, 1, schema.map(str::to_owned))
+            .unwrap();
+        let before = kernel.host.snapshot(claim.object).unwrap();
+        assert_eq!(execute(&kernel, &request).unwrap(), json!(schema.is_some()));
+        assert_eq!(kernel.host.snapshot(claim.object).unwrap(), before);
+    }
+}
+
+#[test]
 fn named_commands_preserve_wire_errors_and_unknown_input_has_no_effect() {
     let kernel = Kernel::new();
     let before = kernel.host.diagnostics();

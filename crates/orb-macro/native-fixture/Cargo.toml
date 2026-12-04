@@ -28,8 +28,7 @@ wit-bindgen = { version = "=0.63.0", default-features = false, features = [
   "async",
   "bitflags",
 ] }
-# The free JSON the memo's methods take and return, `serde_json::Value`; the code the macro
-# generates for a state names it too, with serde.
+# Free JSON methods and tests use serde_json; selected author types also derive Serde.
 serde_json.workspace = true
 serde.workspace = true
 
@@ -41,7 +40,7 @@ tembra = { path = "../../tembra", default-features = false, features = ["macros"
 [dev-dependencies]
 # The tests are a native host: Cargo unifies the features, so the crate's `tembra` links the
 # runtime there and `orb()` exists; `authoring` reads the module's `WIT` as a contract.
-tembra = { path = "../../tembra", features = ["authoring"] }
+tembra = { path = "../../tembra", features = ["authoring", "rpc"] }
 futures.workspace = true
 
 [package.metadata.cargo-machete]

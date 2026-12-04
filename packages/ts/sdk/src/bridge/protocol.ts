@@ -44,6 +44,7 @@ export type Outcome = ValueOf<typeof Outcome>;
 
 export const CodecTag = Object.freeze({
   Bigint: "bigint",
+  Float: "float",
   Bytes: "bytes",
   Object: "object",
 } as const);

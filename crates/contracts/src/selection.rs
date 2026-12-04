@@ -28,6 +28,10 @@ impl PreparedContract {
                 continue;
             }
             let binding = entry.key.clone();
+            if self.state_for_binding(&binding).is_some() {
+                bindings.insert(binding, Binding::Kernel);
+                continue;
+            }
             // The kernel's own interfaces are neither Orb dependencies nor host capabilities.
             if let Some(contract) = interface
                 .contract

@@ -458,10 +458,18 @@ commands! {
         k.host.invocation(i.call.0).map(Invocation::from)
     };
     /// Initialize an object's state.
-    StateInit = "state-init" { object: Handle, value: Handle, version: u32 } -> Snapshot => |k, i| {
+    StateInit = "state-init" { object: Handle, value: Handle, version: u32, schema: Option<String> } -> Snapshot => |k, i| {
         k.host
-            .initialize_state(i.object.0, i.value.0, i.version)
+            .initialize_state_with_schema(i.object.0, i.value.0, i.version, i.schema)
             .map(Snapshot::from)
+    };
+    /// Refuse a different schema before reading retained adapter-owned values.
+    StateSchema = "state-schema" { object: Handle, schema: Option<String> } -> () => |k, i| {
+        k.host.check_state_schema(i.object.0, i.schema.as_deref())
+    };
+    /// Identify snapshots whose portable profile is backed by a retained state schema.
+    StateTyped = "state-typed" { object: Handle } -> bool => |k, i| {
+        k.host.state_is_typed(i.object.0)
     };
     /// Read an object's state metadata.
     Snapshot = "snapshot" { object: Handle } -> Snapshot => |k, i| {

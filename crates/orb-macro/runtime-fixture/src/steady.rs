@@ -1,7 +1,5 @@
-/// Implements `example:counter/counter@1.0.0` from the contract the state example's build wrote,
-/// whose `deps/` holds the kernel's package, `tembra-guest.wit`: with a state, a resource of the
-/// root and the `context`, the module needs that package too, which the macro adds to its bindings
-/// only when the consumed directory does not hold it already.
+/// Implements `example:counter/counter@1.0.0` from the typed state example's generated contract.
+/// Its own state copies the consumed data locally, alongside a root resource and the context.
 #[cfg_attr(
     feature = "no-std",
     tembra::orb(
@@ -39,19 +37,18 @@ pub mod steady {
         use super::{Additions, context, counter};
         use alloc::{format, string::String};
 
-        /// The count of one counter object, kept by the kernel: the consumed record.
-        #[state]
-        #[derive(serde::Serialize, serde::Deserialize)]
-        pub struct Kept {
-            pub count: counter::Count,
+        /// The consumed counter's data in this Orb's own state schema.
+        #[derive(Default, serde::Serialize, serde::Deserialize)]
+        pub struct SavedCount {
+            pub total: i64,
+            pub steps: u32,
         }
 
-        impl Default for Kept {
-            fn default() -> Self {
-                Kept {
-                    count: counter::Count { total: 0, steps: 0 },
-                }
-            }
+        /// The count of one counter object, kept by the kernel.
+        #[state]
+        #[derive(Default, serde::Serialize, serde::Deserialize)]
+        pub struct Kept {
+            pub count: SavedCount,
         }
 
         /// The counter of the consumed contract.
@@ -68,11 +65,18 @@ pub mod steady {
                     kept.count.total += by;
                     kept.count.steps += 1;
                 });
-                Ok(kept.count)
+                Ok(counter::Count {
+                    total: kept.count.total,
+                    steps: kept.count.steps,
+                })
             }
 
             pub fn read() -> counter::Count {
-                Kept::read().count
+                let count = Kept::read().count;
+                counter::Count {
+                    total: count.total,
+                    steps: count.steps,
+                }
             }
         }
     }
@@ -84,11 +88,10 @@ mod tests {
     use crate::native::{call, hosting, ready};
     use serde_json::{Value, json};
 
-    /// Natively too, the macro reads the kernel's package once, from the consumed contract, and
-    /// the Orb answers: each object counts in its state, through the root's resource, and the
-    /// `context` names the call's principal, which the counter refuses for `mallory`.
+    /// Natively too, each object keeps its count through the local state schema while methods
+    /// use the consumed contract and context refuses `mallory`.
     #[test]
-    fn a_contract_holding_the_kernel_package_is_consumed_natively() {
+    fn a_typed_state_contract_is_consumed_natively() {
         let (mut pool, host) = hosting(steady::orb().unwrap());
         let counter = ready(&mut pool, &host, "example:counter/counter@1.0.0");
         let mut add = |principal: &str, by: i64| {

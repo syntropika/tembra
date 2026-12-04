@@ -80,7 +80,7 @@ fn a_workspace_whose_application_enables_host_checks_beside_a_guest() {
     }
 }
 
-/// A `no_std` guest builds for wasm32 whatever the facade's features: without one that links std,
+/// An edition 2021 stateful `no_std` guest builds for wasm32 whatever the facade's features: without one that links std,
 /// on its module's panic handler, and with `host` or `contracts`, which another crate of its build
 /// may enable, on std's, which the facade then links in its place.
 #[test]

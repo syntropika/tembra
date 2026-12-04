@@ -1,7 +1,7 @@
 //! The walker of `calculator::orb()` in a native host: the kernel keeps the `#[state]` of each
 //! walker object, which its methods read and update through the kernel, natively as in a component.
-//! The host reads the state as the JSON serde writes, which is what a component keeps for the same
-//! value; the executor's `orb_macro_runtime` test compares the two.
+//! The host reads the state's WIT shape, which a component keeps for the same value; the
+//! executor's `orb_macro_runtime` test compares the two.
 use futures::{FutureExt, executor::LocalPool};
 use serde_json::{Value, json};
 use std::rc::Rc;
@@ -62,8 +62,7 @@ fn walk(
 }
 
 /// The kernel keeps one state per walker object, from the state's `Default`: a method updates it,
-/// locally or portably, and reads it, and the host reads it too, as the JSON serde writes, with the
-/// Rust names of its fields and of its enum's cases, where the boundary writes the WIT's. Another
+/// locally or portably, and reads it, and the host reads the same WIT field and case names. Another
 /// object of the service has its own state.
 #[test]
 fn a_method_reads_and_updates_the_state_of_its_object() {
@@ -73,7 +72,7 @@ fn a_method_reads_and_updates_the_state_of_its_object() {
     let main = walker(&mut pool, &host, "main");
     let other = walker(&mut pool, &host, "other");
     let state = main.state::<Value>().unwrap();
-    let start = json!({ "at": { "x": 0, "y": 0 }, "facing": "North", "moves": 0 });
+    let start = json!({ "at": { "x": 0, "y": 0 }, "facing": "north", "moves": 0 });
     assert_eq!(*state.value().unwrap(), start);
     let path = vec![
         Move::Step(2),
@@ -89,7 +88,7 @@ fn a_method_reads_and_updates_the_state_of_its_object() {
     assert_eq!(walk(&mut pool, &host, &main, "walk", path), Ok(ended));
     assert_eq!(
         *state.value().unwrap(),
-        json!({ "at": { "x": -1, "y": 2 }, "facing": "East", "moves": 4 })
+        json!({ "at": { "x": -1, "y": 2 }, "facing": "east", "moves": 4 })
     );
     assert_eq!(
         portable(&mut pool, &host, &main, "here", json!([])),
@@ -107,7 +106,7 @@ fn a_method_reads_and_updates_the_state_of_its_object() {
     );
     assert_eq!(
         *state.value().unwrap(),
-        json!({ "at": { "x": -1, "y": -1 }, "facing": "South", "moves": 6 })
+        json!({ "at": { "x": -1, "y": -1 }, "facing": "south", "moves": 6 })
     );
     assert_eq!(*other.state::<Value>().unwrap().value().unwrap(), start);
     assert_eq!(
@@ -138,7 +137,7 @@ fn a_refused_update_leaves_the_state_as_it_was() {
             moves: 1,
         })
     );
-    let kept = json!({ "at": { "x": 0, "y": 1 }, "facing": "North", "moves": 1 });
+    let kept = json!({ "at": { "x": 0, "y": 1 }, "facing": "north", "moves": 1 });
     assert_eq!(*state.value().unwrap(), kept);
     assert_eq!(
         walk(
@@ -195,7 +194,7 @@ fn a_cancelled_call_keeps_the_state() {
     );
     assert_eq!(
         *state.value().unwrap(),
-        json!({ "at": { "x": 0, "y": 2 }, "facing": "North", "moves": 1 })
+        json!({ "at": { "x": 0, "y": 2 }, "facing": "north", "moves": 1 })
     );
     main.release().unwrap();
     pool.run_until(host.close()).unwrap();
@@ -227,7 +226,7 @@ fn a_reload_keeps_the_state() {
     );
     assert_eq!(
         *main.state::<Value>().unwrap().value().unwrap(),
-        json!({ "at": { "x": -7, "y": 0 }, "facing": "West", "moves": 2 })
+        json!({ "at": { "x": -7, "y": 0 }, "facing": "west", "moves": 2 })
     );
     main.release().unwrap();
     pool.run_until(host.close()).unwrap();
@@ -261,11 +260,7 @@ fn a_reload_refuses_a_state_the_rule_of_the_new_code_refuses() {
     set_grid(1000);
     assert_eq!(
         (error.code, error.reason.as_str(), error.message.as_str()),
-        (
-            Code::Invalid,
-            "state",
-            "the state was refused: (0, 5) is off the grid"
-        ),
+        (Code::Invalid, "state_validation", "(0, 5) is off the grid"),
         "{error}"
     );
     pool.run_until(host.settled());
@@ -275,7 +270,7 @@ fn a_reload_refuses_a_state_the_rule_of_the_new_code_refuses() {
     );
     assert_eq!(
         *main.state::<Value>().unwrap().value().unwrap(),
-        json!({ "at": { "x": 0, "y": 5 }, "facing": "North", "moves": 1 })
+        json!({ "at": { "x": 0, "y": 5 }, "facing": "north", "moves": 1 })
     );
     main.release().unwrap();
     pool.run_until(host.close()).unwrap();

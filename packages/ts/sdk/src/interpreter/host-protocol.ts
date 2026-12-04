@@ -25,7 +25,11 @@ export type LogLevel = "log" | "debug" | "info" | "warn" | "error";
 
 /** Synchronous host operations. */
 export type HostRequest =
-  | { readonly operation: "console"; readonly level: LogLevel; readonly message: string }
+  | {
+      readonly operation: "console";
+      readonly level: LogLevel;
+      readonly message: string;
+    }
   | { readonly operation: "address" }
   | { readonly operation: "orb" }
   | { readonly operation: "signal.cancelled" }
@@ -37,9 +41,19 @@ export type HostRequest =
       readonly initial: unknown;
       readonly version: number;
       readonly validate: number | null;
+      readonly binding?: string;
     }
   | ({ readonly operation: "state.read" } & SnapshotRead)
-  | ({ readonly operation: "state.update"; readonly value: unknown } & Handle)
+  | ({ readonly operation: "state.current" } & Handle)
+  | ({
+      readonly operation: "state.apply";
+      readonly expected: { readonly owner: string; readonly revision: string };
+      readonly change: unknown;
+    } & Handle)
+  | ({
+      readonly operation: "state.update";
+      readonly value: unknown;
+    } & Handle)
   | {
       readonly operation: "reference.declare";
       readonly service: string;
@@ -87,6 +101,8 @@ export const WAIT_LIMIT_MILLISECONDS = 5000;
 type Kind =
   | "u32"
   | "string"
+  | "string?"
+  | "cursor"
   | "keys"
   | "level"
   | "json"
@@ -107,7 +123,14 @@ const SYNC = {
   "context.check": {},
   "context.principal": {},
   "context.cancel": {},
-  "state.declare": { initial: "json?", version: "u32", validate: "callback?" },
+  "state.declare": {
+    initial: "json?",
+    version: "u32",
+    validate: "callback?",
+    binding: "string?",
+  },
+  "state.current": HANDLE,
+  "state.apply": { ...HANDLE, expected: "cursor", change: "json" },
   "state.read": SNAPSHOT,
   "state.update": { ...HANDLE, value: "json?" },
   "reference.declare": { service: "string", key: "keys" },
@@ -149,6 +172,8 @@ export function survivesCancellation(request: HostRequest): boolean {
     case "console":
     case "signal.cancelled":
     case "state.read":
+    case "state.current":
+    case "state.apply":
     case "resource.read":
     case "reference.state":
     case "reference.status":
@@ -191,6 +216,25 @@ function field(value: unknown, kind: Kind, invalid: () => Error): unknown {
     case "u32":
       if (!isU32(value)) throw invalid();
       return value;
+    case "string?":
+      if (absent) return undefined;
+      if (typeof value !== "string") throw invalid();
+      return value;
+    case "cursor": {
+      if (!isRecord(value) || Object.keys(value).length !== 2) throw invalid();
+      const owner = field(value.owner, "revision?", invalid);
+      const revision = field(value.revision, "revision?", invalid);
+      if (
+        typeof owner !== "string" ||
+        typeof revision !== "string" ||
+        !/^(?:0|[1-9][0-9]*)$/.test(owner) ||
+        !/^(?:0|[1-9][0-9]*)$/.test(revision) ||
+        BigInt(owner) > 0xffff_ffff_ffff_ffffn ||
+        BigInt(revision) > 0xffff_ffff_ffff_ffffn
+      )
+        throw invalid();
+      return { owner, revision };
+    }
     case "string":
       if (typeof value !== "string") throw invalid();
       return value;

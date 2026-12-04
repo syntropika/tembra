@@ -454,8 +454,6 @@ name = "tembra-example-book"
 version = "0.1.0"
 dependencies = [
  "dlmalloc",
- "serde",
- "serde_json",
  "tembra",
 ]
 
@@ -464,8 +462,6 @@ name = "tembra-example-counter"
 version = "0.1.0"
 dependencies = [
  "dlmalloc",
- "serde",
- "serde_json",
  "tembra",
 ]
 
@@ -568,6 +564,7 @@ dependencies = [
  "futures-timer",
  "serde",
  "serde_json",
+ "tembra-contracts",
  "tembra-core",
 ]
 

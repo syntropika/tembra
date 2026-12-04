@@ -28,6 +28,7 @@ import { check, encode, packet, checkedResult, VALUE_LIMIT, type Encoded } from 
 import { HTTP_HANDLER, IngressExchange } from "./http-ingress.ts";
 import { Gate } from "./gate.ts";
 import { Scope } from "./scope.ts";
+import { ComponentState, type StateBinding } from "./component/state.ts";
 import {
   query,
   type ContractPort,
@@ -43,6 +44,7 @@ import { lift, shapes, type Signature, type WitFunction, type WitTypes } from ".
 /** The contract's `describe` answer, as far as this adapter reads it. */
 type Described = WitTypes & {
   references: Readonly<Record<string, ReferenceBinding>>;
+  states?: Readonly<Record<string, StateBinding>>;
   imports: { binding: string; functions?: Record<string, WitFunction> }[];
   exports: { binding: string; contract?: string; functions?: Record<string, WitFunction> }[];
 };
@@ -115,6 +117,8 @@ export class Revision {
   /** Where WIT `u64`/`s64` occur in each bound slot's arguments and result. */
   readonly signatures = new Map<number, Signature>();
   readonly scopes = new Map<number, Scope>();
+  /** Verified component state roles, also used when the physical worker is native. */
+  readonly states = new Map<string, ComponentState>();
   active = false;
   #closed = false;
 
@@ -231,6 +235,25 @@ export class Revision {
     const description = query<Described>(this.contract, { kind: "describe" });
     const compile = shapes(description);
     const names = description.javascriptNames;
+    for (const [service, binding] of Object.entries(description.states ?? {})) {
+      this.states.set(
+        service,
+        new ComponentState(service, binding, this.contract, this.signatures),
+      );
+      for (const [exports, identity, methods] of [
+        [true, binding.init, ["initial", "validate"]],
+        [false, binding.binding, ["current", "read", "apply"]],
+      ] as const) {
+        const entry = (exports ? description.exports : description.imports).find(
+          (entry) => entry.binding === identity,
+        );
+        for (const name of methods) {
+          const fn = entry?.functions?.[name];
+          if (!fn) throw new Error(`Missing checked state function ${identity}#${name}`);
+          this.signatures.set(binding[name], compile(fn));
+        }
+      }
+    }
     /**
      * The callback of the exported hook interface `contract`. Hook and contribution bindings carry
      * that full interface identity (the contract's own resolver chose it), so it is looked up as is.
@@ -277,23 +300,24 @@ export class Revision {
       this.importMethods.set(binding, methods);
     }
     let rootScope: Scope | undefined;
-    const create = (service: string | null) => async (declaration: Declaration) => {
-      const scope = new Scope(this, declaration, service);
-      if (service === null) rootScope = scope;
-      this.scopes.set(scope.id, scope);
-      await this.declare(
-        JSON.stringify({ kind: "create", environment: scope.id, service }),
-        scope.exchange({ declaration }),
-      );
-      return scope;
-    };
+    const create =
+      (service: string | null, contract?: string) => async (declaration: Declaration) => {
+        const scope = new Scope(this, declaration, service, contract);
+        if (service === null) rootScope = scope;
+        this.scopes.set(scope.id, scope);
+        await this.declare(
+          JSON.stringify({ kind: "create", environment: scope.id, service }),
+          scope.exchange({ declaration }),
+        );
+        return scope;
+      };
     const services: Record<string, ServiceDefinition> = {};
     for (const service of checked.services) {
       const { interface: binding, alias } = service;
       const exported = description.exports.find((item) => item.binding === binding)?.functions;
       services[service.name] = {
         [signature]: service.signature,
-        [declareFactory]: create(alias),
+        [declareFactory]: create(alias, binding),
         lifetime: service.lifetime,
         linger: service.linger,
         [admitFactory]: () => this.gate.enter(Math.max(1, Math.floor(this.timeout / 2))),
@@ -418,9 +442,15 @@ export class Revision {
         if (!scope) throw new Error("Validator scope is gone");
         const release = await this.gate.enter();
         try {
+          const typed =
+            scope.stateService === undefined ? undefined : this.states.get(scope.stateService);
           for (const callback of scope.validators)
             await this.declare(
-              packet({ kind: "validate", callback }, "value", encode(value)),
+              packet(
+                { kind: "validate", callback },
+                "value",
+                encode(typed ? typed.wire(value) : value),
+              ),
               scope.exchange({ validation: true }),
             );
         } finally {

@@ -345,6 +345,7 @@ fn roles_embedded_in_the_core_module_are_read_and_packaged() {
             .into(),
             services: [("test:embedded/ledger@1.0.0".into(), host)].into(),
             references: BTreeMap::new(),
+            states: BTreeMap::new(),
             wit: Some("../wit".into()),
         }
     );
@@ -354,6 +355,7 @@ fn roles_embedded_in_the_core_module_are_read_and_packaged() {
         ComponentRoles {
             contributions: [("test:embedded/audit@1.0.0".into(), -3)].into(),
             references: BTreeMap::new(),
+            states: BTreeMap::new(),
             hooks: [(
                 "test:embedded/guard@1.0.0".into(),
                 HookComposition::Waterfall
@@ -861,6 +863,7 @@ fn a_serialized_manifest_reads_back_as_written() {
             "example:counters/counter@1.0.0".into(),
         )]
         .into(),
+        states: BTreeMap::new(),
         wit: Some("../wit".into()),
     };
     let json = serde_json::to_string(&written).unwrap();

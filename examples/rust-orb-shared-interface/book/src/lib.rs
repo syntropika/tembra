@@ -9,14 +9,19 @@ extern crate alloc;
 mod keeper {
     pub mod keeper {
         use super::book;
-        use alloc::vec::Vec;
+        use alloc::{string::String, vec::Vec};
 
-        /// The entries of one book object, kept by the kernel: the shared package's own records,
-        /// which the bindings give `serde`'s derives because the state holds them.
+        /// The data of a shared entry in this Orb's own state schema.
+        pub struct StoredEntry {
+            pub label: String,
+            pub amount: i64,
+        }
+
+        /// The entries of one book object, kept by the kernel through the typed state contract.
         #[state]
-        #[derive(Default, serde::Serialize, serde::Deserialize)]
+        #[derive(Default)]
         pub struct Entries {
-            pub entries: Vec<book::Entry>,
+            pub entries: Vec<StoredEntry>,
         }
 
         /// Implements `book` of the shared package: every function of the interface, with the types
@@ -27,7 +32,12 @@ mod keeper {
         impl Keeper {
             /// Add an entry and return how many entries the book holds.
             pub fn add(entry: book::Entry) -> u32 {
-                Entries::update(|entries| entries.entries.push(entry))
+                Entries::update(|entries| {
+                    entries.entries.push(StoredEntry {
+                        label: entry.label,
+                        amount: entry.amount,
+                    });
+                })
                     .entries
                     .len() as u32
             }
@@ -43,7 +53,14 @@ mod keeper {
 
             /// The entries, in the order they were added.
             pub fn entries() -> Vec<book::Entry> {
-                Entries::read().entries
+                Entries::read()
+                    .entries
+                    .into_iter()
+                    .map(|entry| book::Entry {
+                        label: entry.label,
+                        amount: entry.amount,
+                    })
+                    .collect()
             }
         }
     }

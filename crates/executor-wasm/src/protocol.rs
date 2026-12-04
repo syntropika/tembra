@@ -182,6 +182,8 @@ pub enum Request {
         version: u32,
         #[serde(default)]
         validate: Option<u32>,
+        #[serde(default)]
+        binding: Option<String>,
     },
     /// `known` names the kernel revision whose protected value the guest already retains.
     #[serde(rename = "state.read")]
@@ -199,6 +201,20 @@ pub enum Request {
         id: u32,
         #[serde(default)]
         value: Value,
+    },
+    #[serde(rename = "state.current")]
+    StateCurrent {
+        #[serde(default)]
+        scope: Option<ScopeId>,
+        id: u32,
+    },
+    #[serde(rename = "state.apply")]
+    StateApply {
+        #[serde(default)]
+        scope: Option<ScopeId>,
+        id: u32,
+        expected: StateCursor,
+        change: Value,
     },
     #[serde(rename = "reference.declare")]
     ReferenceDeclare { service: String, key: Vec<String> },
@@ -292,6 +308,14 @@ pub struct Snapshot {
     pub version: u32,
 }
 
+/// Exact kernel object identity and revision used by the typed state ABI.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StateCursor {
+    pub owner: String,
+    pub revision: String,
+}
+
 /// Address returned to declaration factories.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Address {
@@ -315,12 +339,15 @@ impl Request {
     }
 
     /// Diagnostics and reads of already issued values stay usable after cancellation.
+    /// Typed commits reach the core so cancellation can answer with retained state.
     pub fn survives_cancellation(&self) -> bool {
         matches!(
             self,
             Self::Console { .. }
                 | Self::SignalCancelled {}
                 | Self::StateRead { .. }
+                | Self::StateCurrent { .. }
+                | Self::StateApply { .. }
                 | Self::ResourceRead { .. }
                 | Self::ReferenceState { .. }
                 | Self::ReferenceStatus { .. }
@@ -383,6 +410,7 @@ mod tests {
                 initial: Value::Null,
                 version: 1,
                 validate: None,
+                binding: None,
             }
         );
         assert_eq!(
@@ -394,8 +422,27 @@ mod tests {
                 initial: json!(3),
                 version: 1,
                 validate: None,
+                binding: None,
             }
         );
+    }
+
+    #[test]
+    fn typed_state_requests_keep_exact_cursor_strings() {
+        let request = Request::decode(r#"{"operation":"state.apply","id":2,"expected":{"owner":"18446744073709551615","revision":"9007199254740993"},"change":{"total":{"tag":"set","val":"18446744073709551615"}}}"#).unwrap();
+        let Request::StateApply {
+            expected, change, ..
+        } = &request
+        else {
+            panic!("expected a typed apply");
+        };
+        assert_eq!(expected.owner, u64::MAX.to_string());
+        assert_eq!(expected.revision, "9007199254740993");
+        assert_eq!(change["total"]["val"], u64::MAX.to_string());
+        assert_eq!(Request::decode(&request.encode()).unwrap(), request);
+        assert!(request.survives_cancellation());
+        assert!(Request::decode(r#"{"operation":"state.apply","id":2,"expected":{"owner":1,"revision":"2"},"change":{}}"#).is_err());
+        assert!(Request::decode(r#"{"operation":"state.current","id":2,"value":null}"#).is_err());
     }
 
     #[test]

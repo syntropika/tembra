@@ -25,6 +25,7 @@ export const Errors = Object.freeze({
     Host: define(Code.Closed, Reason.Host, "The host is closing"),
   }),
   Conflict: Object.freeze({
+    StateRevision: define(Code.Conflict, Reason.StateRevision, "The state revision changed"),
     AlreadyCommitted: define(
       Code.Conflict,
       Reason.AlreadyCommitted,

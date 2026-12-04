@@ -14,6 +14,13 @@ use tembra_core::{Code, Error, Result};
 )]
 enum Request {
     Describe {},
+    State {
+        service: String,
+        action: String,
+        value: Value,
+        #[serde(default)]
+        patch: Value,
+    },
     /// Select providers, check profiles and grants, plan, and map Orb imports in one exchange.
     Install {
         name: String,
@@ -147,6 +154,37 @@ impl PreparedContract {
     fn query(&self, request: Request, resources: bool) -> Result<Value> {
         match request {
             Request::Describe {} => Ok(self.describe()),
+            Request::State {
+                service,
+                action,
+                value,
+                patch,
+            } => {
+                let state = self
+                    .states()
+                    .get(&service)
+                    .ok_or_else(|| invalid("unknown typed state service"))?;
+                let native = if action == "from-portable" {
+                    self.state_from_portable(state, &value).map_err(invalid)?
+                } else {
+                    self.from_wire(state.initial, false, value)
+                        .map_err(invalid)?
+                };
+                match action.as_str() {
+                    "apply" => {
+                        let args = serde_json::json!([{"owner":"0", "revision":"0"}, patch]);
+                        let args = self.from_wire(state.apply, true, args).map_err(invalid)?;
+                        let candidate = self
+                            .apply_state_patch(state, &native, &args[1])
+                            .map_err(invalid)?;
+                        self.to_wire(state.initial, false, candidate)
+                            .map_err(invalid)
+                    }
+                    "portable" => self.state_to_portable(state, &native).map_err(invalid),
+                    "from-portable" => self.to_wire(state.initial, false, native).map_err(invalid),
+                    _ => Err(invalid("unknown typed state action")),
+                }
+            }
             Request::Install {
                 name,
                 api_version,

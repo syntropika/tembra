@@ -5,6 +5,10 @@
 #![cfg_attr(all(target_arch = "wasm32", feature = "no-std"), no_std)]
 extern crate alloc;
 
+#[cfg(feature = "typed-state")]
+#[path = "../../native-fixture/src/typed_state.rs"]
+mod typed_state;
+
 #[cfg(feature = "rpc-provider")]
 #[path = "../../native-fixture/src/rpc_provider.rs"]
 mod rpc_provider;
@@ -291,17 +295,21 @@ mod guest {
             pub note: String,
         }
 
+        /// The provider's data copied into this Orb's own state schema.
+        #[derive(serde::Serialize, serde::Deserialize)]
+        pub struct SavedTally {
+            pub key: Vec<String>,
+            pub principal: String,
+            pub count: u32,
+        }
+
         /// The last tally a readings object took, and how many readings it made, kept by the
-        /// kernel as the JSON `serde` writes for the provider's record.
+        /// kernel through the typed state contract, including the provider's record.
         #[state]
         #[derive(Default, serde::Serialize, serde::Deserialize)]
         pub struct Recorded {
-            pub last: Option<counter::Tally>,
+            pub last: Option<SavedTally>,
             pub readings: u32,
-            /// How many readings were thrown away: no build holds the field, as `any()` is never
-            /// on, and the `Default` the state derives leaves it out with it.
-            #[cfg(any())]
-            pub discarded: u32,
         }
 
         #[service]
@@ -313,7 +321,11 @@ mod guest {
                 counter::add(amount).await;
                 let tally = counter::read().await;
                 Recorded::update(|recorded| {
-                    recorded.last = Some(tally.clone());
+                    recorded.last = Some(SavedTally {
+                        key: tally.key.clone(),
+                        principal: tally.principal.clone(),
+                        count: tally.count,
+                    });
                     recorded.readings += 1;
                 });
                 Reading { tally, note }

@@ -29,9 +29,10 @@ import { encode, VALUE_LIMIT, type Encoded } from "../codec.ts";
 import type { LogLevel } from "../host-protocol.ts";
 import { Scope, type Authority, type ScopeRevision } from "../scope.ts";
 import type { ContractPort, ExecutionScope, HookBinding } from "../types.ts";
-import { lift, type Signature } from "../wit-shape.ts";
+import { lift, shapes, type Signature } from "../wit-shape.ts";
 import type { ComponentPort } from "./port.ts";
 import type { Described } from "./revision.ts";
+import { ComponentState } from "./state.ts";
 import type { CallbackScope, ComponentScope } from "./scope.ts";
 import { converters, type FunctionValues, type GraphFunction } from "./values.ts";
 
@@ -58,6 +59,8 @@ export interface KernelTable {
   readonly root: KernelTable;
   /** The state handle of a service object that declared state. */
   state?: number;
+  /** The verified per-service state role, when this object uses typed state. */
+  typedState?: ComponentState;
   /** The resources this environment declared by name: the root's, or a service object's own. */
   readonly resources: Map<string, number>;
   /** The root's hook handles by the import binding that runs each hook. */
@@ -91,7 +94,11 @@ type Numbered =
       readonly name: string;
       readonly service?: string;
     }
-  | { readonly kind: "validate"; readonly environment: number; readonly service: string };
+  | {
+      readonly kind: "validate";
+      readonly environment: number;
+      readonly service: string;
+    };
 
 /** One function of a kernel interface the component exports, with its conversions. */
 interface Exported {
@@ -163,6 +170,7 @@ export class ComponentKernel {
   /** Kernel callbacks the component exports, as `interface#function`. */
   readonly #exports = new Map<string, Exported>();
   readonly #convert: (fn: GraphFunction) => FunctionValues;
+  readonly #states = new Map<string, ComponentState>();
   /** The tables `Scope` serves this revision's requests with. */
   readonly #revision: ScopeRevision;
   /** Whether the component imports the context interface: every environment reads its address. */
@@ -176,8 +184,30 @@ export class ComponentKernel {
   ) {
     const graph = owner.graph;
     this.#convert = converters(graph);
+    const compile = shapes(graph);
+    for (const [service, binding] of Object.entries(graph.states ?? {})) {
+      const state = new ComponentState(service, binding, owner.contract, owner.signatures);
+      this.#states.set(service, state);
+      for (const [exported, interfaceName, methods] of [
+        [true, binding.init, ["initial", "validate"]],
+        [false, binding.binding, ["current", "read", "apply"]],
+      ] as const) {
+        const entry = (exported ? graph.exports : graph.imports).find(
+          (entry) => entry.binding === interfaceName,
+        );
+        if (!entry) throw new Error("Missing checked typed state interface");
+        for (const method of methods) {
+          const fn = entry.functions?.[method];
+          if (!fn) throw new Error(`Missing checked typed state function ${method}`);
+          owner.signatures.set(binding[method], compile(fn));
+        }
+      }
+    }
     for (const entry of graph.exports) {
-      if (![STATE_INIT, RESOURCES_INIT, SERVICE_RESOURCES_INIT].includes(entry.contract ?? ""))
+      if (
+        ![STATE_INIT, RESOURCES_INIT, SERVICE_RESOURCES_INIT].includes(entry.contract ?? "") &&
+        ![...this.#states.values()].some((state) => state.binding.init === entry.binding)
+      )
         continue;
       for (const [name, fn] of Object.entries(entry.functions ?? {})) {
         const spelling = graph.javascriptNames[name];
@@ -194,6 +224,7 @@ export class ComponentKernel {
     const empty = new Map<never, never>();
     this.#revision = {
       contract: owner.contract,
+      states: this.#states,
       scopes: this.#scopes,
       // A component's Orb dependencies and reference views are served by its typed imports.
       views: empty,
@@ -233,7 +264,7 @@ export class ComponentKernel {
     contract: string | undefined,
   ): Promise<void> {
     if (!this.#used) return;
-    const scope = new Scope(this.#revision, declaration, service);
+    const scope = new Scope(this.#revision, declaration, service, contract);
     this.#scopes.set(scope.id, scope);
     const root = service === null ? undefined : environment.parent?.kernel;
     if (service !== null && !root) throw new Error("Missing component Orb kernel table");
@@ -262,7 +293,24 @@ export class ComponentKernel {
       if (contract === undefined) return;
       // The state first, then the resources, as the native worker asks: neither declaration
       // reads a resource of this object, which the object has not declared yet.
-      const describe = this.#exports.get(`${STATE_INIT}#declare`);
+      const typed = this.#states.get(contract);
+      if (typed) {
+        table.typedState = typed;
+        const initial = this.#stateExport(typed, "initial");
+        const value = await this.#call(environment, callback, initial, []);
+        table.state = execution.sync({
+          operation: "state.declare",
+          initial: typed.initial(value),
+          version: typed.binding.version,
+          binding: typed.binding.binding,
+          validate: this.#number({
+            kind: "validate",
+            environment: environment.id,
+            service: contract,
+          }),
+        }) as number;
+      }
+      const describe = typed ? undefined : this.#exports.get(`${STATE_INIT}#declare`);
       const declared = describe
         ? ((await this.#call(environment, callback, describe, [contract])) as {
             initial?: unknown;
@@ -356,16 +404,21 @@ export class ComponentKernel {
       const numbered = this.#numbers.get(number);
       if (numbered?.kind !== "validate" || numbered.environment !== environment.id)
         throw new Error("Unknown compiled state validator");
-      const validator = this.#exports.get(`${STATE_INIT}#validate`);
+      const typed = this.#states.get(numbered.service);
+      const validator = typed
+        ? this.#stateExport(typed, "validate")
+        : this.#exports.get(`${STATE_INIT}#validate`);
       if (!validator) throw new Error("The component declares no kernel state validator");
       // The validator may only read the retained state, as a source Orb's.
       const callback = environment.callback({ validation: true });
       let verdict: { tag?: unknown; val?: unknown };
       try {
-        verdict = (await this.#call(environment, callback, validator, [
-          numbered.service,
-          encode(value).text,
-        ])) as typeof verdict;
+        verdict = (await this.#call(
+          environment,
+          callback,
+          validator,
+          typed ? [typed.domain(typed.wire(value))] : [numbered.service, encode(value).text],
+        )) as typeof verdict;
       } finally {
         callback.cancel();
       }
@@ -408,6 +461,9 @@ export class ComponentKernel {
           (...args: unknown[]) => answer(name, values, values.hostArguments(args)),
         ]),
       );
+    const typed = [...this.#states.values()].find((state) => state.binding.binding === binding);
+    if (typed)
+      return serve((name, values, args) => values.toGuest(this.#typedState(typed, name, args)));
     switch (entry.contract) {
       case STATE:
         return serve((name, values, args) => values.toGuest(this.#state(name, args)));
@@ -426,6 +482,22 @@ export class ComponentKernel {
     const access = callback.scope.kernel;
     if (!access) throw new Error("The kernel interfaces need a callback of this Orb");
     return { callback, ...access };
+  }
+
+  /** Resolve a state callback only through the verified role's export binding. */
+  #stateExport(state: ComponentState, name: "initial" | "validate"): Exported {
+    const entry = this.owner.graph.exports.find((entry) => entry.binding === state.binding.init);
+    const exported = entry && this.#exports.get(`${entry.contract}#${name}`);
+    if (!exported) throw new Error(`Missing checked state export ${name}`);
+    return exported;
+  }
+
+  /** Restrict a typed import to the state of the object serving this callback. */
+  #typedState(state: ComponentState, name: string, args: readonly unknown[]): unknown {
+    const { table, execution } = this.#current();
+    if (table.state === undefined || table.typedState !== state)
+      throw new Error("Typed state import does not belong to this service object");
+    return state.serve(name, args, execution, table.state);
   }
 
   /** `state.read` and `state.update` of the state of the object the call runs on. */

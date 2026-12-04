@@ -180,26 +180,26 @@ starts with this explicit freestanding mode.
 | a free `pub fn` with `#[hook("ns:name/hook@version", priority = n)]`                    | `import` and `export` of that hook interface in the world: a contribution                                                                                            |
 | a unit struct with `#[hook("ns:name/hook@version", composition = c)]`                   | `import` and `export` of that hook interface in the world: a declaration                                                                                             |
 | a unit struct with `#[hook(composition = c, input = Type)]`                             | a hook `interface` of the package under the struct's name, its callback `apply` and the types the input reaches, imported and exported by the world: a declaration   |
-| a struct with named fields and `#[state(version = n)]` in a service's module            | `import tembra:guest/state` and `export tembra:guest/state-init` in the world, and a `record` when a method uses it                                                  |
+| a struct with named fields and `#[state(version = n)]` in a service's module            | a typed `state-<service>` import and `state-<service>-init` export, with independent structural copies of the state types                                            |
 | a struct with `#[resource(version = n)]` and a function marked `#[open]`                | `import tembra:guest/resources` and `export tembra:guest/resources-init` in the world; in a service's module, `export tembra:guest/service-resources-init` instead   |
-| `#[validate]` on a `fn(&self) -> Result<(), String>` of a `#[state]` struct             | nothing in the WIT: the state's rule, run on every update and on reload                                                                                              |
+| `#[validate]` on a `fn(&self) -> Result<(), String>` of a `#[state]` struct             | the typed initializer's `validate` callback; the author's rule runs on initialization, updates and reload                                                            |
 | `#[derive(..)]` on a struct or an enum that enters the WIT                              | nothing in the WIT: the type stays the author's, with its derives, attributes and impls as written                                                                   |
 | `#[close]` on a `fn(self)` of a `#[resource]` struct                                    | nothing in the WIT: run by the kernel at teardown, or when the object owning the resource goes                                                                       |
 | an inline `mod`                                                                         | nothing of its own: a service's module holds the service and what belongs to it, any other module holds items of the Orb or of the service above it                  |
 | `///` comments and `/** */` blocks                                                      | `///` comments in the WIT, one per line                                                                                                                              |
 
 Nothing is exported by accident. A service is a unit struct marked `#[service]`, in a module of
-its own; the `pub fn` of its `impl` blocks are its methods, private functions stay private. A struct or enum enters the WIT only
+its own; the `pub fn` of its `impl` blocks are its methods, private functions stay private. A struct or enum enters the public service WIT only
 when a service method, a WIT resource's function or a hook's input uses it, directly or through the
-fields of another type that enters; a state alone does not make a type enter. The other types of the
+fields of another type that enters. A state independently contributes its own copied WIT schema. The other types of the
 module, and unit structs without the marker, remain ordinary Rust, whatever they hold: only a type
 that enters the WIT needs a WIT spelling for its fields and cases, so an array field or a case with
 two unnamed payloads is a compile error there and nowhere else.
 
 Every type of the module stays the author's, with the derives, attributes and impls its author
 writes, whether it enters the WIT or not: the macro adds no derive to it, and carries none onto the
-bindings' types. A state's `Default` and `serde`'s traits, and the `serde` traits of every module
-type its fields reach, are the author's too (see [kernel-managed state](#kernel-managed-state)).
+bindings' types. A state's `Default` is the author's too; state encoding needs no Serde,
+`Clone` or `PartialEq` implementation on author types (see [kernel-managed state](#kernel-managed-state)).
 
 A type that enters the WIT is declared inside the Orb module, written inline, and named as rustc
 names it there: by the module that declares it, a path through the Orb's modules, a `use` by name,
@@ -353,7 +353,7 @@ fits the composition. The world imports the hook, which `run` calls, and exports
 portable hook contract requires; the bindings would spell the hook's types once per side, so the
 macro gives them one copy, the export's: `guard` is the export's module, and the bindings of the
 hook's import, generated apart, name its types. A service's function takes and returns
-`guard::Admission` as a derived interface's type, as `run` does, a state holds it as it is, and the
+`guard::Admission` as a derived interface's type, as `run` does, and the
 view of the hook's keyed import names it too; a type the hook `use`s from another interface of its
 package, `guard::Verdict`, is that interface's, which every side names. The `gatehouse` of the
 [runtime fixture](runtime-fixture/src/hooks.rs) does each. Which role an interface plays travels in
@@ -400,7 +400,7 @@ mod tally {
     pub mod counter {
         /// The state of one counter object.
         #[state(version = 1)]
-        #[derive(Default, serde::Serialize, serde::Deserialize)]
+        #[derive(Default)]
         pub struct Count {
             pub total: i64,
             pub steps: u32,
@@ -424,13 +424,13 @@ mod tally {
 
 The macro gives the state type two associated functions: `Count::read()` returns the state of the
 object running the current call, `Count::update(|count| ...)` changes it and stores it, returning
-the stored value. The state's `Default` is its initial value, and `serde`'s `Serialize` and
-`Deserialize` are how the kernel keeps it, as JSON: the three are the author's, derived or
-implemented anywhere in the crate, and so are the `serde` traits of every type of the module the
-state's fields reach. The macro writes none of them, only an assertion that the state implements
-the three, on the state's name, where rustc reports the one missing. A derive stays on the author's
-struct whether the state enters the WIT or not (see [Limits](#limits)). A state starts from a value
-of the author's choosing when the author implements `Default` by hand instead of deriving it:
+the stored value. The state's `Default` supplies its initial value and remains the author's,
+derived or implemented by hand. The macro generates structural WIT codecs for the state and the
+local records and enums its fields reach. Author types need no Serde, `Clone` or `PartialEq`
+implementation. Existing Serde derives and attributes remain available for unrelated serialization;
+`rename`, `flatten` and other Serde settings do not change the state schema or encoding. A state
+starts from a value of the author's choosing when the author implements `Default` by hand instead
+of deriving it:
 
 ```rust
 impl Default for Count {
@@ -445,7 +445,7 @@ of the module for instance, is a compile error: give the field's type one, by ha
 which for an enum marks the case it starts from, or implement the state's by hand:
 
 ```rust
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Default)]
 pub enum Phase {
     #[default]
     Open,
@@ -453,12 +453,27 @@ pub enum Phase {
 }
 ```
 
-Behind them, the world imports the kernel's `tembra:guest/state` interface and exports
-`tembra:guest/state-init`: when the kernel creates a service object it asks the component for the
-declaration of that service's state, as JSON with its version, and binds it to the state it
-retains for the object. The executor serves both interfaces itself; the installer requires and
-grants nothing for them. A native host keeps the same state, with the same JSON, see
+For `Counter`, the world imports `state-counter` and exports `state-counter-init` in the
+Orb's package. The import contains structural copies of every reachable state type, a typed
+snapshot, an object/revision cursor, and typed patches. The initializer exports `initial()` and
+`validate(value)`. Explicit state-role metadata binds these interfaces to the owning service;
+interface names do not determine their runtime role. The executor supplies the state import
+without a provider grant. A native host uses the same checked WIT schema, see
 [using the Orb natively](#using-the-orb-natively).
+
+Each state has its own scoped schema. Types named `Balance` in different services remain valid,
+and a state's import never depends on types exported by a service. Field names and enum cases use
+the WIT boundary's spelling. Wide integers retain their exact values; JavaScript observers receive
+`bigint` at WIT `u64` and `s64` positions, while ordinary numeric strings remain strings.
+
+The component keeps at most one generated mirror per state, including in `no_std` builds. Every
+read checks the current object's owner and revision before reusing that mirror. An update runs the
+author's closure once, then submits a patch against that cursor. The host either acknowledges the
+candidate or returns its authoritative retained snapshot; a refused update never replays the
+closure. Changed root fields use explicit `keep` or `set` variants, so setting an `Option<T>` to
+`None` clears it. Root lists can use indexed updates for sparse edits with unchanged length, or a
+full replacement. Nested records and lists are replaced as typed subtrees; this does not provide
+arbitrary deep patch optimization.
 
 A state may carry its own rule: a function of its `impl` block marked `#[validate]`, of the shape
 `fn(&self) -> Result<(), String>`, under any name. Then `Count::update` returns
@@ -468,19 +483,23 @@ the new instance is asked whether it accepts the value it inherits: a refusal fa
 the running revision keeps serving, as the [state example](../../examples/rust-orb-state/README.md)
 shows for an update. A function named `validate` without the marker is ordinary Rust. Every state
 answers a reload, with a rule or without: the new instance first reads the value it inherits as its
-own state type, so a value of another shape, a field added or renamed under the same `version`,
-fails the reload instead of the first `read`. Another `version` fails the reload as well while an
-object holds the state, since the macro declares no migration of the value: the running revision
+own state type. A retained structural schema identity rejects changed field shapes or names
+before they can be reinterpreted, even when two types share a wire spelling, such as a `u64` and a
+string. Switching between legacy untyped state and generated typed state also fails reload.
+Another `version` fails the reload as well while an object holds the state, since the macro declares no migration of the value: the running revision
 keeps serving the object, and the objects created after a reload start at the new version.
 
-The kernel keeps the state as JSON, which has no room for a NaN or an infinite float: `serde_json`
-writes one as `null`, which reads back as no float, so a stored value holding one would fail every
-later `read` and the reload. `update` checks that the JSON of the new value reads back as the
-state's type before it sends the value to the kernel: a state with a rule returns the refusal from
-`update`, as it returns the rule's, and any other state traps; the kernel keeps the previous value
-either way. The initial value is checked the same way when the kernel creates the object, and one
-that does not read back traps the creation. The JavaScript hosts, Node, mobile and the browser,
-parse the state's JSON numbers as doubles, so an integer beyond ±2^53 loses precision there.
+State floats must be finite: NaN and infinity are rejected before storage, and stored negative
+zero is normalized to positive zero before the author's rule runs. With a rule, `update` returns an encoding refusal as it
+returns the rule's refusal; without a rule it traps. The initial value is checked too, and an
+invalid initial value traps creation. Failed writes retain the previous authoritative value.
+
+Typed state accepts portable local records, enums, variants, scalars, strings, lists, options,
+results and tuples. Maps, opaque `serde_json::Value`, resources and resource-containing values, external or
+consumed types, recursive graphs and unsupported scalar widths are compile errors. Copy a consumed
+value into a local data type before retaining it. Nested options are unsupported; use an explicit
+enum to represent each case. The legacy hand-written `tembra:guest/state` JSON interface remains
+available for low-level components, with its separate untyped contract.
 
 Two rules follow from the kernel, not from the macro. A service's state is reached only by the
 methods of that service: a call runs on one object, and the kernel refuses an update from any
@@ -719,10 +738,9 @@ enters the WIT through them. A function returning the resource, alone or in an `
 derived contract has no interface of its own, only the world, and `cargo tembra build` nests the
 shared package whole after it: the kernel holds every keeper of `example:ledger/book@1.0.0`, native
 or compiled, to one contract, and an installer binds a consumer of the interface to either. A
-derived service of the same Orb takes and returns the interface's types as they are, `book::Entry`,
-and a state holds them: see [the types of a consumed interface](#the-types-of-a-consumed-interface)
-and [rust-orb-shared-interface](../../examples/rust-orb-shared-interface/README.md), whose state
-keeps the entries.
+derived service of the same Orb takes and returns the interface's types as they are, `book::Entry`;
+see [the types of a consumed interface](#the-types-of-a-consumed-interface). Typed state instead
+retains local data types with its own structural schema.
 
 ## Importing another Orb's interface
 
@@ -1028,14 +1046,11 @@ A consumed type implements what its bindings give it: a record or a variant `Clo
 whose type the bindings' is; `Copy` on one holding a consumed type that holds a string or a list is
 a compile error on the derive, naming the consumed type.
 
-A state holds a consumed type too, in its fields or in the types of the module they reach. The
-bindings give `serde`'s derives to the consumed records, variants and enums a state holds, and to
-those these hold, each selected by its full name, and to no other type, so the kernel keeps the
-value as the JSON `serde` writes for the bindings' type, with the Rust names of its fields and
-cases. A state is a struct of the module: it holds a consumed type,
-but is none.
+Named state types must be local records or enums. A consumed type is a compile error in
+state, including through a local record's fields; convert its data into a local type to retain it.
+The macro does not derive Serde for a type merely because state reaches it.
 
-What a derived interface or a state does not take from a consumed interface is a compile error on
+What a derived interface does not take from a consumed interface is a compile error on
 the type that names it:
 
 - a name the interface does not define, the error listing its types and resources, and through a
@@ -1061,8 +1076,6 @@ the type that names it:
   WIT refuses a world whose import depends on one of its exports;
 - a consumed type in a derived hook's input, itself or in the types it reaches, which hold the
   module's own;
-- in a state, a resource, a type holding a resource handle, and a consumed flags or a type holding
-  one, which the bindings generate without `serde`'s derives;
 - a type, a resource or a function of the module named like a consumed type in a derived interface
   that knows both, since an interface's types and functions share one namespace.
 
@@ -1209,7 +1222,7 @@ mod ledger {
     pub mod pinned {
         /// Pinned's: the balance of one pinned ledger object, kept by the kernel.
         #[state]
-        #[derive(Default, serde::Serialize, serde::Deserialize)]
+        #[derive(Default)]
         pub struct Balance { pub total: i64 }
 
         #[service(lifetime = host)]
@@ -1255,8 +1268,8 @@ reports an item or a module that is not visible, on the author's line. Natively,
 resource's module, which sits in the service's module or below it and so sees the client.
 
 A name that enters the WIT is one across the modules, because the package has one namespace: the
-services, the hooks, the resources and the types a method or a hook mentions; a state that stays
-out of the WIT may repeat its name module by module, as `Balance` does. The modules the macro
+services, the hooks, the resources and the types a method or a hook mentions. State schemas are
+independent, so state-only types may repeat their names module by module, as `Balance` does. The modules the macro
 re-exports in the Orb module, `context`, an imported interface, a hook declared from a consumed
 package, and the Orb's own items are reached from a service's module through `super::`. See
 [rust-orb-service-lifetime](../../examples/rust-orb-service-lifetime/README.md).
@@ -1589,14 +1602,15 @@ handle type of each in turn; `Owned::from(handle)` gives the owned handle back, 
 resource into a call's arguments. See [owned WIT resources](../../docs/rust.md#owned-wit-resources).
 
 A [`#[state]`](#kernel-managed-state) serves a native host as it serves a component. The factory of
-the service that owns it declares it with `Declaration::state`, from the state's `Default` at its
+the service that owns it declares it with `Declaration::typed_state`, from the state's `Default` at its
 version, before the service's `#[create]` runs, and keeps it beside the object's environment; the
 state's `read` and `update` reach the state of the object whose method is running, which the native
 side sets around each poll of the method's future, as for the `context` functions. They serve the
 methods of the owning service and the functions of its WIT resources only, which run on its
 objects, and panic elsewhere, in a `#[create]` or a task for instance. The
-kernel keeps the JSON it keeps for a component of the same module, the text `serde_json` writes,
-with the Rust names of the fields and cases, so a host reads the state of either with
+kernel keeps schema-checked values with exact native integers, using generated structural codecs
+rather than the author's Serde implementation. Portable observation encodes WIT wide integers with
+the runtime's bigint profile. A native host can inspect the exact state with
 `reference.state::<serde_json::Value>()`. As in a component, a value the `#[validate]` function
 refuses never reaches the kernel, and `update` returns the refusal; the kernel refuses the value of
 a call cancelled since it started, and `update` returns the value it kept; and a reload reads the
@@ -1739,13 +1753,13 @@ build does, so a compile error there would also fail builds that never install t
 
 ## Moving an existing Orb to these rules
 
-An Orb written before the macro left its types to their author needs these changes. Most show as a
-compile error on the author's line; three do not, and the text marks them: a consumed type a state
-does not hold loses `serde`'s traits, an enum's `Debug` prints another text, and turning a
-`#[flags]` struct into a record changes the contract, which shows at installation.
+An Orb written before the macro left its types to their author needs these changes. The state
+ABI now uses structural WIT types: reload from legacy JSON state is refused while an object retains
+that state. Start new objects with the typed revision or migrate data explicitly outside this
+automatic reload path. Serde naming and flatten attributes no longer define retained state.
 
-A state derives `Default` and `serde`'s traits. The macro used to write them; it now asserts them
-on the state's name (see [kernel-managed state](#kernel-managed-state)):
+A state supplies `Default`; Serde derives may be removed when no other code needs them
+(see [kernel-managed state](#kernel-managed-state)):
 
 ```rust
 // Before: the macro added the derives.
@@ -1754,19 +1768,19 @@ pub struct Count { pub total: i64 }
 
 // After: the author's.
 #[state]
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Default)]
 pub struct Count { pub total: i64 }
 ```
 
-A module type a state reaches derives `serde`'s traits too, on every struct, enum and variant its
-fields hold. A field whose type has no `Default`, an enum for instance, needs one of its own:
+Types reached by state need no Serde derives. A field whose type has no `Default`, an enum for
+instance, needs one of its own when the state derives `Default`:
 
 ```rust
 // Before: only the state was marked.
 pub enum Phase { Open, Closed }
 
 // After: the type the state reaches, with the case it starts from.
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Default)]
 pub enum Phase {
     #[default]
     Open,
@@ -1817,11 +1831,8 @@ derive of another trait on the author's type needs the author's impl on the cons
 what the author derives, `North` where the bindings' type printed `Heading::North`. That is no
 compile error: a test, a log line or a message that compared the text changes.
 
-The bindings give `serde`'s traits only to the consumed types a state holds, directly or through
-the types of their package, and no longer to every consumed type. Code that serialized a consumed
-type the state does not hold, a record an imported interface returns, with `serde_json` for
-instance, no longer compiles: hold the type in a state, or convert it into a type of the module
-that derives `serde`'s traits. The error is rustc's, on the line that needs the trait.
+A consumed type cannot be retained directly in typed state. Convert it into a local record or enum;
+implement any unrelated serialization separately.
 
 Turning a `#[flags]` struct into a record changes the WIT, `flags pen` into `record pen`, and the
 JSON a portable caller reads and writes, from an object of the flags set to an object holding
@@ -1850,7 +1861,7 @@ each is done, the macro or rustc refuses the module on the item, with the fix in
 #[tembra::orb(package = "example:counter@1.0.0", context)]
 mod tally {
     #[state(service = Counter)]
-    #[derive(Default, serde::Serialize, serde::Deserialize)]
+    #[derive(Default)]
     pub struct Count { pub total: i64 }
 
     #[service]
@@ -1871,7 +1882,7 @@ mod tally {
         use super::context;
 
         #[state]
-        #[derive(Default, serde::Serialize, serde::Deserialize)]
+        #[derive(Default)]
         pub struct Count { pub total: i64 }
 
         #[service]
@@ -1893,17 +1904,8 @@ compile-fail cases `service_in_the_orb_module`, `two_services_in_one_module`,
 `wit_resource_outside_every_service`, `state_naming_its_service`, `root_in_a_service_module`,
 `inputs_in_a_service_module` and `hook_in_a_service_module` show each error.
 
-Tests: the state's derives, `a_states_default_and_serde_derives_are_the_authors` and the
-compile-fail cases `state_without_default` and `state_reaches_a_type_without_serde`; the `#[flags]`
-struct as a record, `a_struct_of_bool_fields_is_a_record` and `flags_on_a_record`; names of contract
-types, `a_contract_type_the_macro_does_not_follow_is_refused_with_how_to_name_it`,
-`contract_type_through_a_glob` and `contract_type_through_crate`; the derives the author's type
-keeps, `a_type_that_enters_the_wit_keeps_its_derives` and
-`a_hand_impl_for_a_type_of_the_module_is_the_authors`; the consumed types given `serde`,
-`a_state_holds_the_consumed_types_serde_writes` and
-`a_state_holding_no_consumed_type_asks_the_bindings_for_no_derive`. The text an enum's `Debug`
-prints and the pairing of an importer after the change to a record show at runtime and at
-installation, and no test asserts them.
+Tests cover author-owned derives and `Default`, typed state without Serde, scoped state names,
+unsupported state shapes, and the unchanged public contract naming and conversion rules.
 
 ## Moving a hand-written service to the macro
 
@@ -2129,10 +2131,8 @@ The macro rewrites the module, or each copy of it under `#[cfg]`, see
    hidden module `__tembra_declared`, of a world importing the hooks alone, whose `with` maps the
    types each hook defines to the export's and the interfaces they use to the first invocation's
    modules: `run` calls that import, and the hook's types have one Rust type.
-   With a state holding a consumed type, also `serde` derives on the bindings of the consumed
-   records, variants and enums the state holds, directly or through the types of the module, and
-   of those they hold, each by its full name in `additional_type_attributes`, and on no other
-   type;
+   With typed state, comparison derives are added only to its copied generated mirrors; the
+   author's types acquire no additional trait bounds;
 5. for each record, enum and variant of the module, `From` in both directions between the
    author's type and the bindings', written in the type's module, where its private fields are
    visible: a record field by field, an enum and a variant case by case, a case with named fields
@@ -2150,18 +2150,15 @@ The macro rewrites the module, or each copy of it under `#[cfg]`, see
 6. the author's items, unchanged;
 7. a private struct implementing the `Guest` trait of every interface, derived or implemented,
    but that of a service its `#[create]` builds, by forwarding to the author's functions, hook
-   callbacks and the kernel's `state-init` and
+   callbacks and each typed state's initializer and
    `resources-init` callbacks included, with a trapping callback for each declared hook, and
    `export!` under `#[cfg(target_arch = "wasm32")]`, so that a native build defines none of the
    component's export symbols; the resource trait of each `#[wit_resource]` struct on the struct
    itself, its constructor and methods forwarded and each type of the module converted, each handle wrapped, or taken back, at the boundary; with a declared hook, `run` on its struct, calling the hook's import, and, for a hook derived from `input = Type`, `From` in both directions between the author's types it reaches and the import side of the bindings too, whose copy of each type is another Rust type of the same WIT definition;
-8. with a state, an assertion that it implements `Default`, `Serialize` and `DeserializeOwned`,
-   on the state's name, and the `read`/`update` functions on each state type, over a hidden module that maps the kernel's JSON to the type with
-   `serde_json` and holds back a value whose JSON would not read back as the type, and reaches the
-   kernel through the bindings' import in a component build, inside `tembra::__guest!`, and through
-   the state each method's object declared natively, inside `tembra::__host!`; and the kernel's
-   `validate` callback, which reads the value a reload would adopt as the state type and runs the
-   state's `#[validate]` function on it;
+8. with a state, its `Default` requirement, structural codecs and `read`/`update` functions;
+   a bounded generated-mirror cache in component builds, cursor-checked typed field and root-list
+   patches, and native access to the state each method's object declared; typed `initial` and
+   `validate` exports that check the value and run the author's `#[validate]` rule;
 9. with a resource, one slot in the component's memory per root resource, filled by the `#[open]`
    function and emptied by the `#[close]` one, and one table per service resource, holding each
    object's value under the handle its open answered, and the `with` function on each resource
@@ -2182,9 +2179,9 @@ The macro rewrites the module, or each copy of it under `#[cfg]`, see
     with the `context` option, the native `context`, whose functions read the call each method's
     future runs for, see [using the Orb natively](#using-the-orb-natively).
 
-The crate must list `dlmalloc` (feature `global`) among its dependencies only with `no_std`, and
-`serde` (features `derive`, `alloc`) and `serde_json` (feature `alloc`) when it has a state: the
-generated code names them. `wit-bindgen` it does not list: the facade's `macros` feature brings
+The crate must list `dlmalloc` (feature `global`) among its dependencies only with `no_std`.
+Typed state needs no direct `serde` or `serde_json` dependency: generated native codecs reach the
+facade's value representation. `wit-bindgen` it does not list: the facade's `macros` feature brings
 the version whose rules the macro follows, and the generated code reaches it there.
 
 ## Limits
@@ -2215,16 +2212,13 @@ the version whose rules the macro follows, and the generated code reaches it the
   service's module to each object of that service; each opens after the resources its `depends`
   names and closes before them. The `#[open]` and `#[close]` functions take no arguments besides
   the value.
-- A state is serialized by `serde`: the kernel sees the Rust field names and enum cases, not the
-  camelCase spelling the executor gives WIT values on the portable boundary, a consumed type's
-  included. The state's `Default` and `serde`'s derives are the author's, on the state and on every
-  type of the module its fields reach: the macro asserts the three traits on the state's name, and
-  adds no derive. A derive under `#[cfg_attr(..)]` is the compiler's to evaluate, on a type outside
-  the WIT, and on one that enters it as long as no `#[cfg(..)]` hides in the `cfg_attr`, which is
-  refused (next rule).
-  JSON holds no NaN or infinite float, so a state holding one cannot be stored, and
-  the JavaScript hosts (Node, mobile, browser) parse JSON numbers as doubles, so an integer beyond
-  ±2^53 in a state loses precision there.
+- A state uses an independent copied WIT schema and author-supplied `Default`, with generated
+  codecs rather than author Serde. Serde attributes remain independent. Author states need no
+  `Clone` or `PartialEq`; generated mirrors provide cache comparisons. Wide integers remain exact,
+  NaN and infinity are refused, and stored negative zero is normalized. Root lists support sparse
+  indexed edits; deeper subtrees use replacement. Maps, opaque JSON, resources, external/consumed
+  types, recursive graphs and nested options are unsupported in state; use local data types and
+  explicit enums. See [kernel-managed state](#kernel-managed-state).
 - Types: records, enums, variants and the scalar, string, list, option, result and tuple types;
   64-bit integers cross the boundary exactly. A struct of `bool` fields is a record; a `flags`
   enters only as the type of a consumed interface. A consumed interface's data
@@ -2242,7 +2236,7 @@ the version whose rules the macro follows, and the generated code reaches it the
   runtime refuses it in a signature: write an enum of the module with a case for each in its place,
   as the error says.
 - An implemented interface is fixed by its WIT: the `impl` adds no function to it. A state is a
-  struct of the module, which holds a consumed package's records as they are but is none of them.
+  local record with an independent structural schema.
 - A record, an enum or a variant that enters the WIT stays the author's type, with its derives,
   its attributes, `#[serde(..)]` and an explicit discriminant included, and the impls the Orb's
   modules write for it, `Display` on a function's error among them, as written: the bindings' type
@@ -2255,8 +2249,8 @@ the version whose rules the macro follows, and the generated code reaches it the
   error naming it. A case with named fields, `Refused { reason: String }`, enters the WIT as a
   record of its own, `<enum>-<case>`, `outcome-refused`, which the bindings give the case as a
   tuple payload and the conversions fill field by field; another type or a function of the
-  interface whose WIT name is the record's is a compile error. Where a state reaches such a type,
-  its `serde` derives are the author's, as on the state. A resource it holds is wrapped into the
+  interface whose WIT name is the record's is a compile error. Typed state independently copies
+  the local data types it reaches. A resource a public method's type holds is wrapped into the
   bindings' handle type and taken back from it. A derived hook's input may reach it: the bindings
   hold a hook's types twice, in its export and in its import, and the author's type converts to and
   from each. A trait the author's type needs of what it holds, `PartialEq` on a record holding a

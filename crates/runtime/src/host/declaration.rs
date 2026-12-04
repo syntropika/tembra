@@ -33,6 +33,51 @@ impl Declaration {
         version: u32,
         validate: impl Fn(&T) -> Result<()> + 'static,
     ) -> Result<State<T>> {
+        self.check_state_declaration()?;
+        let state = State::new(self.host.clone(), self.object, initial, version, validate)?;
+        self.draft.state_version.set(Some(version));
+        let check = state.clone();
+        self.draft
+            .state_checks
+            .borrow_mut()
+            .push(Rc::new(move || check.validate_current()));
+        Ok(state)
+    }
+
+    /// Declare state whose values and portable observations share one checked WIT schema.
+    #[cfg(feature = "typed-state")]
+    pub fn typed_state(
+        &self,
+        initial: Value,
+        contract: crate::TypedStateContract,
+        validate: impl Fn(&Value) -> Result<()> + 'static,
+    ) -> Result<State<Value>> {
+        self.check_state_declaration()?;
+        let version = contract.version();
+        let schema = contract.schema().to_owned();
+        let encoder = contract.clone();
+        let state = State::new_encoded(
+            self.host.clone(),
+            self.object,
+            initial,
+            version,
+            Some(schema),
+            move |value| {
+                contract.validate(value)?;
+                validate(value)
+            },
+            Rc::new(move |value| encoder.portable(value)),
+        )?;
+        self.draft.state_version.set(Some(version));
+        let check = state.clone();
+        self.draft
+            .state_checks
+            .borrow_mut()
+            .push(Rc::new(move || check.validate_current()));
+        Ok(state)
+    }
+
+    fn check_state_declaration(&self) -> Result<()> {
         self.check_declaration()?;
         if self.draft.state_version.get().is_some() {
             return Err(Error::invalid(
@@ -49,14 +94,7 @@ impl Declaration {
                 "adding state during replacement requires a transactional migration adapter",
             ));
         }
-        let state = State::new(self.host.clone(), self.object, initial, version, validate)?;
-        self.draft.state_version.set(Some(version));
-        let check = state.clone();
-        self.draft
-            .state_checks
-            .borrow_mut()
-            .push(Rc::new(move || check.validate_current()));
-        Ok(state)
+        Ok(())
     }
 
     /// Add an adapter-owned check of retained state during the kernel's replacement program.

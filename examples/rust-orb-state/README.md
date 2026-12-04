@@ -18,7 +18,7 @@ reloads the Orb with a fresh component instance while the count stays.
 ```rust
 /// The state of one counter object: its total and the number of additions made.
 #[state(version = 1)]
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Default)]
 pub struct Count {
     pub total: i64,
     pub steps: u32,
@@ -29,9 +29,10 @@ pub struct Count {
 holds it, `Counter` here, which sits beside `Count` in `pub mod counter`. The kernel keeps exactly one state per object, so a service
 has one state struct; `version` is what the kernel compares when the Orb is reloaded. The macro
 generates `Count::read()` and `Count::update(|count| ...)`. The initial value is
-`Count::default()`, and the kernel keeps the value as the JSON `serde` writes: the struct derives
-both, which the macro checks on its name. `total` is an `i64`: the WIT says `s64`, and the
-executor carries 64-bit integers exactly across the boundary, so the host can add five billion.
+`Count::default()`. WIT defines the state shape independently of Serde; no author serialization,
+cloning or equality derives are needed. `total` is an `i64`: the WIT says `s64`, and the
+executor carries 64-bit integers exactly across the boundary. JavaScript observers receive
+`bigint` values at these positions; numeric strings remain strings.
 
 ```rust
 impl Count {
@@ -53,22 +54,15 @@ refusal leaves the previous value in place, so `add` returns a `result<count, st
 The same function answers the kernel on a reload, when the new instance is asked whether it
 accepts the value it inherits; a refusal fails the reload and the running revision keeps serving.
 Without the marker, a function named `validate` is ordinary Rust, and a reload still checks that
-the inherited value reads as a `Count`. The world gains two lines:
+the inherited value reads as a `Count`.
 
-```wit
-world tally {
-  import tembra:guest/state@1.0.0;
-  export tembra:guest/state-init@1.0.0;
-  export counter;
-}
-```
-
-`tembra:guest` is the kernel's own package, bundled with `tembra-contracts` like WASI. When the
-kernel creates a `counter` object it calls the exported `state-init.declare` with the service's
-interface name, gets the initial JSON and the version back, and declares the state for that object;
-`read` and `update` then reach the state of the object running the call, and `state-init.validate`
-is what a reload calls: the new instance reads the value it inherits as a `Count` and runs the rule
-on it. The executor serves the import itself: the installer requires and grants nothing.
+The generated world imports a typed state interface and exports its typed initializer. Their
+records contain `total: s64` and `steps: u32`, including the values used to initialize, read,
+patch and validate state. Checked metadata associates these interfaces with the counter service.
+The executor serves the state import itself: the installer requires and grants nothing.
+The generated code may reuse a snapshot while the kernel's object identity and revision match,
+then send only changed fields. A stale or cancelled update returns the retained state without
+rerunning the mutation closure. The kernel remains responsible for adoption and notification.
 
 ## Build
 
@@ -84,7 +78,7 @@ The summary names the state next to the service:
 ```text
 exports, the services of counter:
   counter::example:counter/counter@1.0.0  methods: add, read
-kernel-managed state: the kernel keeps the state of this Orb's service objects (tembra:guest/state@1.0.0)
+kernel-managed typed state: example:counter/counter@1.0.0, version 1 (example:counter/state-counter@1.0.0)
 imports: none; the installer grants nothing
 ```
 
@@ -124,4 +118,15 @@ A state belongs to one service object and is reached only by that service's meth
 on one object, and the kernel refuses an update from any other context. The Orb's root is not an
 object, so a hook contribution has no kernel state; a root resource is what it can use, see
 [the hook contribution example](../rust-orb-hook-contribution/README.md#why-the-counts-are-a-resource-not-a-state). The
-kernel stores the state as JSON written by `serde`, with the Rust field names.
+state schema follows WIT field and case names, even if the author's Serde attributes use other
+names, flatten records or tag enums differently. The root must be a data-only record; supported
+fields include WIT scalars, records, variants, lists, options, results and tuples. Resource-containing or
+recursive state, opaque JSON, unsupported external types and containers, and 128-bit integers
+are rejected at compile time. Nested options are outside the portable profile. Floating-point
+values must be finite; stored negative zero becomes positive zero.
+
+A reload checks the structural schema and version before decoding and validating retained
+state. Changing a field type or name is refused, even if the old and new values could have the
+same JSON spelling. There is no automatic state migration. Crossing between generated typed
+state and the low-level legacy JSON state interface also requires an explicit migration outside
+this API. Source Orb state remains dynamic, and previously rounded integers cannot be recovered.

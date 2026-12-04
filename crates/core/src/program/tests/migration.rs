@@ -186,3 +186,40 @@ fn invalid_state_completion_recovers_and_drops_other_candidates() {
         assert!(host.inner.borrow().scopes[&scope].active);
     }
 }
+
+#[test]
+fn retained_state_schema_refuses_reinterpretation_without_changing_snapshot() {
+    let host = Host::new();
+    let mut orb = Orb::new("schema", 1);
+    orb.services.push(Service::new("schema", ["read"]));
+    let initial = host.prepare(vec![orb], vec![]).unwrap();
+    host.commit(initial.id, vec![]).unwrap();
+    for (key, schema) in [("typed", Some("record<u64>")), ("legacy", None)] {
+        let claim = host
+            .acquire(
+                Address {
+                    service: "schema".into(),
+                    key: vec![key.into()],
+                    principal: "host".into(),
+                },
+                1,
+                BTreeSet::new(),
+            )
+            .unwrap();
+        let snapshot = host
+            .initialize_state_with_schema(claim.object, 100, 1, schema.map(str::to_owned))
+            .unwrap();
+        host.check_state_schema(claim.object, schema).unwrap();
+        for incompatible in [Some("record<string>"), Some("record<u64>"), None] {
+            if incompatible == schema {
+                continue;
+            }
+            let error = host
+                .check_state_schema(claim.object, incompatible)
+                .unwrap_err();
+            assert_eq!(error.code, Code::Conflict);
+            assert_eq!(host.snapshot(claim.object).unwrap(), snapshot);
+        }
+        assert_eq!(host.state_is_typed(claim.object).unwrap(), schema.is_some());
+    }
+}

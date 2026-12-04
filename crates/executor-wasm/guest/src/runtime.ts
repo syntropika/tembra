@@ -115,8 +115,9 @@ import "./builtins.ts";
    * the host decides which callbacks may still use the handle.
    */
   function reference(scope: number, id: number, service: string) {
-    const state = stateValues.readable((known) =>
-      scoped(scope, "reference.state", known === undefined ? { id } : { id, known }),
+    const state = stateValues.readable(
+      (known) => scoped(scope, "reference.state", known === undefined ? { id } : { id, known }),
+      true,
     );
     return new Proxy(Object.create(null), {
       get(_target, method) {
@@ -201,13 +202,13 @@ import "./builtins.ts";
           get value() {
             return view.value;
           },
-          select(compute: (value: Json) => Json) {
+          select(compute: (value: ObservedState) => ObservedState) {
             return view.select(compute);
           },
           subscribe() {
             return view.subscribe();
           },
-          update(context: { check(): void }, change: (value: Json) => unknown) {
+          update(context: { check(): void }, change: (value: ObservedState) => unknown) {
             context.check();
             const value = validate(change(view.value));
             return view.adopt(scoped(owner, "state.update", { id, value }));

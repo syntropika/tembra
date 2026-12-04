@@ -343,6 +343,7 @@ pub fn summary(
         hooks,
         services,
         references,
+        states,
     } = roles;
     let world = &resolve.worlds[world];
     let (mut state, mut resources) = (false, false);
@@ -350,7 +351,10 @@ pub fn summary(
     writeln!(out, "exports, the services of {orb_name}:")?;
     for (key, item) in &world.exports {
         let id = world_key(resolve, key, None);
-        if contributions.contains_key(&id) || hooks.contains_key(&id) {
+        if contributions.contains_key(&id)
+            || hooks.contains_key(&id)
+            || states.values().any(|state| state.init == id)
+        {
             continue; // a hook callback, not a service
         }
         if is_ingress(resolve, key) {
@@ -415,6 +419,13 @@ pub fn summary(
             writeln!(out, "  {id}  priority {priority}")?;
         }
     }
+    for (service, role) in states {
+        writeln!(
+            out,
+            "kernel-managed typed state: {service}, version {} ({})",
+            role.version, role.binding
+        )?;
+    }
     if state {
         writeln!(
             out,
@@ -468,7 +479,11 @@ pub fn summary(
         if !callable {
             continue; // types only: nothing to bind
         }
-        if contributions.contains_key(&id) || hooks.contains_key(&id) || guest::reserved(&id) {
+        if contributions.contains_key(&id)
+            || hooks.contains_key(&id)
+            || guest::reserved(&id)
+            || states.values().any(|state| state.binding == id)
+        {
             // Bound to the provider through the contribution, the entry to the Orb's own hook,
             // or served by the kernel.
             context |= id == guest::CONTEXT;

@@ -190,6 +190,15 @@ build-orb-macro target-dir:
     cargo rustc --locked --release --target wasm32-unknown-unknown --manifest-path crates/orb-macro/runtime-fixture/Cargo.toml --target-dir "$fixture_target" --features no-std -- -Clinker=wasm-component-ld
     cp "$fixture_target/wasm32-unknown-unknown/release/tembra_orb_runtime_fixture.wasm" "$fixture_target/no-std.wasm"
 
+# Build the data-only typed state fixture and its generated WIT together.
+build-typed-state out-dir:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p "$1"
+    fixture_target="$(cd "$1" && pwd)"
+    TEMBRA_CONTRACT_DIR="$fixture_target/typed-state-contract" cargo rustc --locked --release --target wasm32-unknown-unknown --manifest-path crates/orb-macro/runtime-fixture/Cargo.toml --target-dir "$fixture_target" --no-default-features --features typed-state,no-std -- -Clinker=wasm-component-ld
+    cp "$fixture_target/wasm32-unknown-unknown/release/tembra_orb_runtime_fixture.wasm" "$fixture_target/typed-state.wasm"
+
 # Compile the same fixed-WIT codec provider and importing consumer used by the native tests.
 build-import-resources target-dir:
     cargo rustc --locked --release --target wasm32-unknown-unknown --manifest-path crates/orb-macro/runtime-fixture/Cargo.toml --no-default-features --features codec-provider --target-dir "$1" -- -Clinker=wasm-component-ld
@@ -210,7 +219,9 @@ test-orb-macro:
     fixture_target="${CARGO_TARGET_DIR:-target}/orb-macro"
     just build-orb-macro "$fixture_target"
     just build-import-resources "$fixture_target"
+    just build-typed-state "$fixture_target"
     fixture_target="$(cd "$fixture_target" && pwd)"
+    TEMBRA_WASM_ORB_TYPED_STATE="$fixture_target/typed-state.wasm" \
     TEMBRA_WASM_CODEC_PROVIDER="$fixture_target/codec-provider.wasm" \
     TEMBRA_WASM_CODEC_CONSUMER="$fixture_target/codec-consumer.wasm" \
     TEMBRA_WASM_IMPORT_PROVIDER="$fixture_target/import-provider.wasm" \
@@ -219,7 +230,7 @@ test-orb-macro:
     TEMBRA_WASM_ORB_MACRO_ASYNC="$fixture_target/wasm32-unknown-unknown/release/tembra_orb_macro_async_fixture.wasm" \
     TEMBRA_WASM_ORB_MACRO_STD="$fixture_target/std.wasm" \
     TEMBRA_WASM_ORB_MACRO_NO_STD="$fixture_target/no-std.wasm" \
-        cargo test --locked -p tembra-executor-wasm --test orb_macro_async --test orb_macro_runtime --test orb_macro_imports -- --ignored
+        cargo test --locked -p tembra-executor-wasm --test orb_macro_async --test orb_macro_runtime --test orb_macro_imports --test typed_state -- --ignored
 
 # Build the parity fixture's Orb as a component into one reusable target directory, with the overflow checks of its native tests.
 build-orb-parity target-dir:

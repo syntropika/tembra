@@ -1,5 +1,7 @@
 import type { DynamicReference } from "../../authoring/types.ts";
 import { RpcEvent, RpcOp } from "../../bridge/protocol.ts";
+import { jsonCodec } from "../../codecs/json.ts";
+import { StateObservation } from "../../state/portable.ts";
 import { TembraError } from "../../error.ts";
 import { Errors } from "../../errors.ts";
 import type { Host } from "../../host.ts";
@@ -118,7 +120,13 @@ export function serve(
               throw new TembraError(Errors.Gone.Connection);
             }
             const referenceId = ++next;
-            const methods = new Set(host.session.handles.reference(reference).methods);
+            const handle = host.session.handles.reference(reference);
+            const methods = new Set(handle.methods);
+            const object = host.session.objects.get(handle.object);
+            const typed = object?.versions.get(object.orb)?.state?.options.schema !== undefined;
+            // Checked typed state uses Number only for WIT floats; custom codecs keep domain values.
+            const observation = (value: unknown) =>
+              typed && channel.codec === jsonCodec ? new StateObservation(value) : value;
             const record: Claim = {
               reference,
               methods,
@@ -129,14 +137,14 @@ export function serve(
             references.set(referenceId, record);
             let snapshot: { state?: unknown } = {};
             try {
-              snapshot = { state: reference.state.value };
+              snapshot = { state: observation(reference.state.value) };
               let initial = true;
               record.detach = reference.state.subscribe((value) => {
                 if (initial) {
                   initial = false;
                   return;
                 }
-                record.pending = value;
+                record.pending = observation(value);
                 pump(referenceId, record);
               });
             } catch {

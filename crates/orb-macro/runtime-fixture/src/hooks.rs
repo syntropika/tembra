@@ -105,11 +105,18 @@ pub mod gatehouse {
         };
         use alloc::string::String;
 
-        /// The last admission the desk ran the guard on, in the hook's own type.
+        /// The hook's admission data in this Orb's own state schema.
+        #[derive(serde::Serialize, serde::Deserialize)]
+        pub struct SavedAdmission {
+            pub value: i32,
+            pub blocked: bool,
+        }
+
+        /// The last admission the desk ran the guard on.
         #[state]
         #[derive(Default, serde::Serialize, serde::Deserialize)]
         pub struct Gate {
-            pub last: Option<guard::Admission>,
+            pub last: Option<SavedAdmission>,
         }
 
         /// Runs the hooks.
@@ -158,7 +165,7 @@ pub mod gatehouse {
                     blocked: verdict.blocked,
                 };
                 Gate::update(|gate| {
-                    gate.last = Some(guard::Admission {
+                    gate.last = Some(SavedAdmission {
                         value: admission.value,
                         blocked: admission.blocked,
                     })
@@ -176,7 +183,10 @@ pub mod gatehouse {
 
             /// The last admission `admitted` answered, which the state holds.
             pub fn last() -> Option<guard::Admission> {
-                Gate::read().last
+                Gate::read().last.map(|admission| guard::Admission {
+                    value: admission.value,
+                    blocked: admission.blocked,
+                })
             }
 
             /// An admission named through the view of the hook's keyed import, which is the type

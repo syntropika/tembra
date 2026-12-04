@@ -9,6 +9,7 @@ description = "Shared Rust host implementation for Tembra"
 
 [features]
 default = []
+typed-state = ["dep:tembra-contracts"]
 rpc = ["dep:tembra-contracts", "dep:getrandom"]
 hooks = ["tembra-core/hooks"]
 subscriptions = ["tembra-core/subscriptions"]

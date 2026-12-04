@@ -1,5 +1,6 @@
 import { CodecId, CodecTag } from "../bridge/protocol.ts";
 import { Errors } from "../errors.ts";
+import { portableState, StateObservation } from "../state/portable.ts";
 
 import { refuse } from "../error.ts";
 
@@ -16,6 +17,7 @@ const marker = "$tembra";
 
 /** Replace non-JSON scalars with explicit tagged values. */
 function pack(value: unknown, visiting: WeakSet<object>): unknown {
+  if (value instanceof StateObservation) return portableState(value.value);
   if (typeof value === "bigint") return { [marker]: [CodecTag.Bigint, value.toString()] };
   if (value instanceof Uint8Array) return { [marker]: [CodecTag.Bytes, [...value]] };
   if (value === null || typeof value === "string" || typeof value === "boolean") return value;
@@ -62,6 +64,15 @@ function unpack(value: unknown): unknown {
     const [type, data] = tag;
     if (type === CodecTag.Bigint && typeof data === "string" && /^-?(0|[1-9]\d*)$/.test(data))
       return BigInt(data);
+    if (
+      type === CodecTag.Float &&
+      typeof data === "string" &&
+      /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(data) &&
+      Number.isFinite(Number(data)) &&
+      Number.isInteger(Number(data)) &&
+      !Number.isSafeInteger(Number(data))
+    )
+      return Number(data);
     if (
       type === CodecTag.Bytes &&
       Array.isArray(data) &&

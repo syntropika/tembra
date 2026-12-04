@@ -186,6 +186,7 @@ const environment = {
   TEMBRA_WASM_ENGINE: engine,
   TEMBRA_WASM_FIXTURES: fixtures,
   TEMBRA_WASM_ORB: path.join(fixtures, "calculator.wasm"),
+  TEMBRA_WASM_TYPED_STATE: path.join(fixtures, "typed-state.wasm"),
   TEMBRA_WASM_PROVIDER: provider,
   TEMBRA_WASM_PROBE: probe,
   TEMBRA_WASM_CONSUMER: consumer,
@@ -210,6 +211,7 @@ for (const suite of selected) {
     const macro = path.resolve(root, process.env.CARGO_TARGET_DIR ?? "target", "orb-macro");
     run("just", ["build-orb-macro", macro]);
     run("just", ["build-import-resources", macro]);
+    run("just", ["build-typed-state", macro]);
     const parity = path.resolve(root, process.env.CARGO_TARGET_DIR ?? "target", "orb-parity");
     run("just", ["build-orb-parity", parity]);
     // Acceptance runs both self-contained components and tests requiring these real artifacts.
@@ -218,6 +220,7 @@ for (const suite of selected) {
       ["test", "--locked", "-p", "tembra-executor-wasm", "--tests", "--", "--include-ignored"],
       {
         ...environment,
+        TEMBRA_WASM_ORB_TYPED_STATE: path.join(macro, "typed-state.wasm"),
         TEMBRA_WASM_CODEC_PROVIDER: path.join(macro, "codec-provider.wasm"),
         TEMBRA_WASM_CODEC_CONSUMER: path.join(macro, "codec-consumer.wasm"),
         TEMBRA_WASM_IMPORT_PROVIDER: path.join(macro, "import-provider.wasm"),

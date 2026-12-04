@@ -46,6 +46,8 @@
 //! asks the originating call, through its own channel, whether its context is still admitted.
 use super::values;
 mod arguments;
+#[path = "state.rs"]
+mod typed_state;
 use crate::{
     Engine,
     abi::Operation,
@@ -86,6 +88,8 @@ pub(crate) struct Layout {
     pub ingress: Option<String>,
     /// The component exports `tembra:guest/state-init`: its service objects may own kernel state.
     pub state_init: bool,
+    /// State lifecycle callbacks derived from each service's checked explicit role.
+    pub states: BTreeMap<String, tembra_contracts::StateBinding>,
     /// The component exports `tembra:guest/resources-init`: its root owns resources.
     pub resource_init: bool,
     /// The component exports `tembra:guest/service-resources-init`: its service objects own
@@ -159,6 +163,8 @@ pub(crate) struct Import {
     pub role: Role,
     /// This interface acquires root-owned references explicitly, without a default main.
     pub reference: bool,
+    /// This import is the checked typed state interface of a service.
+    pub state: bool,
 }
 
 /// What an import of the checked layout is linked to.
@@ -205,6 +211,8 @@ struct Authority {
     environment: u64,
     /// The kernel state handle of that service object, once declared.
     state: Option<u32>,
+    /// The checked typed state binding that belongs to this service object.
+    state_binding: Option<Arc<str>>,
     /// The root's resource handles by name, for the kernel's resource reads.
     resources: Arc<BTreeMap<String, u32>>,
     /// The resource handles of the service object the call runs in, by name, in the object's
@@ -509,6 +517,7 @@ struct Environments {
     /// Every declared, unreleased environment and its service alias (`None` for an Orb root).
     services: BTreeMap<u64, Option<String>>,
     states: BTreeMap<u64, u32>,
+    state_bindings: BTreeMap<u64, Arc<str>>,
     /// The resource handles each environment declared in its own table, by name: the root's
     /// resources under the root, a service object's under the object.
     resources: BTreeMap<u64, Arc<BTreeMap<String, u32>>>,
@@ -531,7 +540,11 @@ enum Callback {
         open: bool,
     },
     /// The validator of a service object's state: the interface identity `validate` is told.
-    State { environment: u64, interface: String },
+    State {
+        environment: u64,
+        interface: String,
+        typed: bool,
+    },
 }
 
 impl Callback {
@@ -802,6 +815,9 @@ async fn instantiate(
     if layout.state_init {
         kernel_callbacks(guest::STATE_INIT, &[guest::DECLARE, guest::VALIDATE])?;
     }
+    for state in layout.states.values() {
+        kernel_callbacks(&state.init, &["initial", "validate"])?;
+    }
     if layout.resource_init {
         kernel_callbacks(
             guest::RESOURCE_INIT,
@@ -876,6 +892,20 @@ fn link_imports(linker: &mut Linker<State>, layout: &Layout) -> wasmtime::Result
                 }
                 Role::Kernel => {
                     let name = function.name.clone();
+                    if import.state {
+                        let binding = import.binding.clone();
+                        instance.func_new_async(
+                            &function.name,
+                            move |store, ty, params, results| {
+                                let answer =
+                                    typed_state::request(store.data(), &binding, &name, params);
+                                Box::new(
+                                    async move { typed_state::settle(answer?, &ty, results).await },
+                                )
+                            },
+                        )?;
+                        continue;
+                    }
                     match import.binding.as_str() {
                         guest::STATE => {
                             instance.func_new_async(
@@ -1876,6 +1906,7 @@ async fn serve(
             environments.roots.remove(&environment);
             let root = environments.parents.remove(&environment);
             environments.states.remove(&environment);
+            environments.state_bindings.remove(&environment);
             environments.resources.remove(&environment);
             environments.hooks.remove(&environment);
             environments.addresses.remove(&environment);
@@ -1920,13 +1951,21 @@ async fn serve(
             let Some(Callback::State {
                 environment,
                 interface,
+                typed,
             }) = environments.callbacks.get(&callback).cloned()
             else {
                 return Ok(Err("unknown compiled state validator".into()));
             };
             let Some(function) = exports
                 .kernel
-                .get(&(guest::STATE_INIT.to_owned(), guest::VALIDATE.to_owned()))
+                .get(&(
+                    if typed {
+                        interface.clone()
+                    } else {
+                        guest::STATE_INIT.to_owned()
+                    },
+                    guest::VALIDATE.to_owned(),
+                ))
                 .copied()
             else {
                 return Ok(Err("component declares no kernel state validator".into()));
@@ -1945,7 +1984,11 @@ async fn serve(
                 stream: None,
                 arguments: None,
             };
-            let args = json!([interface, value.to_string()]);
+            let args = if typed {
+                json!([value])
+            } else {
+                json!([interface, value.to_string()])
+            };
             let verdict = match invoke(engine, store, call, &args, authority, groups).await? {
                 Ok(verdict) => verdict,
                 Err(error) => return Ok(Err(error)),
@@ -2148,6 +2191,7 @@ fn authority(
         handles,
         environment,
         state: environments.states.get(&environment).copied(),
+        state_binding: environments.state_bindings.get(&environment).cloned(),
         resources: environments
             .resources
             .get(&root)
@@ -2257,6 +2301,7 @@ async fn declare(
     } = runtime;
     if layout.imports.is_empty()
         && !layout.state_init
+        && layout.states.is_empty()
         && !layout.resource_init
         && !layout.service_resource_init
     {
@@ -2329,6 +2374,7 @@ async fn declare(
             handles,
             environment,
             state: None,
+            state_binding: None,
             resources: Arc::default(),
             owned: Arc::default(),
             hooks,
@@ -2357,7 +2403,7 @@ async fn declare(
         .filter(|root| environments.roots.contains_key(root))
         .ok_or("service environment has no declared Orb root")?;
     environments.parents.insert(environment, root);
-    if !layout.state_init && !layout.service_resource_init {
+    if !layout.state_init && layout.states.is_empty() && !layout.service_resource_init {
         return Ok(());
     }
     // Only the objects of a service the component exports own kernel state and resources. The
@@ -2379,6 +2425,7 @@ async fn declare(
         handles: environments.roots.get(&root).cloned().unwrap_or_default(),
         environment,
         state: None,
+        state_binding: None,
         resources: environments
             .resources
             .get(&root)
@@ -2397,7 +2444,23 @@ async fn declare(
         stream: None,
         arguments: None,
     };
-    if layout.state_init {
+    if let Some(state) = layout.states.get(&interface) {
+        typed_state::declare(
+            state,
+            environment,
+            authority.clone(),
+            environments,
+            events,
+            limit,
+            Runtime {
+                engine,
+                store,
+                exports,
+                groups,
+            },
+        )
+        .await?;
+    } else if layout.state_init {
         let function = exports
             .kernel
             .get(&(guest::STATE_INIT.to_owned(), guest::DECLARE.to_owned()))
@@ -2607,6 +2670,7 @@ async fn declare_state(
                 Callback::State {
                     environment,
                     interface,
+                    typed: false,
                 },
             );
             Some(callback)

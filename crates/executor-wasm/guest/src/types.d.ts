@@ -45,22 +45,32 @@ interface GuestValues {
   importResult(service: string, method: string, value: unknown): unknown;
 }
 type Json = null | boolean | number | string | readonly Json[] | { readonly [key: string]: Json };
+type ObservedState =
+  | null
+  | boolean
+  | number
+  | string
+  | bigint
+  | readonly ObservedState[]
+  | { readonly [key: string]: ObservedState };
 /** `value` is omitted only when the read named this same retained revision. */
 interface Snapshot {
   value?: Json;
+  portable?: true;
   revision: string;
   version: number;
 }
 interface GuestReadable {
-  readonly value: Json;
-  select(compute: (value: Json) => Json): GuestReadable;
+  readonly value: ObservedState;
+  select(compute: (value: ObservedState) => ObservedState): GuestReadable;
   subscribe(): never;
 }
 interface GuestState {
-  protect(value: unknown, ancestors?: Set<object>, depth?: number): Json;
+  protect(value: unknown): Json;
   readable(
     read: (known: string | undefined) => Snapshot,
-  ): GuestReadable & { adopt(snapshot: Snapshot): Json };
+    portable?: boolean,
+  ): GuestReadable & { adopt(snapshot: Snapshot): ObservedState };
 }
 /** Handle issued by one environment table; `scope` selects the table, never an authority. */
 interface HostHandle {

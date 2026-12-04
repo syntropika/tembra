@@ -37,6 +37,8 @@ pub struct EmbeddedManifest {
     pub services: BTreeMap<String, ServicePolicy>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub references: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub states: BTreeMap<String, crate::StateRole>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wit: Option<String>,
 }
@@ -126,6 +128,7 @@ pub(crate) fn roles(
         references: manifest.references,
         hooks: manifest.declares,
         services: manifest.services,
+        states: manifest.states,
     })
 }
 

@@ -55,7 +55,9 @@ pub(crate) fn describe(
             continue;
         }
         if interface.contract.as_ref().is_some_and(|identity| {
-            contributions.contains_key(identity) || guest::reserved(identity)
+            contributions.contains_key(identity)
+                || guest::reserved(identity)
+                || contract.state_callback(identity)
         }) {
             continue;
         }
@@ -237,6 +239,7 @@ fn layout(
             functions,
             role,
             reference: view.is_some(),
+            state: contract.state_for_binding(&entry.key).is_some(),
         });
     }
     // Each declared hook's import binding, to the alias `hook.declare` names.
@@ -264,6 +267,7 @@ fn layout(
         contributions,
         ingress: contract.ingress().map(str::to_owned),
         state_init: guest::exports(contract.model(), guest::STATE_INIT),
+        states: contract.states().clone(),
         resource_init: guest::exports(contract.model(), guest::RESOURCE_INIT),
         service_resource_init: guest::exports(contract.model(), guest::SERVICE_RESOURCE_INIT),
         hooks: declared,
@@ -409,6 +413,75 @@ mod state_tests {
             export tembra:guest/service-resources-init@1.0.0;
             export counter;
         }";
+
+    #[test]
+    fn checked_typed_roles_classify_arbitrary_interface_names() {
+        let source = r#"package example:typed@1.0.0;
+            interface storage {
+                record value { total: u64 }
+                record cursor { owner: u64, revision: u64 }
+                record snapshot { cursor: cursor, value: value }
+                variant change { keep, set(u64) }
+                record patch { total: change }
+                variant commit { stored(cursor), retained(snapshot) }
+                current: func() -> cursor;
+                read: func() -> snapshot;
+                apply: func(expected: cursor, change: patch) -> commit;
+            }
+            interface lifecycle {
+                use storage.{value};
+                initial: func() -> value;
+                validate: func(value: value) -> result<_, string>;
+            }
+            interface counter { total: func() -> u64; }
+            world orb { import storage; export lifecycle; export counter; }
+        "#;
+        let parsed = Contract::from_source("state.wit", source, Some("orb")).unwrap();
+        let contract = PreparedContract::decode(&std::ops::Deref::deref(&parsed).encode())
+            .unwrap()
+            .with_states(&BTreeMap::from([(
+                "example:typed/counter@1.0.0".into(),
+                tembra_contracts::StateRole {
+                    binding: "example:typed/storage@1.0.0".into(),
+                    init: "example:typed/lifecycle@1.0.0".into(),
+                    version: 1,
+                },
+            )]))
+            .unwrap();
+        let bindings = contract
+            .providers(&BTreeMap::new(), &Grants::default())
+            .unwrap();
+        let description = describe(
+            &contract,
+            "typed",
+            1,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+        assert_eq!(
+            description["services"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            ["counter"]
+        );
+        let implementation: Implementation = serde_json::from_value(description).unwrap();
+        let services = contract
+            .check_implementation("typed", 1, implementation.clone())
+            .unwrap();
+        let hooks = contract.check_hooks(&implementation, &bindings).unwrap();
+        let layout = layout(&contract, &services, &bindings, &hooks).unwrap();
+        assert!(!layout.state_init);
+        assert_eq!(layout.states.len(), 1);
+        assert_eq!(layout.imports[0].role, worker::Role::Kernel);
+        assert!(layout.imports[0].state);
+        assert_eq!(
+            layout.states["example:typed/counter@1.0.0"].init,
+            "example:typed/lifecycle@1.0.0"
+        );
+    }
 
     /// A service's lifetime and linger come from its policy and reach the checked binding; a
     /// service no policy names keeps the defaults.

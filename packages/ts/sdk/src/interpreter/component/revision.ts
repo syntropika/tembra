@@ -54,6 +54,7 @@ import {
 import { issueByteStream } from "./streams.ts";
 import { viewMethod, importedResource } from "./host.ts";
 import { ComponentKernel, isKernel, type LogObserver } from "./kernel.ts";
+import type { StateBinding } from "./state.ts";
 import type { ComponentPort } from "./port.ts";
 import { ComponentScope, type BoundMethod, type CallbackScope, type ScopeOwner } from "./scope.ts";
 import { converters, type FunctionValues, type GraphFunction, type TypeGraph } from "./values.ts";
@@ -75,6 +76,8 @@ export type Described = WitTypes &
     }[];
     /** Checked reference views; artifact metadata alone declares them. */
     references: Readonly<Record<string, ReferenceBinding>>;
+    /** Verified state roles keyed by the owning service interface. */
+    states?: Readonly<Record<string, StateBinding>>;
   };
 
 /**
@@ -84,6 +87,7 @@ export type Described = WitTypes &
  */
 export interface CompiledRoles {
   readonly contributions: Readonly<Record<string, number>>;
+  readonly states?: Readonly<Record<string, { binding: string; init: string; version: number }>>;
   readonly hooks?: Readonly<Record<string, "series" | "waterfall" | "bail">>;
   readonly services?: Readonly<Record<string, { lifetime: Lifetime; linger_ms: number }>>;
 }
@@ -114,7 +118,12 @@ export function compiledDescription(
       hooks[spelling(name)] = declared[entry.contract]!;
       continue;
     }
-    if (Object.hasOwn(contributions, entry.contract) || isKernel(entry.contract)) continue;
+    if (
+      Object.hasOwn(contributions, entry.contract) ||
+      isKernel(entry.contract) ||
+      Object.values(graph.states ?? {}).some((state) => state.init === entry.binding)
+    )
+      continue;
     const policy = Object.hasOwn(policies, entry.contract) ? policies[entry.contract] : undefined;
     services[spelling(name)] = {
       methods: Object.keys(entry.functions).map(spelling),

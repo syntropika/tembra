@@ -632,20 +632,27 @@ fn context_module(facade: &Ident) -> TokenStream {
     }
 }
 
-/// The kernel's state natively: `read` and `update` of the component's `__tembra_state`, in place
-/// of those the bindings' import serves, which the state types' accessors call in both builds.
-/// Each reaches the state of the object whose method is being polled, which the method's scope
-/// sets around each poll of its future from the object's environment, where the service's factory
-/// keeps the state it declared. The state keeps the JSON a component's keeps for the same value:
-/// the text `serde_json` writes, which the module's own `storable` checks reads back, read as the
-/// executor reads a component's, every negative zero written as zero. As in a component, a value
-/// the rule refuses never reaches the kernel, `update` answers a call cancelled before the kernel
-/// stored its value with the value kept, and a reload reads the value it inherits as the state's
-/// type and runs the rule on it. The runtime's types are reached through the facade named `facade`.
+/// Native state access uses the generated structural codec and the runtime's object authority.
+/// Each poll installs its own object, while revision checks prevent a nested update from being
+/// overwritten by an older candidate. Author serialization does not define this representation.
 pub(crate) fn state_access(facade: &Ident) -> TokenStream {
     let items = quote! {
-        /// The object a method runs on, for its state: the state its factory declared, and the
-        /// call, which the kernel checks before it stores a value.
+        /// The generated codec and author rule for one WIT state record.
+        pub trait NativeState: ::core::default::Default + Sized + 'static {
+            /// Encode the state according to its structural WIT fields.
+            fn encode(&self) -> ::core::result::Result<::#facade::serde_json::Value, String>;
+
+            /// Decode a validated native state value without author serialization.
+            fn decode(value: ::#facade::serde_json::Value) -> ::core::result::Result<Self, String>;
+
+            /// Apply the author's state validation rule.
+            fn validate(&self) -> ::core::result::Result<(), String>;
+
+            /// Validate a canonical candidate only when the author supplied a rule.
+            fn validate_value(value: &::#facade::serde_json::Value) -> ::core::result::Result<(), String>;
+        }
+
+        /// The state and invocation authority of the object currently being polled.
         struct Object {
             context: ::#facade::Context,
             state: ::#facade::State<::#facade::serde_json::Value>,
@@ -656,8 +663,7 @@ pub(crate) fn state_access(facade: &Ident) -> TokenStream {
                 const { ::core::cell::RefCell::new(::core::option::Option::None) };
         }
 
-        /// Run a method's future on its object: while it is polled, `read` and `update` reach the
-        /// object's state, and an outer poll's object comes back after.
+        /// Restore the preceding object's scope after every poll, including a panic.
         pub(crate) fn scoped<F: ::core::future::Future>(
             context: ::#facade::Context,
             state: ::#facade::State<::#facade::serde_json::Value>,
@@ -671,130 +677,100 @@ pub(crate) fn state_access(facade: &Ident) -> TokenStream {
             })
         }
 
-        /// The object set for one poll, which puts the previous one back when dropped, also when
-        /// the poll panics.
+        /// Restore the prior scope when the current poll exits.
         struct Entered(::core::option::Option<::std::rc::Rc<Object>>);
 
         impl Entered {
+            /// Enter the state owner for the duration of one poll.
             fn enter(object: ::std::rc::Rc<Object>) -> Self {
                 Self(OBJECT.with(|current| current.replace(::core::option::Option::Some(object))))
             }
         }
 
         impl ::core::ops::Drop for Entered {
+            /// Restore the outer poll's owner.
             fn drop(&mut self) {
                 let previous = self.0.take();
                 OBJECT.with(|current| current.replace(previous));
             }
         }
 
-        /// The object of the method running, which only a method of a service that owns a state
-        /// has.
+        /// Require a method of an object that owns state.
         fn current() -> ::std::rc::Rc<Object> {
             OBJECT
                 .with(|current| current.borrow().clone())
                 .expect("a state is read and updated inside a method of the service that owns it")
         }
 
-        /// The state of the object running the current call.
-        pub fn read<T: ::serde::de::DeserializeOwned>() -> T {
+        /// Decode the authoritative immutable value of the current object.
+        pub fn read<T: NativeState>() -> T {
             let value = current()
                 .state
                 .value()
                 .expect("the kernel keeps the state of an object running a call");
-            parse(&value.to_string())
+            T::decode(value.as_ref().clone())
+                .expect("the kernel state has the structural WIT shape of this type")
         }
 
-        /// Store a value and return the stored one, or the refusal of a value whose JSON would
-        /// not read back, which never reaches the kernel. The kernel refuses the value of a call
-        /// cancelled since it started and keeps the previous one, which is then the answer; any
-        /// other refusal panics, as it traps a component.
-        pub fn update<T: ::serde::Serialize + ::serde::de::DeserializeOwned>(
-            value: &T,
-            name: &str,
+        /// Run the author change once and adopt it only at the revision it read.
+        pub fn mutate<T: NativeState>(
+            change: impl ::core::ops::FnOnce(&mut T),
+            _name: &str,
         ) -> ::core::result::Result<T, String> {
-            let json = storable(value, name)?;
             let object = current();
-            let stored = match object
-                .state
-                .update(&object.context, |_| ::core::result::Result::Ok(kept(&json)))
-            {
+            let expected = object.state.snapshot()
+                .expect("the kernel keeps the state of an object running a call")
+                .revision;
+            let previous = object.state.value()
+                .expect("the kernel keeps the state of an object running a call");
+            let mut value = T::decode(previous.as_ref().clone())?;
+            change(&mut value);
+            let candidate = value.encode()?;
+            T::validate_value(&candidate)?;
+            let stored = match object.state.update_at(
+                &object.context,
+                expected,
+                |_| ::core::result::Result::Ok(candidate),
+            ) {
                 ::core::result::Result::Ok(stored) => stored,
-                ::core::result::Result::Err(_) if object.context.signal().is_cancelled() => object
-                    .state
-                    .value()
-                    .expect("the kernel keeps the state of an object running a call"),
-                ::core::result::Result::Err(error) => {
-                    ::core::panic!("the kernel refused the `{}` state: {}", name, error)
+                ::core::result::Result::Err(error)
+                    if error.code == ::#facade::core::Code::Cancelled
+                        || (error.code == ::#facade::core::Code::Conflict
+                            && error.reason == ::#facade::core::Reason::StateRevision.as_str()) =>
+                {
+                    object.state.value().expect("the kernel keeps the state of an object running a call")
                 }
+                ::core::result::Result::Err(error) => return ::core::result::Result::Err(error.to_string()),
             };
-            ::core::result::Result::Ok(parse(&stored.to_string()))
+            T::decode(stored.as_ref().clone())
         }
 
-        /// Declare the state of an object of the service that owns it, for its factory: the JSON
-        /// of the state's `Default`, at the state's version, which a reload checks is a `T` the
-        /// rule accepts before it adopts it. A `Default` whose JSON would not read back fails the
-        /// object's creation.
-        pub(crate) fn declare<T>(
+        /// Bind the generated WIT state codec and author validator to the object's declaration.
+        pub(crate) fn declare<T: NativeState>(
             declaration: &::#facade::Declaration,
+            contract: &'static [u8],
+            service: &'static str,
+            binding: &'static str,
+            init: &'static str,
             version: u32,
-            name: &'static str,
-            rule: impl ::core::ops::Fn(&T) -> ::core::result::Result<(), String> + 'static,
-        ) -> ::#facade::Result<::#facade::State<::#facade::serde_json::Value>>
-        where
-            T: ::core::default::Default
-                + ::serde::Serialize
-                + ::serde::de::DeserializeOwned
-                + 'static,
-        {
-            let json = storable(&T::default(), name)
+            _name: &'static str,
+        ) -> ::#facade::Result<::#facade::State<::#facade::serde_json::Value>> {
+            let initial = T::default();
+            let initial = initial.encode()
                 .map_err(|refusal| ::#facade::Error::invalid("state", refusal))?;
-            let state = declaration.state(kept(&json), version, |_| ::core::result::Result::Ok(()))?;
+            T::validate_value(&initial)
+                .map_err(|refusal| ::#facade::Error::invalid("state_validation", refusal))?;
+            let contract = ::#facade::TypedStateContract::new(
+                contract, service, binding, init, version,
+            )?;
+            let state = declaration.typed_state(initial, contract, |_| ::core::result::Result::Ok(()))?;
             let retained = state.clone();
             declaration.validate_on_reload(move || {
                 let value = retained.value()?;
-                let accepted = match ::serde_json::from_str::<T>(&value.to_string()) {
-                    ::core::result::Result::Ok(state) => rule(&state),
-                    ::core::result::Result::Err(error) => ::core::result::Result::Err(
-                        format!("the retained state is not a `{}`: {}", name, error),
-                    ),
-                };
-                accepted.map_err(|refusal| {
-                    ::#facade::Error::invalid("state", format!("the state was refused: {}", refusal))
-                })
+                T::validate_value(value.as_ref())
+                    .map_err(|refusal| ::#facade::Error::invalid("state_validation", refusal))
             })?;
             ::core::result::Result::Ok(state)
-        }
-
-        /// The value the kernel keeps for a state's JSON, every negative zero written as zero, as
-        /// the executor keeps a component's: the platform hosts' value profile has none.
-        fn kept(json: &str) -> ::#facade::serde_json::Value {
-            let mut value = ::#facade::serde_json::from_str(json)
-                .expect("the JSON of a state reads back as JSON");
-            unsigned_zeros(&mut value);
-            value
-        }
-
-        fn unsigned_zeros(value: &mut ::#facade::serde_json::Value) {
-            match value {
-                ::#facade::serde_json::Value::Number(number) => {
-                    if number
-                        .as_f64()
-                        .is_some_and(|float| float == 0.0 && float.is_sign_negative())
-                    {
-                        *value = ::#facade::serde_json::Value::from(0);
-                    }
-                }
-                ::#facade::serde_json::Value::Array(items) => {
-                    items.iter_mut().for_each(unsigned_zeros);
-                }
-                ::#facade::serde_json::Value::Object(fields) => {
-                    fields.values_mut().for_each(unsigned_zeros);
-                }
-                ::#facade::serde_json::Value::Null
-                | ::#facade::serde_json::Value::Bool(_)
-                | ::#facade::serde_json::Value::String(_) => {}
-            }
         }
     };
     wrapped(facade, items)
@@ -1438,16 +1414,22 @@ fn registration(
                 let path = crate::relative(depth, &analysis.modules[state.scope], &state.ident);
                 let version = state.version;
                 let name = state.ident.to_string();
-                let rule = match &state.validator {
-                    Some(validator) => quote! { |state: &#path| state.#validator() },
-                    None => quote! { |_: &#path| ::core::result::Result::Ok(()) },
-                };
+                let service = state.service.as_ref().expect("resolved state owner");
+                let binding =
+                    crate::identity(&analysis.package, &format!("state-{}", wit::kebab(service)));
+                let init = crate::identity(
+                    &analysis.package,
+                    &format!("state-{}-init", wit::kebab(service)),
+                );
                 quote! {
                     let state = self::#root __tembra_state::declare::<#path>(
                         &declaration,
+                        self::#root __TEMBRA_CONTRACT,
+                        #identity,
+                        #binding,
+                        #init,
                         #version,
                         #name,
-                        #rule,
                     )?;
                 }
             });

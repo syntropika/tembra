@@ -5,7 +5,7 @@
 //! same native provider of the dials the Orb imports, and compares the services each build
 //! declares, by their identities. It runs every scenario of `scenarios()` on both, each in a root
 //! of its own, and compares what each step answers: a call's value, or its error's code and reason,
-//! the claims the kernel holds, a state's JSON, or what the provider's `hold` saw; and the address
+//! the claims the kernel holds, typed state values, or what the provider's `hold` saw; and the address
 //! of each object of the provider the step's calls reached, its service, key and principal. The
 //! steps name a service by its interface: a new scenario is a module of the fixture, or a function
 //! of one, and a row of the list.
@@ -42,8 +42,8 @@ enum Feature {
     Imports,
     /// A call of an import that the method stops awaiting, or that its caller cancels.
     Cancellation,
-    /// The JSON the kernel keeps for a state.
-    StateJson,
+    /// The typed values the kernel keeps for a state.
+    TypedState,
     /// The WIT resources the Orb issues to its callers.
     WitResources,
     /// The code and reason of a call that fails.
@@ -75,7 +75,7 @@ enum Step {
     Cancel(&'static str, &'static str, Value),
     /// The claims the kernel holds beyond those it held when the scenario's root began.
     Claims,
-    /// The JSON the kernel keeps for the state of the `main` object of a service.
+    /// The typed values kept for the state of the `main` object of a service.
     State(&'static str),
     /// What the provider's `hold` saw since the step that last asked, or since the host started.
     Seen,
@@ -241,8 +241,8 @@ fn scenarios() -> Vec<Scenario> {
             vec![Cancel("glancing", "wait", json!([])), Seen, Claims],
         ),
         row(
-            StateJson,
-            "a state starts from its default and keeps the JSON serde writes for each value",
+            TypedState,
+            "a state starts from its default and keeps the typed WIT shape of each value",
             vec![
                 State("ledger"),
                 Call("ledger", "open", json!([])),
@@ -265,8 +265,8 @@ fn scenarios() -> Vec<Scenario> {
             ],
         ),
         row(
-            StateJson,
-            "a state holding an enum serde tags inside its own object, beside the author's derives, reads back the JSON serde writes for it",
+            TypedState,
+            "a state holding an enum with an unrelated Serde tag reads back its typed WIT shape",
             vec![
                 State("sketching"),
                 Call("sketching", "circle", json!([3])),
@@ -881,11 +881,10 @@ fn the_native_build_and_the_component_answer_alike() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// A state holding an enum `serde` tags inside its own object, `#[serde(tag = "kind")]`, with the
-/// author's derives beside the attribute, keeps the JSON `serde` writes for it and reads it back:
+/// A state holding an enum with `#[serde(tag = "kind")]` keeps its typed WIT shape:
 /// natively here, and as a component in the parity scenario, which answers alike.
 #[test]
-fn a_state_with_an_internally_tagged_enum_round_trips() {
+fn serde_enum_tagging_does_not_change_the_typed_state_shape() {
     let providers = parity::Providers {
         dial: Provider::new(DIALS, 1),
         dial_ref: Provider::new(DIALS, 1),
@@ -908,11 +907,11 @@ fn a_state_with_an_internally_tagged_enum_round_trips() {
     assert_eq!(
         answers,
         [
-            json!({ "shape": { "kind": "Dot" }, "strokes": 0 }),
+            json!({ "shape": { "tag": "dot" }, "strokes": 0 }),
             json!(3),
-            json!({ "shape": { "kind": "Circle", "radius": 3 }, "strokes": 1 }),
+            json!({ "shape": { "tag": "circle", "val": { "radius": 3 } }, "strokes": 1 }),
             json!(4),
-            json!({ "shape": { "kind": "Square", "side": 4 }, "strokes": 2 }),
+            json!({ "shape": { "tag": "square", "val": { "side": 4 } }, "strokes": 2 }),
         ]
     );
     native.close();
