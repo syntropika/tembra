@@ -55,6 +55,13 @@ A stale or cancelled commit retains the authoritative snapshot without replaying
 The author validates canonical candidate data before attempting a commit, so an author refusal
 can precede a stale or cancelled commit. SDK callers still observe cancellation of their call.
 
+The SDK validates changed patch payloads and shares unchanged immutable state branches. Only
+snapshots issued by that checked state codec use this path; other input receives full validation.
+Complete-state size limits still apply. The native host checks a prepared patch and validates
+its candidate once before adoption. Native snapshot cloning, changed-list copies, guest mirror
+conversion and author validation can still scale with state size; patching does not make every
+update constant-time.
+
 A nested update of the same state can commit before the outer update applies its candidate.
 The outer `update` then returns `Ok` with the authoritative retained value, discarding its stale
 candidate without retrying the closure. The same rule applies if other reentrant code commits

@@ -35,3 +35,6 @@ pub use serde_json;
 pub use state::State;
 pub use tembra_core as core;
 pub use tembra_core::{Code, Error, Result};
+
+#[cfg(all(test, feature = "typed-state"))]
+mod typed_state_tests;

@@ -17,6 +17,7 @@ enum Request {
     State {
         service: String,
         action: String,
+        #[serde(default)]
         value: Value,
         #[serde(default)]
         patch: Value,
@@ -164,6 +165,11 @@ impl PreparedContract {
                     .states()
                     .get(&service)
                     .ok_or_else(|| invalid("unknown typed state service"))?;
+                if action == "patch" {
+                    self.validate_state_patch_wire(state, &patch)
+                        .map_err(invalid)?;
+                    return Ok(patch);
+                }
                 let native = if action == "from-portable" {
                     self.state_from_portable(state, &value).map_err(invalid)?
                 } else {
