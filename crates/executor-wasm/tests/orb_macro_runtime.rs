@@ -2024,8 +2024,8 @@ fn observer(contract: &Contract, provider: &str, hook: &str, seen: Rc<RefCell<Ve
 /// block the feature adds, telling the contributors to the hook a sub-module the feature adds
 /// declares. The component, its WIT, the hooks its roles declare and the contract `cargo tembra
 /// build` writes from it hold the services, methods and hooks of the build's features, and the
-/// component answers them. Natively, `orb()` serves the notes without the archive feature.
-/// Enabling the archive also requires the host's hooks feature.
+/// component answers them. Natively, `orb()` serves the notes with or without the archive
+/// feature, including its hook declaration in an ordinary host.
 #[test]
 #[ignore = "requires TEMBRA_WASM_ORB_MACRO_STD"]
 fn items_under_cfg_follow_the_features_both_ways() {
@@ -2271,7 +2271,7 @@ fn contributions(contract: &Contract, seen: Rc<RefCell<Vec<(i32, Value)>>>) -> O
 /// every contribution to a series sees each visit, spot and door, a newtype as its field, the first
 /// answer of the bail gives the room, and each contribution to the waterfall changes the admission
 /// in turn. Without contributions, the series end, the bail answers nothing
-/// and the waterfall hands its input back. Natively, the same declarations run with hooks enabled; hosts without hooks refuse installation.
+/// and the waterfall hands its input back. Native hosts run the same declarations without additional capability features.
 #[test]
 #[ignore = "requires TEMBRA_WASM_ORB_MACRO_STD"]
 fn hooks_a_component_declares_compose_their_contributions() {
@@ -2283,7 +2283,7 @@ fn hooks_a_component_declares_compose_their_contributions() {
         assert_eq!(engine.instances(), 0);
     }
     module_natively("hooks");
-    module_natively("hooks,native-hooks");
+    module_natively("hooks,no-std");
 }
 
 /// Load the gatehouse into `engine`, std and freestanding, with and without contributions, and
@@ -2455,19 +2455,17 @@ fn generated_hook_declarations_and_contributions_compose_in_each_executor() {
     assert_eq!(engine.instances(), 0);
 }
 
-/// A module that contributes to a hook builds whatever the runtime's features: as a component, std
-/// and freestanding, and natively with the facade's `host` alone, where its `orb(..)` answers an
-/// error naming the runtime's `hooks`, and with `hooks`, where its contribution joins the hook of
-/// a native gate. The module is `contributor` of the runtime fixture.
+/// A hook contributor builds as a component and runs in a native host with the same signed plan,
+/// both std and freestanding. The module is `contributor` of the runtime fixture.
 #[test]
 #[ignore = "requires TEMBRA_WASM_ORB_MACRO_STD"]
-fn a_contribution_builds_with_or_without_the_runtimes_hooks() {
+fn a_contribution_runs_in_native_hosts_and_components() {
     for features in ["contributor", "contributor,no-std"] {
         let component = module_component(features);
         module_artifact(&component, "contributor");
     }
     module_natively("contributor");
-    module_natively("contributor,native-hooks");
+    module_natively("contributor,no-std");
 }
 
 /// A state schema across a version change, std and freestanding: `revised` adds a field and

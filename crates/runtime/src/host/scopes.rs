@@ -9,9 +9,7 @@ pub(super) struct Draft {
     pub sealed: Cell<bool>,
     pub state_version: Cell<Option<u32>>,
     pub state_checks: RefCell<Vec<StateCheck>>,
-    #[cfg(feature = "subscriptions")]
     pub listeners: RefCell<Vec<super::events::ListenerDefinition>>,
-    #[cfg(feature = "subscriptions")]
     pub listener_names: RefCell<BTreeSet<String>>,
     pub resources: RefCell<Vec<core::Id>>,
     pub resource_names: RefCell<BTreeSet<String>>,
@@ -271,7 +269,6 @@ impl Host {
         Ok(())
     }
 
-    #[cfg(feature = "hooks")]
     pub(crate) async fn ready_orb(&self, orb: core::Id) -> Result<()> {
         if let Some(error) = self.0.orb_errors.borrow().get(&orb).cloned() {
             return Err(error);

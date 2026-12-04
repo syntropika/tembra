@@ -149,4 +149,4 @@ call, because the kernel runs a plan under an admitted invocation. The input of 
 record, an enum, a variant, a scalar, a string or a list; the types it reaches are defined in the
 hook's interface, and the services borrow them with `use`.
 
-The same awaitable entry works in native hosts with the facade's `hooks` feature. The hook callback stays WIT `func`; the service that awaits it exports `async func`. A synchronous component hook import does not yield merely because its Rust wrapper is awaitable.
+The same awaitable entry works in native hosts with the facade's `host` feature. The hook callback stays WIT `func`; the service that awaits it exports `async func`. A synchronous component hook import does not yield merely because its Rust wrapper is awaitable.

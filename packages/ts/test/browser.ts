@@ -25,17 +25,28 @@ const contexts = await Bun.build({
 if (!contexts.success) throw new AggregateError(contexts.logs, "Context fixture build failed");
 const contextSource = await contexts.outputs[0]!.text();
 
+const capabilities = await Bun.build({
+  entrypoints: [new URL("../sdk/test/host-capabilities.ts", import.meta.url).pathname],
+  target: "browser",
+  format: "esm",
+});
+if (!capabilities.success)
+  throw new AggregateError(capabilities.logs, "Capabilities fixture build failed");
+const capabilitiesSource = await capabilities.outputs[0]!.text();
+
 const worker = `import {createHost} from '/browser.js';
 import {WasmKernel} from '/packages/ts/engine-wasm/dist/tembra.js';
 import {verifyIdentifierPrecision} from '/precision.js';
 import {verifyExclusiveRootGate} from '/root-gate.js';
 import {verifyContextValues} from '/contexts.js';
+import {verifyStandardHostCapabilities} from '/capabilities.js';
 onmessage = async () => {
   try {
     const host = await createHost();
     if(verifyIdentifierPrecision(()=>new WasmKernel())!==9) throw new Error('Worker identity precision failed');
     await verifyExclusiveRootGate(host);
     await verifyContextValues(host);
+    await verifyStandardHostCapabilities(createHost);
     const service = {create(self){return {state:self.state(0n)}},methods:{add({state},ctx,value){return state.update(ctx,current=>current+value)}}};
     await host.install({name:'worker',apiVersion:1,services:{worker:service}});
     const ref = await host.get(service,'main');
@@ -50,11 +61,13 @@ import {WasmKernel} from '/packages/ts/engine-wasm/dist/tembra.js';
 import {verifyIdentifierPrecision} from '/precision.js';
 import {verifyExclusiveRootGate} from '/root-gate.js';
 import {verifyContextValues} from '/contexts.js';
+import {verifyStandardHostCapabilities} from '/capabilities.js';
 try {
   const host = await createHost();
   if(verifyIdentifierPrecision(()=>new WasmKernel())!==9) throw new Error('Browser identity precision failed');
   await verifyExclusiveRootGate(host);
-    await verifyContextValues(host);
+  await verifyContextValues(host);
+  await verifyStandardHostCapabilities(createHost);
   const service = {create(self){return {state:self.state({value:0,items:[]})}},methods:{add({state},ctx){state.update(ctx,current=>({...current,value:current.value+1,items:[...current.items,1]}))}}};
   await host.install({name:'browser',apiVersion:1,services:{counter:service}});
   const ref = await host.get(service,'main');
@@ -101,6 +114,8 @@ const server = Bun.serve({
     if (pathname === "/") return new Response(html, { headers: { "content-type": "text/html" } });
     if (pathname === "/root-gate.js")
       return new Response(rootGateSource, { headers: { "content-type": "text/javascript" } });
+    if (pathname === "/capabilities.js")
+      return new Response(capabilitiesSource, { headers: { "content-type": "text/javascript" } });
     if (pathname === "/contexts.js")
       return new Response(contextSource, { headers: { "content-type": "text/javascript" } });
     if (pathname === "/precision.js")

@@ -50,54 +50,29 @@ pub(super) fn emit(
         fields.push(field);
         types.push(result);
     }
-    let message = "native hook declarations need the runtime's `hooks`: enable the facade's `hooks` feature in the host that installs this Orb";
     Ok((
         quote! {
             /// Signed hook descriptors and handles bound to one declaring scope.
             #[doc(hidden)]
             mod __tembra_hooks {
-                ::#facade::__hooks! {
-                    {
-                        #(#descriptors)*
+                #(#descriptors)*
 
-                        /// Register each hook with the existing runtime composition.
-                        pub(crate) fn register(orb: ::#facade::Orb) -> ::#facade::Result<::#facade::Orb> {
-                            ::core::result::Result::Ok(orb #(.hook(#fields()))*)
-                        }
+                /// Register each hook with the existing runtime composition.
+                pub(crate) fn register(orb: ::#facade::Orb) -> ::#facade::Result<::#facade::Orb> {
+                    ::core::result::Result::Ok(orb #(.hook(#fields()))*)
+                }
 
-                        /// The hooks bound to the declaration of one service object or the Orb's root.
-                        pub(crate) struct Hooks {
-                            #(pub(crate) #fields: ::#facade::HookHandle<::#facade::serde_json::Value, #types>,)*
-                        }
+                /// The hooks bound to the declaration of one service object or the Orb's root.
+                pub(crate) struct Hooks {
+                    #(pub(crate) #fields: ::#facade::HookHandle<::#facade::serde_json::Value, #types>,)*
+                }
 
-                        impl Hooks {
-                            /// Bind handles while this object's declaration is open.
-                            pub(crate) fn declare(declaration: &::#facade::Declaration) -> ::#facade::Result<Self> {
-                                ::core::result::Result::Ok(Self {
-                                    #(#fields: declaration.hook(&#fields())?,)*
-                                })
-                            }
-                        }
-                    }
-                    {
-                        /// Keep authoring builds valid when the installing host disables hooks.
-                        pub(crate) struct Hooks;
-
-                        /// Refuse installation before any declaration runs without hooks.
-                        pub(crate) fn register(_orb: ::#facade::Orb) -> ::#facade::Result<::#facade::Orb> {
-                            ::core::result::Result::Err(::#facade::Error::new(
-                                ::#facade::core::Code::Unsupported, "native", #message,
-                            ))
-                        }
-
-                        impl Hooks {
-                            /// Refuse binding without the installing host's hooks feature.
-                            pub(crate) fn declare(_declaration: &::#facade::Declaration) -> ::#facade::Result<Self> {
-                                ::core::result::Result::Err(::#facade::Error::new(
-                                    ::#facade::core::Code::Unsupported, "native", #message,
-                                ))
-                            }
-                        }
+                impl Hooks {
+                    /// Bind handles while this object's declaration is open.
+                    pub(crate) fn declare(declaration: &::#facade::Declaration) -> ::#facade::Result<Self> {
+                        ::core::result::Result::Ok(Self {
+                            #(#fields: declaration.hook(&#fields())?,)*
+                        })
                     }
                 }
             }
@@ -178,28 +153,14 @@ fn method(
         impl #ident {
             /// Run the current caller's hook plan using this service object's declaration.
             pub async fn run(input: #input_type) -> #returned {
-                ::#facade::__hooks! {
-                    {
-                        let call = self::#root __tembra_import::current();
-                        let answered = async {
-                            let encoded: ::core::result::Result<::#facade::serde_json::Value, ::std::string::String> = #encoded;
-                            let input = encoded.map_err(|message| ::#facade::Error::invalid(::#facade::core::Reason::Arguments, message))?;
-                            let answer = call.hooks.#field.run(&call.context, input).await?;
-                            #decoded
-                        }.await;
-                        call.answer(answered).await
-                    }
-                    {
-                        let _ = input;
-                        self::#root __tembra_import::current().answer(
-                            ::core::result::Result::Err(::#facade::Error::new(
-                                ::#facade::core::Code::Unsupported,
-                                "native",
-                                "native hook declarations need the runtime's `hooks` feature",
-                            )),
-                        ).await
-                    }
-                }
+                let call = self::#root __tembra_import::current();
+                let answered = async {
+                    let encoded: ::core::result::Result<::#facade::serde_json::Value, ::std::string::String> = #encoded;
+                    let input = encoded.map_err(|message| ::#facade::Error::invalid(::#facade::core::Reason::Arguments, message))?;
+                    let answer = call.hooks.#field.run(&call.context, input).await?;
+                    #decoded
+                }.await;
+                call.answer(answered).await
             }
         }
     })

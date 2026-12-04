@@ -60,7 +60,6 @@ impl Host {
         if let Some(state) = record.state {
             inner.actions.push_back(Action::DropValue(state.value));
         }
-        #[cfg(feature = "subscriptions")]
         {
             let listeners = inner
                 .owner_listeners
@@ -231,12 +230,10 @@ impl Host {
         inner.orb_min.clear();
         inner.current_owners.clear();
         inner.idle.clear();
-        #[cfg(feature = "hooks")]
         {
             inner.contributions.clear();
             inner.plans.clear();
         }
-        #[cfg(feature = "subscriptions")]
         {
             inner.subscriptions.clear();
             inner.scope_listeners = Index::default();
@@ -252,7 +249,6 @@ impl Host {
     /// Advance ready work and return pending adapter actions.
     pub fn drain(&self) -> Vec<Action> {
         self.pump_programs();
-        #[cfg(feature = "subscriptions")]
         self.pump_deliveries();
         self.inner.borrow_mut().actions.drain(..).collect()
     }

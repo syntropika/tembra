@@ -11,6 +11,18 @@ fn execute(kernel: &Kernel, request: &Value) -> std::result::Result<Value, Value
 }
 
 #[test]
+fn host_capabilities_are_available_in_the_standard_kernel() {
+    let kernel = Kernel::new();
+    assert_eq!(
+        execute(&kernel, &json!({"op": "features"})).unwrap(),
+        json!({"hooks": true, "subscriptions": true, "views": true, "telemetry": true})
+    );
+    assert!(KernelOp::Restrict.enabled());
+    assert!(KernelOp::BeginHookObservation.enabled());
+    assert!(KernelOp::Subscribe.enabled());
+}
+
+#[test]
 fn state_observation_profile_comes_from_the_retained_kernel_schema() {
     let kernel = Kernel::new();
     let mut orb = Orb::new("profiles", 1);

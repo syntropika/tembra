@@ -56,8 +56,8 @@ just build-sdk
 Each package also owns its build command:
 
 ```sh
-bun run --cwd packages/ts/engine-node build --features=hooks,subscriptions,views,telemetry
-bun run --cwd packages/ts/engine-wasm build --features=hooks,subscriptions,views
+bun run --cwd packages/ts/engine-node build
+bun run --cwd packages/ts/engine-wasm build
 bun run --cwd packages/ts/sdk build
 ```
 
@@ -254,7 +254,7 @@ Then run the recipe of the area. Each area below names its crates and its recipe
   `just test-orb-parity` for the answers of native and compiled Orbs, and
   `just test-orb-both-ways` for each Orb crate built, or checked, the other way.
 - The runtime and the executor: `tembra-core`, `tembra-runtime`, `tembra` and
-  `tembra-executor-wasm`. Run `just test-hook-lifecycle`, and `just test-no-hooks` when you change
+  `tembra-executor-wasm`. Run `just test-hook-lifecycle`, and `just test-minimal-host` when you change
   feature gates or shared bridge operations.
 - The contracts and `cargo tembra`: `tembra-contracts`, `tembra-contracts-wasm` and
   `cargo-tembra`. Run `just test-cargo-tembra`.
@@ -328,33 +328,34 @@ It also runs Node compatibility tests, the WASM target check and the Rust exampl
 It does not build the interpreter, so isolated orb tests skip. Browser and isolated orb acceptance
 run separately; see [Isolated orbs](#isolated-orbs).
 
-| Command                    | Purpose                                            |
-| -------------------------- | -------------------------------------------------- |
-| `just fmt`                 | Format Rust, TypeScript and project documents      |
-| `just fmt-check`           | Check formatting without changing files            |
-| `just lint`                | Run Clippy and oxlint                              |
-| `just deps`                | Check for unused Rust dependencies                 |
-| `just test`                | Build packages and run Rust, SDK and Node tests    |
-| `just test-doc`            | Run Rustdoc examples with all features             |
-| `just test-hook-lifecycle` | Build adapters and test the native hook lifecycle  |
-| `just test-no-hooks`       | Test the core and bridge without optional features |
-| `just check-wasm`          | Check the WASM target with all features            |
-| `just check-ci-parts`      | Check that the parts of `just ci` are CI jobs      |
-| `just check-clean-tree`    | Fail on a modified, deleted or untracked file      |
-| `bun run typecheck`        | Check TypeScript across the workspace              |
-| `bun run test:browser`     | Exercise Chrome and a module Worker                |
+| Command                    | Purpose                                           |
+| -------------------------- | ------------------------------------------------- |
+| `just fmt`                 | Format Rust, TypeScript and project documents     |
+| `just fmt-check`           | Check formatting without changing files           |
+| `just lint`                | Run Clippy and oxlint                             |
+| `just deps`                | Check for unused Rust dependencies                |
+| `just test`                | Build packages and run Rust, SDK and Node tests   |
+| `just test-doc`            | Run Rustdoc examples with all features            |
+| `just test-hook-lifecycle` | Build adapters and test the native hook lifecycle |
+| `just test-minimal-host`   | Test standard capabilities in the minimal host    |
+| `just check-wasm`          | Check the WASM target with all features           |
+| `just check-ci-parts`      | Check that the parts of `just ci` are CI jobs     |
+| `just check-clean-tree`    | Fail on a modified, deleted or untracked file     |
+| `bun run typecheck`        | Check TypeScript across the workspace             |
+| `bun run test:browser`     | Exercise Chrome and a module Worker               |
 
 `just test` runs Rust tests and doctests across the workspace with all features enabled.
-It also runs `just test-no-hooks` in a separate Cargo invocation, so adapter features cannot
-enable hooks through feature unification. This recurring check exercises the core and bridge
-with optional features disabled, including the bridge's explicit refusal of hook observation.
+It also runs `just test-minimal-host` in separate Cargo invocations, so adapter features cannot
+hide dependencies through feature unification. This recurring check exercises the core and
+bridge without optional dependencies, including hook observation, and the facade with `host`
+alone for hooks, subscriptions and composition.
 It is included in `just check`, `just check-all` and CI through `just test`.
 
 Use `just test-doc` when changing public Rust guarantees or executable examples. It runs the
 all-feature doctests alone; the full check already executes them through `just test`.
 Use `just test-hook-lifecycle` for focused hook lifecycle checks.
 It builds the Node and WASM engines and SDK before testing the core, native facade and Wasm executor.
-Use `just test-no-hooks` directly when changing feature gates or shared bridge operations.
+Use `just test-minimal-host` directly when changing feature gates or shared bridge operations.
 
 The browser runner uses `google-chrome` by default. Select another compatible executable with
 `TEMBRA_BROWSER`, for example:

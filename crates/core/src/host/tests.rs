@@ -346,7 +346,6 @@ fn duplicate_is_an_independent_claim_with_the_same_admission_and_no_activation()
     assert!(host.drain().contains(&Action::DisposeObject(claim.object)));
 }
 
-#[cfg(feature = "views")]
 #[test]
 fn duplicate_copies_the_view_restriction() {
     let host = Host::new();

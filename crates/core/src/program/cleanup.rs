@@ -118,7 +118,6 @@ impl Host {
         let mut effects = Vec::new();
         let mut dropped = BTreeSet::new();
         for scope in leaves {
-            #[cfg(feature = "hooks")]
             if self.inner.borrow().scope_has_observations(scope) {
                 program.waiting.insert(WaitKey::Scope(scope));
                 continue;

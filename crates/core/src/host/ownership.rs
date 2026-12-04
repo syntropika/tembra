@@ -277,7 +277,6 @@ impl Inner {
     pub fn remove_root(&mut self, id: Id) -> Vec<crate::OpaqueContextValue> {
         let mut leases = Vec::new();
         if let Some(root) = self.roots.remove(&id) {
-            #[cfg(feature = "hooks")]
             self.remove_observation_root(id);
             for frame in root.contexts {
                 if let Some(frame) = self.context_frames.remove(&frame)
@@ -321,7 +320,6 @@ impl Inner {
             && self.orbs.remove(&id).is_some()
         {
             self.actions.push_back(Action::RetireOrb(id));
-            #[cfg(feature = "hooks")]
             self.contributions.retain(|c| c.orb != id);
         }
     }
@@ -337,7 +335,6 @@ impl Inner {
                 self.orb_versions.remove(&id, version.into());
                 self.collect_orb(id);
             }
-            #[cfg(feature = "hooks")]
             {
                 let keys: Vec<_> = self
                     .plans

@@ -10,22 +10,6 @@ fn execute(kernel: &Kernel, request: &Value) -> std::result::Result<Value, Value
     }
 }
 
-#[cfg(not(feature = "hooks"))]
-#[test]
-fn terminal_observation_is_explicitly_unavailable_without_hooks() {
-    let kernel = Kernel::new();
-    let before = kernel.host.diagnostics();
-    let error = execute(
-        &kernel,
-        &json!({"op": KernelOp::BeginHookObservation.as_str()}),
-    )
-    .unwrap_err();
-    assert_eq!(error["code"], Code::Unsupported.as_str());
-    assert_eq!(error["reason"], Reason::Operation.as_str());
-    assert_eq!(kernel.host.diagnostics(), before);
-}
-
-#[cfg(feature = "hooks")]
 mod enabled {
     use super::*;
 

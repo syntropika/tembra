@@ -10,13 +10,6 @@ description = "WebAssembly adapter for the Tembra metadata kernel"
 [lib]
 crate-type = ["cdylib", "rlib"]
 
-[features]
-default = []
-hooks = ["tembra-bridge/hooks"]
-subscriptions = ["tembra-bridge/subscriptions"]
-views = ["tembra-bridge/views"]
-telemetry = ["tembra-bridge/telemetry"]
-
 [dependencies]
 tembra-bridge.workspace = true
 

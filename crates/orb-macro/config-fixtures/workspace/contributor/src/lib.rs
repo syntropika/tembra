@@ -1,7 +1,6 @@
 //! A guest of the workspace that contributes to a hook, as `examples/rust-orb-hook-contribution`'s
-//! filter does. Its native contribution needs the runtime's `hooks`, which the application's `host`
-//! leaves out, so with it the module still compiles, and its `orb(..)` answers an error naming the
-//! feature.
+//! filter does. The application's `host` enables its native contribution through Cargo feature
+//! unification, while the guest alone links no native runtime.
 
 #[tembra::orb(package = "example:filter@1.0.0", wit = "wit")]
 pub mod filter {

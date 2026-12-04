@@ -83,7 +83,6 @@ impl Host {
             if let Some(core::Owner::Object(object)) = owner {
                 self.kernel().dependency(object, acquired.reference)?;
             }
-            #[cfg(feature = "views")]
             {
                 let access = self
                     .0
@@ -179,7 +178,6 @@ impl Host {
         service: &str,
         principal: &str,
     ) -> Option<BTreeSet<String>> {
-        #[cfg(feature = "views")]
         let access = self
             .0
             .orbs
@@ -187,14 +185,6 @@ impl Host {
             .get(&orb)
             .and_then(|services| services.get(service))
             .and_then(|implementation| implementation.access.clone());
-        #[cfg(feature = "views")]
-        {
-            access.map(|access| access(principal))
-        }
-        #[cfg(not(feature = "views"))]
-        {
-            let _ = (orb, service, principal);
-            None
-        }
+        access.map(|access| access(principal))
     }
 }

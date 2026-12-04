@@ -14,10 +14,10 @@ build-sdk:
     bun run --cwd packages/ts/sdk build
 
 build-node:
-    bun run --cwd packages/ts/engine-node build --debug --features=hooks,subscriptions,views,telemetry
+    bun run --cwd packages/ts/engine-node build --debug
 
 build-wasm:
-    bun run --cwd packages/ts/engine-wasm build --features=hooks,subscriptions,views
+    bun run --cwd packages/ts/engine-wasm build
 
 fmt:
     cargo fmt --all
@@ -36,7 +36,7 @@ deps:
 
 test: build-node build-wasm build-sdk
     cargo test --locked --workspace --all-features
-    just test-no-hooks
+    just test-minimal-host
     just test-native-fixture
     just test-native-rpc
     bun test scripts/release*.test.ts
@@ -44,9 +44,10 @@ test: build-node build-wasm build-sdk
     bun run --cwd packages/ts/sdk test:node
     bun run --cwd packages/ts/react-native test
 
-# Verify the core and bridge with optional hook APIs disabled.
-test-no-hooks:
+# Verify normal host capabilities without optional dependencies or feature unification.
+test-minimal-host:
     cargo test --locked -p tembra-core -p tembra-bridge --no-default-features
+    cargo test --locked -p tembra --no-default-features --features host --test hooks --test events --test composition --test hook_observation
 
 # Verify the macro's native fixture without its `archive` feature, whose `#[cfg]` items then leave its WIT and `orb(..)`.
 test-native-fixture:
@@ -56,7 +57,7 @@ test-native-fixture:
 test-cargo-tembra:
     cargo test --locked -p cargo-tembra --test commands -- --ignored
 
-# Execute documented Rust guarantees, including the optional native hooks facade.
+# Execute documented Rust guarantees for the native facade.
 test-doc:
     cargo test --locked --workspace --all-features --doc
 
@@ -137,7 +138,7 @@ test-hook-lifecycle: build-node build-wasm build-sdk
 
 # Exchange actual SDK RPC frames with native and compiled Rust-hosted providers.
 test-native-rpc:
-    cargo build --locked -p tembra --features rpc,views --example rpc
+    cargo build --locked -p tembra --features rpc --example rpc
     TEMBRA_NATIVE_RPC="$(realpath "${CARGO_TARGET_DIR:-target}")/debug/examples/rpc" bun test packages/ts/sdk/test/rpc-native.test.ts
     just test-rpc-resources
 
@@ -164,7 +165,7 @@ examples:
     cargo run --locked -p tembra --example addresses
     cargo run --locked -p tembra --example lifetime
     cargo run --locked -p tembra --example executor
-    cargo run --locked -p tembra --features hooks --example hooks
+    cargo run --locked -p tembra --example hooks
     cargo run --locked -p tembra --example composition
 
 # Build and run every #[orb] example; the contracts and lockfiles committed beside them must not change.
@@ -266,7 +267,7 @@ test-orb-both-ways:
         fi
     }
     # Natively, the Orb crates of the examples, as the fixture's native hosts link them: with the
-    # facade's `host`, and `hooks` where a module contributes to a hook. Each host builds on its
+    # facade's `host`, including modules that contribute to hooks. Each host builds on its
     # own, so that Cargo unifies the features of its Orb crates only, and names every crate that
     # fails.
     for host in $native_hosts; do

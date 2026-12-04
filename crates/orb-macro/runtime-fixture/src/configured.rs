@@ -103,13 +103,30 @@ mod tests {
         pool.run_until(host.close()).unwrap();
     }
 
-    /// A native host without hooks compiles the archive and explicitly refuses installation.
+    /// The archive declares and invokes its hook in an ordinary native host.
     #[cfg(feature = "archive")]
     #[test]
-    fn the_archive_adds_a_hook_requiring_the_native_hooks_feature() {
+    fn the_archive_runs_its_declared_hook_natively() {
+        use crate::native::{call, hosting, ready};
+        use serde_json::json;
+
+        let (mut pool, host) = hosting(notebook::orb().unwrap());
+        let notes = ready(&mut pool, &host, "example:notes/notes@1.0.0");
+        let shelf = ready(&mut pool, &host, "example:notes/shelf@1.0.0");
         assert_eq!(
-            crate::native::refused(notebook::orb()),
-            "native hook declarations need the runtime's `hooks`: enable the facade's `hooks` feature in the host that installs this Orb"
+            call(&mut pool, &host, &notes, "alice", "add", json!(["one"])),
+            json!(1)
         );
+        assert_eq!(
+            call(&mut pool, &host, &notes, "alice", "archive", json!([])),
+            json!(1)
+        );
+        assert_eq!(
+            call(&mut pool, &host, &shelf, "alice", "count", json!([])),
+            json!(1)
+        );
+        notes.release().unwrap();
+        shelf.release().unwrap();
+        pool.run_until(host.close()).unwrap();
     }
 }

@@ -11,5 +11,5 @@ publish = false
 # the hook's callback signature from the WIT package and runs no Wasm, so it enables `authoring`,
 # not `wasm`.
 [dependencies]
-tembra = { path = "../../../crates/tembra", features = ["authoring", "hooks"] }
+tembra = { path = "../../../crates/tembra", features = ["authoring"] }
 serde = { version = "1", features = ["derive"] }

@@ -26,7 +26,7 @@ Capabilities describe the hook's behavior; they do not replace call or state own
 
 The native Rust facade also provides `Hook::waterfall_until(name, should_stop)` to combine
 accumulated transformations with first-terminal-value stopping. It checks the initial input and
-each successful result. See [typed Rust hooks](rust.md#typed-hooks-hooks) for its contract and
+each successful result. See [typed Rust hooks](rust.md#typed-hooks) for its contract and
 mixed Rust/JavaScript contributions.
 
 ### Portable hook contracts
@@ -150,8 +150,8 @@ State-readable sources can replace queued values with their latest value.
 `self.on()` gives a source managed delivery and lifetime handling.
 Neither mechanism is a persistent event log.
 
-Enable `hooks` for managed hooks and `subscriptions` for managed source delivery.
-Local state selectors and observers do not need the `subscriptions` feature.
+Standard hosts support managed hooks and managed source delivery without Cargo capability flags.
+Local state selectors and observers remain independent of managed source delivery.
 The native Rust facade provides typed hooks and managed events through its own declaration API;
 see the [Rust guide](rust.md). The core provides the lower-level contracts.
 

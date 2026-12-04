@@ -20,10 +20,10 @@ wit-bindgen = { version = "=0.63.0", default-features = false, features = [
   "bitflags",
 ] }
 
-# As the native fixture: the native side links the runtime, with `hooks`, so the cases check the
+# As the native fixture: the native side links the standard runtime, so the cases check the
 # code it writes, `orb()` and the clients, as well as the component's.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-tembra = { path = "../../tembra", default-features = false, features = ["macros", "host", "hooks"] }
+tembra = { path = "../../tembra", default-features = false, features = ["macros", "host"] }
 
 [dev-dependencies]
 trybuild = "1"

@@ -100,7 +100,6 @@ impl Host {
                 "replacement or withdrawal requires restartable task declarations while native one-shot tasks are active",
             ));
         }
-        #[cfg(feature = "hooks")]
         self.validate_hooks(&orbs)?;
         let reload = self.kernel().prepare(
             orbs.iter().map(|orb| orb.metadata.clone()).collect(),
@@ -111,7 +110,6 @@ impl Host {
             .pending_orbs
             .borrow_mut()
             .extend(reload.orbs.iter().map(|orb| (orb.id, orb.clone())));
-        #[cfg(feature = "hooks")]
         let mut hooks = Vec::new();
         for orb in orbs {
             let info = reload
@@ -126,7 +124,6 @@ impl Host {
                 .borrow_mut()
                 .insert(info.id, orb.factory);
             self.0.orbs.borrow_mut().insert(info.id, orb.services);
-            #[cfg(feature = "hooks")]
             {
                 // Factories bind candidate handles before publication. Failed candidates use
                 // the existing physical cleanup, which removes their declarations too.
@@ -189,7 +186,6 @@ impl Host {
             self.forget_candidates(&ids);
             return Err(error);
         }
-        #[cfg(feature = "hooks")]
         for (id, declarations, contributions) in hooks {
             self.install_hooks(id, declarations, contributions)?;
         }
@@ -225,7 +221,6 @@ impl Host {
             self.0.orb_factories.borrow_mut().remove(id);
             self.0.orb_errors.borrow_mut().remove(id);
             self.0.pending_orbs.borrow_mut().remove(id);
-            #[cfg(feature = "hooks")]
             {
                 self.0.hooks.declarations.borrow_mut().remove(id);
                 self.0

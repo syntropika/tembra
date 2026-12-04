@@ -13,13 +13,11 @@ impl Host {
     /// Returns true when the native adapter exclusively consumes the action.
     pub fn notify(&self, action: &core::Action) -> bool {
         match action {
-            #[cfg(feature = "subscriptions")]
             core::Action::Deliver {
                 subscription,
                 operation,
                 payload,
             } => return self.deliver(*subscription, *operation, *payload),
-            #[cfg(feature = "subscriptions")]
             core::Action::DetachSubscription(subscription)
             | core::Action::SubscriptionFailed(subscription) => {
                 return self.detach_listener(*subscription);

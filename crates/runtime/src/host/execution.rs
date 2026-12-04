@@ -87,7 +87,6 @@ impl Host {
             }
             for action in actions {
                 match action {
-                    #[cfg(feature = "subscriptions")]
                     core::Action::Deliver {
                         subscription,
                         operation,
@@ -95,11 +94,9 @@ impl Host {
                     } => {
                         self.deliver(subscription, operation, payload);
                     }
-                    #[cfg(feature = "subscriptions")]
                     core::Action::DetachSubscription(subscription) => {
                         self.detach_listener(subscription);
                     }
-                    #[cfg(feature = "subscriptions")]
                     core::Action::SubscriptionFailed(subscription) => {
                         self.detach_listener(subscription);
                     }
@@ -358,10 +355,7 @@ impl Host {
             core::Effect::Stop { scope, .. } => self.stop_scope(*scope)?,
             core::Effect::Start { scope } => self.start_scope(*scope)?,
             core::Effect::Prepare { scope, .. } => {
-                #[cfg(feature = "subscriptions")]
                 self.prepare_listeners(*scope)?;
-                #[cfg(not(feature = "subscriptions"))]
-                let _ = scope;
             }
             _ => {
                 return Err(Error::invalid(

@@ -44,10 +44,13 @@ A change keeps each invariant below. Each one names the tests that guard it, and
   - `a_freestanding_guest_builds_for_wasm32_whatever_links_std` in `crates/orb-macro/tests/configurations.rs`, which builds the `no_std` guest `crates/orb-macro/config-fixtures/freestanding` with no facade feature, `host` and `contracts` (`just test-configurations`).
 - A part that the native side does not support never fails a build, whatever runtime features the build enables. The module compiles, and its `orb()` names the part. Only a host that installs the Orb fails.
   - `crates/orb-macro/native-fixture/tests/unsupported.rs` (`just test-native-fixture`).
-  - The native tests of the modules `gatehouse` without the facade's `hooks`, `system` and `io`, and of `notebook` with its `archive` feature, in `crates/orb-macro/runtime-fixture/src` (`just test-orb-macro`).
-  - The native tests of the module `contributor` in `crates/orb-macro/runtime-fixture/src`, which `a_contribution_builds_with_or_without_the_runtimes_hooks` in `crates/executor-wasm/tests/orb_macro_runtime.rs` runs with the facade's `host` alone and with `hooks` (`just test-orb-macro`).
-  - `a_workspace_whose_application_enables_host_checks_beside_a_guest` in `crates/orb-macro/tests/configurations.rs`, on the mixed workspace `crates/orb-macro/config-fixtures/workspace`, whose guests declare a hook and contribute to one beside an application that enables `host` without `hooks` (`just test-configurations`).
+  - The native tests of the modules `system` and `io` in `crates/orb-macro/runtime-fixture/src` (`just test-orb-macro`).
   - The native hosts in `crates/orb-macro/config-fixtures/native-hosts` (`just test-orb-both-ways`).
+- The facade has six public dependency and tooling features. Standard hosts support hooks, subscriptions and access policies without additional Cargo flags. SDK telemetry records only when enabled at runtime.
+  - `the_facade_has_six_public_dependency_and_tooling_features` in `crates/orb-macro/tests/configurations.rs` (`cargo test --locked -p tembra-orb-macro`).
+  - `host_capabilities_are_available_in_the_standard_kernel` in `crates/bridge/tests/protocol.rs`, and the facade's hook, event, composition and hook-observation tests with `host` alone (`just test-minimal-host`).
+  - `telemetry stays opt-in with standard kernel capabilities` in `packages/ts/sdk/test/runtime.test.ts`, and the same scenario in Chrome and a module Worker (`bun run --cwd packages/ts/sdk test`, `bun run test:browser`).
+  - `a_workspace_whose_application_enables_host_checks_beside_a_guest` in `crates/orb-macro/tests/configurations.rs` (`just test-configurations`).
 - Generated code reaches the facade only by the name that `crate = ".."` gives it, and reaches the module's items by paths that the module can see.
   - `examples/rust-orb-native/italian`, which builds as a component and natively (`just test-orb-examples`).
   - `crates/orb-macro/native-fixture/tests/trail.rs` (`just test-native-fixture`).
@@ -67,7 +70,7 @@ A change keeps each invariant below. Each one names the tests that guard it, and
 - Generated Rust WIT clients use canonical portable calls across independently generated implementations. Only `#[local]` methods require the provider's Rust types. Calls never retry after execution or result conversion failures.
   - `one_client_interoperates_with_independently_generated_implementations` in `crates/orb-macro/native-fixture/tests/interoperable_clients.rs`, and `a_client_result_conversion_error_never_retries_an_executed_call` in `crates/orb-macro/native-fixture/tests/client_result_errors.rs` (`just test-native-fixture`).
 - Generated hook declarations use the runtime's prepared plans and physical settlement in native and component builds. Their Rust `run` is awaitable while the WIT callback stays synchronous.
-  - `generated_hook_declarations_and_contributions_compose_in_each_executor` and `hooks_a_component_declares_compose_their_contributions` in `crates/executor-wasm/tests/orb_macro_runtime.rs` (`just test-orb-macro`), and `crates/orb-macro/native-fixture/tests/hooks.rs` (`just test-native-fixture`).
+  - `a_contribution_runs_in_native_hosts_and_components`, `generated_hook_declarations_and_contributions_compose_in_each_executor` and `hooks_a_component_declares_compose_their_contributions` in `crates/executor-wasm/tests/orb_macro_runtime.rs` (`just test-orb-macro`), and `crates/orb-macro/native-fixture/tests/hooks.rs` (`just test-native-fixture`). The runtime fixture's `the_archive_runs_its_declared_hook_natively` also exercises a feature-selected declaration (`just test-orb-macro`).
 - `Host` releases on close every callback it keeps, so that a callback holding the host does not keep it alive.
   - `closing_the_host_releases_its_observer` in `crates/tembra/tests/call_context.rs` (`cargo test --locked -p tembra`).
 - Every option that the macro's guide, `crates/orb-macro/README.md`, documents has a test that builds it, both ways where the guide promises both.

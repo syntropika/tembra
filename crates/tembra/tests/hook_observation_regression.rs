@@ -1,4 +1,4 @@
-#![cfg(feature = "hooks")]
+#![cfg(feature = "host")]
 use futures::{FutureExt, executor::LocalPool};
 use std::{cell::Cell, rc::Rc, time::Duration};
 use tembra::{Hook, Host, Orb, Service};

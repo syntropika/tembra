@@ -89,7 +89,6 @@ impl Host {
         effects: &mut Vec<Effect>,
     ) -> Result<Option<Step>> {
         // Rollback is no longer possible. Reused connections retain their next scope.
-        #[cfg(feature = "subscriptions")]
         for pair in &program.replacements {
             if let Some(scope) = pair.previous {
                 self.stop_scope_listeners(scope, false)?;

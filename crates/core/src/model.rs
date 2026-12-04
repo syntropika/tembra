@@ -235,11 +235,8 @@ pub enum Action {
         object: Id,
         revision: u64,
     },
-    #[cfg(feature = "subscriptions")]
     SubscriptionFailed(Id),
-    #[cfg(feature = "subscriptions")]
     DetachSubscription(Id),
-    #[cfg(feature = "subscriptions")]
     Deliver {
         subscription: Id,
         payload: Id,
@@ -285,7 +282,6 @@ pub(crate) struct Reference {
     pub released: bool,
     pub expected_api: Version,
     pub methods: BTreeSet<String>,
-    #[cfg(feature = "views")]
     pub allowed: Option<BTreeSet<String>>,
 }
 

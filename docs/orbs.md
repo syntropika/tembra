@@ -24,7 +24,7 @@ For example, counters for `visits` and `errors` have separate state.
 A **principal** is the caller identity supplied by trusted application code.
 Tembra carries that identity. The application authenticates it.
 An SDK service can use `access(principal)` to restrict its callable methods.
-The optional `views` feature enforces method restrictions on individual references.
+Every standard kernel enforces these method restrictions on individual references.
 
 ## References and dependencies
 

@@ -6,7 +6,6 @@ impl Host {
     /// Acknowledges only physical execution settlement. Observer cancellation is not completion.
     pub fn complete_step(&self, id: Id, results: Vec<Completion>) -> Result<()> {
         let mut inner = self.inner.borrow_mut();
-        #[cfg(feature = "subscriptions")]
         let mut started = Vec::new();
         let crate::host::Inner {
             programs,
@@ -27,7 +26,6 @@ impl Host {
                 program.error.get_or_insert(error);
                 continue;
             }
-            #[cfg(feature = "subscriptions")]
             if let Effect::Start { scope } = effect {
                 started.push(scope);
             }
@@ -60,7 +58,6 @@ impl Host {
         }
         program.running = true;
         inner.ready_programs.insert(id);
-        #[cfg(feature = "subscriptions")]
         {
             drop(inner);
             for scope in started {
