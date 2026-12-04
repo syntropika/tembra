@@ -116,7 +116,7 @@ pub(crate) fn code(
             }
         }
     });
-    let cache_runtime = cache::code();
+    let cache_runtime = cache::code(schema);
     let root_code = quote! {
         ::#facade::__guest! {
             #[doc(hidden)]

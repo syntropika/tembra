@@ -2,40 +2,19 @@
 #[path = "cache_test_bindings.rs"]
 mod bindings;
 
+#[path = "cache_budget_tests.rs"]
+mod budget;
+
+#[path = "cache_clock_tests.rs"]
+mod clock;
+
 use std::sync::{Mutex, MutexGuard};
 
 // The emitted runtime is single-threaded. Serialize harness tests that share its static cache.
 static SERIAL: Mutex<()> = Mutex::new(());
 
-mod runtime {
-    use super::bindings;
-    use bindings::Value as Mirror;
-
-    include!("cache_runtime.rs");
-
-    pub(super) const LIMIT: usize = CAPACITY;
-
-    /// Reset the actual runtime between serialized test scenarios.
-    pub(super) fn reset() {
-        *CACHE.0.borrow_mut() = Owners::new();
-    }
-
-    /// Inspect least-to-most-recent owner order without changing it.
-    pub(super) fn owners() -> Vec<u64> {
-        CACHE
-            .0
-            .borrow()
-            .snapshots
-            .iter()
-            .map(|snapshot| snapshot.cursor.owner)
-            .collect()
-    }
-
-    /// Verify that imports never run while a cache guard remains live.
-    pub(super) fn borrow_available() -> bool {
-        CACHE.0.try_borrow_mut().is_ok()
-    }
-}
+#[path = "cache_test_runtime.rs"]
+mod runtime;
 
 /// Reset the shared emitted runtime while excluding other test threads.
 fn setup(owners: u64) -> MutexGuard<'static, ()> {
@@ -187,7 +166,7 @@ fn an_older_acknowledgment_returns_its_value_but_cannot_be_a_newer_cursor_hit() 
 }
 
 #[test]
-fn a_sixty_four_owner_working_set_overflows_the_cache_without_exceeding_its_bound() {
+fn a_sixty_four_owner_working_set_fits_when_payloads_fit_the_budget() {
     let _serial = setup(64);
     for _ in 0..2 {
         for owner in 1..=64 {
@@ -199,10 +178,10 @@ fn a_sixty_four_owner_working_set_overflows_the_cache_without_exceeding_its_boun
         }
     }
     for owner in 1..=64 {
-        assert_eq!(bindings::counts(owner), (2, 2));
+        assert_eq!(bindings::counts(owner), (2, 1));
     }
-    let oldest = 64 - runtime::LIMIT as u64 + 1;
-    assert_eq!(runtime::owners(), (oldest..=64).collect::<Vec<_>>());
+    assert_eq!(runtime::owners(), (1..=64).collect::<Vec<_>>());
+    assert!(runtime::bytes() <= runtime::BUDGET);
 }
 
 #[test]
@@ -223,4 +202,44 @@ fn remembering_an_existing_owner_at_capacity_does_not_evict_another_owner() {
     }
     assert_eq!(bindings::with_owner(1, runtime::snapshot).value.amount, 111);
     assert_eq!(bindings::counts(1).1, 1);
+}
+
+#[test]
+fn a_larger_working_set_still_obeys_the_owner_count_limit() {
+    let owners = runtime::LIMIT as u64 + 64;
+    let _serial = setup(owners);
+    for _ in 0..2 {
+        for owner in 1..=owners {
+            assert_eq!(
+                bindings::with_owner(owner, runtime::snapshot).cursor.owner,
+                owner
+            );
+            assert!(runtime::owners().len() <= runtime::LIMIT);
+            assert!(runtime::bytes() <= runtime::BUDGET);
+        }
+    }
+    for owner in 1..=owners {
+        assert_eq!(bindings::counts(owner), (2, 2));
+    }
+    let oldest = owners - runtime::LIMIT as u64 + 1;
+    assert_eq!(runtime::owners(), (oldest..=owners).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_thousand_twenty_four_small_owners_fit_the_count_and_payload_bounds() {
+    let _serial = setup(1024);
+    assert_eq!(runtime::LIMIT, 1024);
+    for _ in 0..2 {
+        for owner in 1..=1024 {
+            assert_eq!(
+                bindings::with_owner(owner, runtime::snapshot).cursor.owner,
+                owner
+            );
+        }
+    }
+    for owner in 1..=1024 {
+        assert_eq!(bindings::counts(owner), (2, 1));
+    }
+    assert_eq!(runtime::owners(), (1..=1024).collect::<Vec<_>>());
+    assert!(runtime::bytes() <= runtime::BUDGET);
 }

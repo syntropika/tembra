@@ -13,6 +13,7 @@ pub(crate) struct Cursor {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Value {
     pub(super) amount: u64,
+    pub(super) payload: Vec<u8>,
 }
 
 /// An authoritative response shaped like the real state import's result.
@@ -25,6 +26,7 @@ pub(crate) struct Snapshot {
 /// An import can visit another owner or advance a revision before it responds.
 pub(super) enum Hook {
     Visit(u64),
+    Remember(Snapshot),
     Advance {
         owner: u64,
         revision: u64,
@@ -66,8 +68,23 @@ pub(super) fn reset(owners: u64) {
 pub(super) fn snapshot(owner: u64, revision: u64, value: u64) -> Snapshot {
     Snapshot {
         cursor: Cursor { owner, revision },
-        value: Value { amount: value },
+        value: Value {
+            amount: value,
+            payload: Vec::new(),
+        },
     }
+}
+
+/// Allocate real spare vector storage without changing the snapshot's logical contents.
+pub(super) fn allocated_snapshot(
+    owner: u64,
+    revision: u64,
+    value: u64,
+    capacity: usize,
+) -> Snapshot {
+    let mut snapshot = snapshot(owner, revision, value);
+    snapshot.value.payload = Vec::with_capacity(capacity);
+    snapshot
 }
 
 /// Change the host's authoritative state without touching the guest cache.
@@ -134,6 +151,9 @@ fn run(hook: Option<Hook>) {
         Some(Hook::Visit(owner)) => {
             let snapshot = with_owner(owner, super::runtime::snapshot);
             BACKEND.with(|backend| backend.borrow_mut().visits.push(snapshot));
+        }
+        Some(Hook::Remember(snapshot)) => {
+            let _ = super::runtime::remember(snapshot);
         }
         Some(Hook::Advance {
             owner,

@@ -49,7 +49,11 @@ updates, observations and reload validation. Author types need `Default`; Serde 
 not control the state shape. JavaScript observes WIT 64-bit integer fields as `bigint`, optional
 values as `null`, and lists as immutable plain arrays. Numeric text remains text.
 
-Generated guests keep up to 16 owner snapshots per state type in a least-recently-used cache.
+Generated guests index owner snapshots in a least-recently-used cache per state type. Each cache
+keeps at most 1,024 entries and an estimated 16 MiB of retained snapshot payload. The estimate
+includes the snapshot's inline storage, string capacities and list allocations; allocator
+overhead and fragmentation are outside that estimate. One snapshot larger than the budget is
+kept alone, so the cache never rejects otherwise valid state merely to meet its retention budget.
 Every access checks the authoritative owner and revision before reusing a snapshot. Eviction
 only causes another checked read; it never changes the retained state or retries a mutation.
 Guests send typed field or list patches.
