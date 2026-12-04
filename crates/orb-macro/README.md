@@ -125,7 +125,8 @@ build. Both paths are relative to the Orb's `Cargo.toml`:
 
 The macro uses the same resolved WIT for both outputs and the service ABI signatures. This works
 for interfaces derived from Rust and interfaces implemented from supplied WIT. Client generation
-runs in Rust for native and Wasm builds. The client files follow the contract's target rules,
+runs in Rust for native and Wasm builds. Setting `ts_client` requires at least one callable host
+interface. The client files follow the contract's target rules,
 including the library-example limitation described in the generated code section. See
 [typed clients for host applications](../../docs/tooling.md#typed-clients-for-host-applications)
 for the generated API.
