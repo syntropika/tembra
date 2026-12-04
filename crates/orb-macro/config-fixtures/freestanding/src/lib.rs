@@ -1,5 +1,5 @@
-//! An edition 2021 stateful guest brings the freestanding runtime for wasm32.
-//! Its panic handler yields to std when a facade feature links it.
+//! An edition 2021 `no_std` stateful guest, whose module brings the freestanding runtime for wasm32: its allocator, and a
+//! panic handler that the facade drops when one of its features links std.
 #![cfg_attr(target_arch = "wasm32", no_std)]
 extern crate alloc;
 
@@ -10,19 +10,9 @@ pub mod greeter {
 
         /// Calls retained through a typed state interface, without author serialization derives.
         #[state]
+        #[derive(Default)]
         pub struct Calls {
             pub totals: alloc::vec::Vec<u64>,
-            pub outcome: Result<String, String>,
-        }
-
-        impl Default for Calls {
-            /// Keep both populated WIT result sides type-checked without author derives.
-            fn default() -> Self {
-                Self {
-                    totals: alloc::vec::Vec::new(),
-                    outcome: Ok(String::new()),
-                }
-            }
         }
 
         /// Greets.

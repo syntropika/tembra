@@ -56,7 +56,6 @@ A change keeps each invariant below. Each one names the tests that guard it, and
   - `the_other_targets_of_a_library_leave_its_contract_unchanged` in `crates/orb-macro/tests/configurations.rs`, on `crates/orb-macro/config-fixtures/library` (`just test-configurations`).
   - Known exception: an example built with `crate-type = ["lib"]` writes `contract/` too, since the macro does not tell it from the library. The macro's guide names it as a limit.
 - Native and compiled Orbs answer the same codes and values for the same calls.
-  - The tests under `crates/orb-macro/src/typed_state/guest/`, for generated owner/revision cache hits, count and payload-budget eviction, clock overflow, allocation sizing and reentrant imports (`cargo test --locked -p tembra-orb-macro`).
   - `packages/ts/sdk/test/component-state-patch.test.ts`, `crates/contracts/src/state_patch_tests.rs` and `crates/runtime/src/typed_state_tests.rs`, for immutable sparse updates, complete-state size limits and checked-patch admission (`bun run --cwd packages/ts/sdk test`, `cargo test --locked -p tembra-contracts -p tembra-runtime --all-features`).
   - `native_and_compiled_typed_state_keep_exact_values_for_the_same_operations` in `crates/executor-wasm/tests/typed_state.rs`, for exact typed values, patches, observations, cancellation and reload (`just test-orb-macro`).
   - `typed state keeps exact values, patches, observers and reload in both executors` in `packages/ts/sdk/test/component.node.test.mjs`, for the native executor and JavaScript component adapter (`just test-wasm-acceptance`).

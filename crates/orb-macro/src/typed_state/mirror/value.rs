@@ -84,11 +84,8 @@ impl Conversion<'_> {
                         Some(ty) => {
                             let item = self.subtree(ty, quote! { item }, encode, scope);
                             if encode {
-                                // Both populated sides need an explicit outer error type.
                                 quote! {
-                                    #wrap(item) => ::core::result::Result::Ok::<_, alloc::string::String>(
-                                        #wrap(#item?),
-                                    )
+                                    #wrap(item) => ::core::result::Result::Ok(#wrap(#item?))
                                 }
                             } else {
                                 quote! { #wrap(item) => #wrap(#item) }
