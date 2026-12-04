@@ -78,15 +78,6 @@ fn validate_orb(orb: &Orb) -> Result<()> {
             "orb name and api version are required",
         ));
     }
-    if !cfg!(feature = "hooks")
-        && (!orb.hooks.is_empty() || orb.requires.iter().any(|r| !r.hooks.is_empty()))
-    {
-        return Err(Error::new(
-            Code::Unsupported,
-            Reason::Hooks,
-            "hooks were excluded from this build",
-        ));
-    }
     if orb
         .hook_signatures
         .iter()

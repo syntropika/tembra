@@ -122,7 +122,6 @@ impl Host {
                         if let Some(scope) = self.inner.borrow_mut().scopes.get_mut(scope) {
                             scope.active = false;
                         }
-                        #[cfg(feature = "subscriptions")]
                         self.stop_scope_listeners(*scope, *_keep)?;
                     }
                 }

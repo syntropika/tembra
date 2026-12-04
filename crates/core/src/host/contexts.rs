@@ -99,7 +99,6 @@ impl Host {
             ));
         }
         let object = reference.object;
-        #[cfg(feature = "views")]
         if reference
             .allowed
             .as_ref()
@@ -206,7 +205,6 @@ impl Host {
             .remove(&call)
             .ok_or_else(|| gone(Reason::Call))?;
         inner.unlink_call(call.id);
-        #[cfg(feature = "hooks")]
         inner.release_observation_call(call.id);
         let mut leases = Vec::new();
         for frame in inner.call_contexts.remove(&call.id).unwrap_or_default() {
@@ -387,7 +385,6 @@ impl Inner {
 
     /// Retain physical call ownership and its reverse indexes together.
     fn retain_call(&mut self, call: Invocation, orb_owner: Id) -> Result<Invocation> {
-        #[cfg(feature = "hooks")]
         self.claim_observation_call(&call)?;
         self.orb_roots.insert(orb_owner, call.root);
         self.owner_calls.insert(Owner::Host, call.id);

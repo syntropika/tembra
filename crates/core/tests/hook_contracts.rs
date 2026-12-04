@@ -1,4 +1,3 @@
-#![cfg(feature = "hooks")]
 use tembra_core::{Host, Orb, Requirement};
 
 #[test]

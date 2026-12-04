@@ -1,6 +1,5 @@
 /// Contributes to the waterfall `guard` of the package in `admission/`, which another Orb declares.
-/// Natively, the contribution needs the runtime's `hooks`: without it the module compiles all the
-/// same, and its `orb(..)` answers an error naming the feature.
+/// Native hosts run the same contribution through their signed hook plans.
 #[cfg_attr(
     feature = "no-std",
     tembra::orb(package = "example:contributor@1.0.0", wit = "admission", no_std)
@@ -32,22 +31,10 @@ mod tests {
         }
     }
 
-    /// Without the runtime's `hooks`, the module compiles, and `orb(..)` answers why a host cannot
-    /// install it, naming the feature.
-    #[cfg(not(feature = "native-hooks"))]
-    #[test]
-    fn a_contribution_without_hooks_is_refused_natively() {
-        assert_eq!(
-            crate::native::refused(orb(providers())),
-            "the contribution of `raise` to the hook example:admission/guard@1.0.0 needs the runtime's `hooks`: enable the facade's `hooks` feature in the host that installs this Orb"
-        );
-    }
-
-    /// With the runtime's `hooks`, the contribution runs in the plan of a gate written by hand,
+    /// The contribution runs in the plan of a gate written by hand,
     /// which declares the hook with the signature of its WIT.
-    #[cfg(feature = "native-hooks")]
     #[test]
-    fn a_contribution_with_hooks_joins_the_hook_natively() {
+    fn a_contribution_joins_the_hook_natively() {
         use crate::native::facade::{Hook, Host, Orb, Service, contracts::Contract};
         use futures::{FutureExt, executor::LocalPool};
         use serde_json::{Value, json};

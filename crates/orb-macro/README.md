@@ -1738,16 +1738,14 @@ the kernel runs it in the hook's plan, whether a native or a compiled Orb declar
 it reads the hook's input with the codec, runs the author's function and writes its answer back.
 It runs in the Orb's root, as a component's contribution does: with the root's resources, its
 imports and the call's `context`, whose `object()` is an empty key and the principal `host`, and
-with no state. The runtime's contributions come with the facade's `hooks` feature, which a host
-that installs such an Orb enables. Without it the module still compiles, and its `orb(..)`
-answers an error with the code `unsupported`, naming the feature. A
+with no state. Contributions are a standard capability of the native host. A
 [hook declaration](#declaring-a-hook) serves native hosts through the same prepared signatures
 and existing `Hook` compositions. Each service object binds handles in its own `Declaration`,
 and `Hook::run(input).await` uses the actual invocation context and caller's plan. Encoding uses
 the generated WIT codecs, so author types acquire no `Clone` or serde requirements. Participant
 errors end the caller with their transport error. Cancellation, release, reload and closure use
-the runtime's existing admission and physical settlement. A host without `hooks` can compile the
-same source; `orb()` explicitly refuses installation with `unsupported/native`. Generated hooks
+the runtime's existing admission and physical settlement. The facade's `host` feature provides
+both hook declarations and contributions. Generated hooks
 expose `run`; terminal observation remains available through the runtime's `HookHandle` API.
 
 The bindings of the kernel's `tembra:guest` package, which a module with a state, a root resource

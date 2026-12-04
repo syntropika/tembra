@@ -1,4 +1,3 @@
-#![cfg(feature = "hooks")]
 use std::collections::BTreeSet;
 use tembra_core::*;
 

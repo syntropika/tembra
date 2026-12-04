@@ -1,4 +1,4 @@
-#![cfg(feature = "subscriptions")]
+#![cfg(feature = "host")]
 use futures::{channel::oneshot, executor::LocalPool};
 use std::{
     cell::{Cell, RefCell},

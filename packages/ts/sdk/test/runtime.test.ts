@@ -3,6 +3,7 @@ import { createHost } from "../src/node.ts";
 import { orb } from "../src/orb.ts";
 import { waterfall } from "../src/hooks.ts";
 import { deferred } from "../src/runtime/records.ts";
+import { verifyStandardHostCapabilities } from "./host-capabilities.ts";
 
 function counter(version = 1, release?: () => void) {
   return orb({
@@ -36,6 +37,10 @@ function counter(version = 1, release?: () => void) {
 }
 
 describe("minimal orb runtime on the real Rust Node binding", () => {
+  test("telemetry stays opt-in with standard kernel capabilities", async () => {
+    await verifyStandardHostCapabilities(createHost);
+  });
+
   test("state stays immutable and local reads retain identity", async () => {
     const host = createHost();
     await host.install(counter());

@@ -68,9 +68,7 @@ fn files(directory: &Path) -> BTreeMap<PathBuf, String> {
 
 /// A guest's `tembra` with only `macros` gets the facade's `host` when another member of its
 /// workspace enables it, since Cargo unifies the features of the members it builds. The guests'
-/// modules compile all the same, so `cargo check --workspace` passes: both hook declarations and
-/// contributions explicitly refuse native installation without the runtime's `hooks` feature,
-/// which the application leaves out.
+/// modules compile all the same, so `cargo check --workspace` passes with native hooks available.
 #[test]
 #[ignore = "runs cargo on a fixture: just test-configurations"]
 fn a_workspace_whose_application_enables_host_checks_beside_a_guest() {
@@ -278,6 +276,26 @@ const ONE_ORB: &str = "A component holds one Orb module, of this crate or of a d
 
 /// The facade's manifest.
 const FACADE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../tembra/Cargo.toml");
+
+/// Public features select targets, dependencies or tools rather than ordinary host capabilities.
+#[test]
+fn the_facade_has_six_public_dependency_and_tooling_features() {
+    let manifest: toml::Table = std::fs::read_to_string(FACADE).unwrap().parse().unwrap();
+    let features = manifest["features"].as_table().unwrap();
+    let names = features
+        .keys()
+        .map(String::as_str)
+        .filter(|name| *name != "default")
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        ["authoring", "contracts", "host", "macros", "rpc", "wasm"]
+    );
+    assert_eq!(
+        features["default"].as_array().unwrap(),
+        &[toml::Value::String("host".into())]
+    );
+}
 
 /// Check the facade without its default features, with `features` and `args`, and return Cargo's
 /// output, under the command line, when it fails.

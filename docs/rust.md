@@ -8,12 +8,36 @@ The default build contains the native host only; it does not compile Wasmtime, T
 tembra = "0.3.0"
 ```
 
-Enable `features = ["wasm"]` to expose `tembra::wasm` on native targets. Other optional features
-(`hooks`, `subscriptions`, `views`, `telemetry` and `rpc`) configure the same shared host.
-Enable `contracts` to use the prepared model through `tembra::contracts`, or `authoring` to
-add WIT parsing, component verification and artifact packaging through that same module.
+The facade has six public features:
+
+| Feature     | Purpose                                                                                   |
+| ----------- | ----------------------------------------------------------------------------------------- |
+| `host`      | Native host execution; enabled by default                                                 |
+| `macros`    | Rust Orb declarations and generated WIT bindings                                          |
+| `contracts` | Prepared contract model through `tembra::contracts`                                       |
+| `authoring` | WIT parsing, component verification and artifact packaging                                |
+| `wasm`      | Isolated native Wasmtime execution through `tembra::wasm`; enables `host` and `contracts` |
+| `rpc`       | Native RPC transport; enables `host`                                                      |
+
+Hooks, managed subscriptions and method access policies are standard host capabilities.
+Telemetry is available in the SDK but records only when `HostOptions.telemetry` is set.
+The internal `typed-state` runtime feature follows `macros` or `wasm` automatically;
+applications do not configure it.
 The browser target keeps the native host lean even when workspace features are enabled;
 browser applications execute isolated Orbs through the TypeScript SDK.
+
+### Migrating from capability flags
+
+Removing the `hooks`, `subscriptions`, `views` and `telemetry` Cargo features is a breaking
+manifest change. Remove those four names from dependency feature lists and build commands.
+Keep any of the six features above that the application uses. Existing hook declarations,
+subscriptions and access policies continue to work with `host` alone. Enabling telemetry
+still requires the runtime option; removing its Cargo flag does not start recording.
+
+With `default-features = false`, add `host` explicitly if a removed feature previously
+enabled native hosting. `rpc` and `wasm` continue to enable `host`.
+Low-level adapters that match `core::Action` exhaustively must also handle `Deliver`,
+`DetachSubscription` and `SubscriptionFailed`, now present in every build.
 
 ## Author a compiled Orb
 
@@ -224,10 +248,9 @@ Scope cleanup releases the claim after resource closers finish; dependency calls
 cleanup context remain subject to kernel admission. `Context::get` instead returns a
 root-owned claim, revoked when the root ends even if its Rust handle is retained.
 `Host::get_with_options` exposes independent acquisition with `AcquisitionOptions`.
-With `views`, `Service::access` applies principal-specific method restrictions to
+`Service::access` applies principal-specific method restrictions to
 acquisitions. References expose `status()` and retain normal deterministic `release` and
 `Drop` behavior. Policy errors reject acquisition or revoke methods on existing claims.
-Enable matching `hooks`, `subscriptions` and `views` features on the native facade.
 
 `Reference::call` moves typed native Rust values without
 serializing them and does not require extra serialization traits. `call_portable` always
@@ -463,7 +486,7 @@ not admitted. The Node, browser and mobile data ports refuse domain
 stream contracts.
 WASI HTTP body streams use their standard resources and host transport instead.
 
-## Typed hooks (`hooks`)
+## Typed hooks
 
 Declare a shared `Hook<A, R>` descriptor with `Hook::series`, `Hook::waterfall`,
 `Hook::waterfall_until` or `Hook::bail`. Attach it with `Orb::hook`, and bind its handle
@@ -512,7 +535,7 @@ under its own orb. The whole run also retains the declaring scope. Dropping the 
 releasing a reference or requesting cancellation does not finish an active callback.
 Keep the supplied executor running through shutdown.
 
-Run `cargo run --locked -p tembra --features hooks --example hooks` for a complete example.
+Run `cargo run --locked -p tembra --example hooks` for a complete example.
 
 ### Owner-bound observation
 
@@ -571,7 +594,7 @@ observes task cancellation; `TaskScope::root` issues a managed owner operation u
 the current published version, matching the kernel's task-root policy. Task ownership
 continues until physical callback settlement. These are in-memory lifecycle tasks.
 
-With `subscriptions`, adapt a local producer using `EventSource::new`. Its subscription
+Adapt a local producer using `EventSource::new`. Its subscription
 callback receives an `EventHandler<T>` and returns a detach callback. Register it with
 `Declaration::on(name, source, options, handler)`. `EventOptions` defaults to 64 pending
 values and can set pending count, an explicit byte-sizing function and byte limit, or
@@ -631,13 +654,13 @@ shared orb data and reference-bound selected state.
 
 | Capability                                                          | Native facade status                                                                                                                                                                                                   |
 | ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Typed hooks, including `waterfall_until`                            | Implemented behind `hooks`                                                                                                                                                                                             |
+| Typed hooks, including `waterfall_until`                            | Implemented in the standard host                                                                                                                                                                                       |
 | Managed service dependencies and root-owned acquisitions            | Implemented with kernel ownership and readiness edges                                                                                                                                                                  |
 | Root/task/resource cancellation and physical shutdown               | Implemented                                                                                                                                                                                                            |
-| Typed managed events and bounded queues                             | Implemented behind `subscriptions`                                                                                                                                                                                     |
+| Typed managed events and bounded queues                             | Implemented in the standard host                                                                                                                                                                                       |
 | Native state reads, cached selections and reference-bound observers | Implemented; Rust `PartialEq` replaces JavaScript `Object.is`                                                                                                                                                          |
 | Scope-owned tasks and host/orb/object resources                     | Implemented; typed resource handles provide native injection                                                                                                                                                           |
-| Acquisition version/method requirements and access policy           | Implemented; access policy requires `views`                                                                                                                                                                            |
+| Acquisition version/method requirements and access policy           | Implemented in the standard host                                                                                                                                                                                       |
 | Idle/linger and lifecycle deadlines                                 | Driven by the native clock/timer adapter                                                                                                                                                                               |
 | Foreign service calls preserving an entered context                 | Explicit `call_portable`; local `call` keeps its original trait requirements                                                                                                                                           |
 | Synchronous Rust views of Wasm-owned state                          | Not exposed; foreign data can be returned through portable methods                                                                                                                                                     |

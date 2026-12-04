@@ -106,7 +106,6 @@ fn counter() -> Orb {
         Ok(())
     })
     .method("hidden", |_, _, _: ()| async move { Ok("private") });
-    #[cfg(feature = "views")]
     let service = service.access(|principal| {
         if principal == PRINCIPAL {
             METHODS.into_iter().map(str::to_owned).collect()

@@ -192,7 +192,6 @@ fn dependency_cycles_are_rejected_before_recursive_activation() {
     pool.run_until(host.close()).unwrap();
 }
 
-#[cfg(feature = "views")]
 #[test]
 fn required_versions_methods_and_principal_views_restrict_native_calls() {
     let mut pool = LocalPool::new();

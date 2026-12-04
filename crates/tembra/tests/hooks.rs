@@ -1,4 +1,4 @@
-#![cfg(feature = "hooks")]
+#![cfg(feature = "host")]
 use futures::{FutureExt, channel::oneshot, executor::LocalPool};
 use std::{
     cell::{Cell, RefCell},

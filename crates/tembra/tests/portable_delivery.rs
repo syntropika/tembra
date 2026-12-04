@@ -148,8 +148,7 @@ fn service(codecs: Rc<Codecs>) -> Service<Rc<Codecs>> {
         .method("untouched", |_, _, (value,): (Opaque,)| async move {
             Ok(Opaque(value.0 + 1))
         });
-    #[cfg(feature = "views")]
-    let service = service.access(|principal| {
+    service.access(|principal| {
         if principal == "viewer" {
             BTreeSet::from([CONSTRUCTOR.to_owned(), FEED.to_owned()])
         } else {
@@ -167,8 +166,7 @@ fn service(codecs: Rc<Codecs>) -> Service<Rc<Codecs>> {
             .map(str::to_owned)
             .collect()
         }
-    });
-    service
+    })
 }
 
 struct Fixture {
@@ -400,7 +398,6 @@ fn an_owned_handle_keeps_the_constructor_reference_restrictions() {
     fixture.close();
 }
 
-#[cfg(feature = "views")]
 #[test]
 fn an_owned_handle_keeps_the_constructor_view() {
     let mut fixture = fixture(true);

@@ -103,8 +103,10 @@ Neither native package depends on React Native.
 Each native kernel uses one worker thread. The kernel stays on that thread until shutdown.
 Swift and Kotlin can send metadata requests from different threads.
 
-Core features are optional: `hooks`, `subscriptions`, `views` and `telemetry`.
-The `tembra` crate enables none by default. The mobile crate enables all four.
-Check `host.features` in the SDK.
+Every standard kernel includes hooks, managed subscriptions, method access policies and
+telemetry support. The SDK records telemetry only when `HostOptions.telemetry` is set.
+`host.features` reports backend capabilities, including for custom kernels; it does not
+select Cargo features. The [Rust facade](rust.md) keeps six public features for optional
+dependencies and tooling.
 
 See [lifecycle programs](../crates/core/src/program/mod.rs) and [platform entrypoints](typescript.md).

@@ -23,13 +23,10 @@ mod activation;
 mod clock;
 mod context;
 mod declaration;
-#[cfg(feature = "subscriptions")]
 mod events;
 mod execution;
-#[cfg(feature = "hooks")]
 mod hooks;
 mod log;
-#[cfg(feature = "hooks")]
 mod observation;
 mod reference;
 mod reload;
@@ -86,9 +83,7 @@ struct RootClaims {
 }
 
 struct Inner {
-    #[cfg(feature = "hooks")]
     hooks: hooks::Hooks,
-    #[cfg(feature = "subscriptions")]
     listeners: RefCell<BTreeMap<core::Id, Rc<events::Listener>>>,
     scopes: RefCell<BTreeMap<core::Id, scopes::NativeScope>>,
     host_scopes: RefCell<Vec<core::Id>>,
@@ -159,9 +154,7 @@ impl Host {
         clock: impl crate::Clock + 'static,
     ) -> Self {
         Self(Rc::new(Inner {
-            #[cfg(feature = "hooks")]
             hooks: hooks::Hooks::default(),
-            #[cfg(feature = "subscriptions")]
             listeners: RefCell::new(BTreeMap::new()),
             scopes: RefCell::new(BTreeMap::new()),
             host_scopes: RefCell::new(Vec::new()),
@@ -242,7 +235,6 @@ impl Host {
                 "compiled native orbs cannot be replaced",
             ));
         }
-        #[cfg(feature = "hooks")]
         self.validate_hooks(&orbs)?;
         let reload = self.kernel().prepare(
             orbs.iter().map(|orb| orb.metadata.clone()).collect(),
@@ -256,7 +248,6 @@ impl Host {
                 .orb_factories
                 .borrow_mut()
                 .insert(info.id, orb.factory);
-            #[cfg(feature = "hooks")]
             self.install_hooks(info.id, orb.hooks, orb.contributions)?;
             self.0.orbs.borrow_mut().insert(info.id, orb.services);
         }
@@ -333,7 +324,6 @@ impl Host {
         self.0.host_resources.borrow_mut().clear();
         self.0.foreign_notifier.borrow_mut().take();
         self.0.log_observer.borrow_mut().take();
-        #[cfg(feature = "hooks")]
         self.clear_hooks();
         self.0.scope_objects.borrow_mut().clear();
         if let Some(error) = self.errors().into_iter().next() {

@@ -6,7 +6,6 @@ use crate::{
 use futures::{FutureExt, future::LocalBoxFuture};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
-#[cfg(feature = "views")]
 use std::collections::BTreeSet;
 use std::{any::Any, collections::BTreeMap, future::Future, rc::Rc};
 
@@ -17,7 +16,6 @@ pub(crate) type LocalMethod =
 pub(crate) type PortableMethod =
     Rc<dyn Fn(Data, Context, Payload) -> LocalBoxFuture<'static, Result<Outcome>>>;
 pub(crate) type BeforeCreate = Rc<dyn Fn() -> LocalBoxFuture<'static, Result<Data>>>;
-#[cfg(feature = "views")]
 type Access = Rc<dyn Fn(&str) -> BTreeSet<String>>;
 
 #[derive(Clone)]
@@ -28,7 +26,6 @@ pub(crate) struct Implementation {
     pub before_create: Option<BeforeCreate>,
     #[cfg(feature = "rpc")]
     pub contract: Option<Result<(String, tembra_contracts::PreparedContract, String)>>,
-    #[cfg(feature = "views")]
     pub access: Option<Access>,
 }
 
@@ -65,7 +62,6 @@ impl<E: 'static> Service<E> {
                 before_create: None,
                 #[cfg(feature = "rpc")]
                 contract: None,
-                #[cfg(feature = "views")]
                 access: None,
             },
             marker: std::marker::PhantomData,
@@ -338,9 +334,7 @@ pub struct Orb {
     pub(crate) metadata: core::Orb,
     pub(crate) factory: Factory,
     pub(crate) services: BTreeMap<String, Implementation>,
-    #[cfg(feature = "hooks")]
     pub(crate) hooks: BTreeMap<String, crate::hooks::Signature>,
-    #[cfg(feature = "hooks")]
     pub(crate) contributions: Vec<crate::hooks::Contribution>,
 }
 
@@ -351,9 +345,7 @@ impl Orb {
             metadata: core::Orb::new(name, api_version),
             factory: Rc::new(|_| Ok(Rc::new(()) as Data)),
             services: BTreeMap::new(),
-            #[cfg(feature = "hooks")]
             hooks: BTreeMap::new(),
-            #[cfg(feature = "hooks")]
             contributions: Vec::new(),
         }
     }
@@ -367,7 +359,6 @@ impl Orb {
     /// Add an explicit versioned orb dependency.
     pub fn requires(mut self, requirement: core::Requirement) -> Self {
         self.metadata.requires.push(requirement);
-        #[cfg(feature = "hooks")]
         self.bind_hook_requirements();
         self
     }
@@ -387,7 +378,6 @@ impl Orb {
     }
 }
 
-#[cfg(feature = "hooks")]
 impl Orb {
     /// Declare an orb-owned hook contract.
     pub fn hook<A: 'static, R: 'static>(mut self, hook: crate::Hook<A, R>) -> Self {
@@ -482,7 +472,6 @@ impl Orb {
     }
 }
 
-#[cfg(feature = "views")]
 impl<E: 'static> Service<E> {
     /// Restrict acquired references to the methods permitted for their principal.
     pub fn access(mut self, policy: impl Fn(&str) -> BTreeSet<String> + 'static) -> Self {

@@ -68,23 +68,15 @@ pub(crate) struct Inner {
     pub reference_scopes: Index<Id>,
     #[cfg(test)]
     pub program_visits: usize,
-    #[cfg(feature = "hooks")]
     pub contributions: Vec<crate::hooks::Contribution>,
-    #[cfg(feature = "hooks")]
     pub observations: crate::hooks::observation::Observations,
-    #[cfg(feature = "hooks")]
     pub contribution_ordinal: u32,
-    #[cfg(feature = "hooks")]
     pub plans: BTreeMap<(Version, String, String), Rc<[Id]>>,
-    #[cfg(feature = "subscriptions")]
     pub subscriptions: BTreeMap<Id, crate::subscriptions::Connection>,
-    #[cfg(feature = "subscriptions")]
     pub scope_listeners: Index<Id>,
-    #[cfg(feature = "subscriptions")]
     pub owner_listeners: Index<Owner>,
-    #[cfg(feature = "subscriptions")]
     pub ready_deliveries: BTreeSet<Id>,
-    #[cfg(all(test, feature = "subscriptions"))]
+    #[cfg(test)]
     pub delivery_visits: usize,
 }
 

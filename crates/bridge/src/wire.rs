@@ -1039,11 +1039,8 @@ impl From<core::Action> for Action {
                 id: Ident(object),
                 revision: Decimal(revision),
             },
-            #[cfg(feature = "subscriptions")]
             A::SubscriptionFailed(id) => Self::SubscriptionFailed { id: Ident(id) },
-            #[cfg(feature = "subscriptions")]
             A::DetachSubscription(id) => Self::DetachSubscription { id: Ident(id) },
-            #[cfg(feature = "subscriptions")]
             A::Deliver {
                 subscription,
                 payload,

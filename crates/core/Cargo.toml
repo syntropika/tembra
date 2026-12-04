@@ -7,12 +7,5 @@ license.workspace = true
 repository.workspace = true
 description = "Language-neutral ownership and execution kernel for Tembra"
 
-[features]
-default = []
-hooks = []
-subscriptions = []
-views = []
-telemetry = []
-
 [lints]
 workspace = true

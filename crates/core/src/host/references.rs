@@ -134,7 +134,6 @@ impl Host {
                 released: false,
                 expected_api: api_version,
                 methods,
-                #[cfg(feature = "views")]
                 allowed: None,
             },
         );
@@ -288,7 +287,6 @@ impl Host {
                 if !claim.methods.is_empty() && !claim.methods.contains(*method) {
                     return false;
                 }
-                #[cfg(feature = "views")]
                 if claim
                     .allowed
                     .as_ref()
@@ -391,7 +389,6 @@ impl Host {
     }
 
     /// Replace the reference's visible method set.
-    #[cfg(feature = "views")]
     pub fn restrict(&self, reference: Id, allowed: BTreeSet<String>) -> Result<()> {
         let mut inner = self.inner.borrow_mut();
         let reference = inner

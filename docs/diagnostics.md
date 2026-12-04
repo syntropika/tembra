@@ -29,12 +29,12 @@ The SDK also reports its pending work.
 
 ## Observe calls
 
-SDK hosts can enable `telemetry: { capacity, sampleEvery }`.
+SDK hosts collect no traces by default. Enable `telemetry: { capacity, sampleEvery }` to record them.
 `host.traces()` returns buffered samples and clears them.
 Each sample contains service, method, root, code version, duration and outcome.
 The bounded buffer replaces its oldest sample when full.
 
-Rust's optional `telemetry` module provides a bounded observation buffer.
+Rust's `telemetry` module is always available and provides a bounded observation buffer.
 Its caller records observations explicitly.
 Exporters and permanent logs belong to application infrastructure.
 Trace buffers hold metadata, not method arguments or state payloads.

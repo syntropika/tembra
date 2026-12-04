@@ -1,5 +1,4 @@
-//! A shared hook declarer compiles when Cargo enables the host without its hooks feature.
-//! Its generated orb() refuses installation explicitly in that configuration.
+//! A shared hook declarer compiles when Cargo enables the host for another workspace member.
 
 #[tembra::orb(package = "example:gate@1.0.0")]
 pub mod gate {

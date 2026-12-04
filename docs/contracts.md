@@ -29,7 +29,7 @@ identities; use WIT contracts and provider-qualified service names at those boun
 
 ## Accumulated waterfall stopping
 
-`Hook::waterfall_until` is a native composition behind the facade's `hooks` feature.
+`Hook::waterfall_until` is a standard native host composition.
 The declaring Orb supplies its stopping predicate. Portable hook composition supports
 `series`, `waterfall` and `bail`; see [extensions](extensions.md).
 

@@ -5,6 +5,6 @@ edition = "2024"
 publish = false
 
 [dependencies]
-# What a guest depends on, as the other guest: the application's `host` reaches it, without the
-# runtime's `hooks`, which its native contribution needs.
+# What a guest depends on, as the other guest: the application's `host` reaches it and supports
+# its native contribution without an additional capability feature.
 tembra = { path = "../../../../tembra", default-features = false, features = ["macros"] }

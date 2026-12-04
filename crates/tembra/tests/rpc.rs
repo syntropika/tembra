@@ -176,7 +176,6 @@ fn reentrant_sender_mutation_publishes_the_latest_state_after_the_get_reply() {
     pool.run_until(host.close()).unwrap();
 }
 
-#[cfg(feature = "views")]
 #[test]
 fn catalog_and_claim_methods_follow_the_authenticated_principal() {
     let mut pool = LocalPool::new();
@@ -229,7 +228,6 @@ fn catalog_and_claim_methods_follow_the_authenticated_principal() {
     pool.run_until(host.close()).unwrap();
 }
 
-#[cfg(feature = "views")]
 #[test]
 fn acquired_methods_use_the_granted_view_without_evaluating_access_again() {
     let mut pool = LocalPool::new();
@@ -271,7 +269,6 @@ fn acquired_methods_use_the_granted_view_without_evaluating_access_again() {
     pool.run_until(host.close()).unwrap();
 }
 
-#[cfg(feature = "views")]
 #[test]
 fn method_surface_intersects_required_methods_and_the_granted_view() {
     let mut pool = LocalPool::new();

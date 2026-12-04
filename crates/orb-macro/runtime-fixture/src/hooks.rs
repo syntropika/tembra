@@ -207,18 +207,7 @@ mod tests {
         }
     }
 
-    /// A host without hooks can compile this authoring crate and refuses installation explicitly.
-    #[cfg(not(feature = "native-hooks"))]
-    #[test]
-    fn a_hook_declaration_without_hooks_is_refused_natively() {
-        assert_eq!(
-            crate::native::refused(super::gatehouse::orb(providers())),
-            "native hook declarations need the runtime's `hooks`: enable the facade's `hooks` feature in the host that installs this Orb"
-        );
-    }
-
     /// Native declarations compose the same data as the component, without serde on author types.
-    #[cfg(feature = "native-hooks")]
     #[test]
     fn native_declarations_compose_series_bail_and_waterfall_in_plan_order() {
         use crate::native::{

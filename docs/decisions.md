@@ -52,8 +52,8 @@ admission, dependency permissions and version checks still govern every acquisit
 
 ## Accumulated terminal decisions
 
-`Hook::waterfall_until` combines accumulated transformations with early stopping behind the
-`hooks` feature. The declaring orb supplies a synchronous predicate over the accumulated result.
+`Hook::waterfall_until` combines accumulated transformations with early stopping in the native host.
+The declaring orb supplies a synchronous predicate over the accumulated result.
 The predicate checks the initial input and each successful participant result. The first terminal
 value returns unchanged without invoking another participant. An empty plan returns its input.
 
@@ -128,7 +128,7 @@ identity scheme or lifecycle driver.
 explicit key (`Some(key)`). Neither implies the other. Catalog methods reflect the declared native
 access policy; acquisition advertises the actual kernel claim's declared, required and view-allowed
 methods through `tembra_core::Host::reference_methods`. Invocation still performs the normal core checks.
-Views remain optional: applications relying on service access policies must enable `views`.
+Method-access policies are standard host capabilities; they require no separate Cargo feature.
 
 Each connection owns its references, observations, request admission and call contexts. Observations
 attach before the acquisition reply; updates during reply delivery are retained until that reply is

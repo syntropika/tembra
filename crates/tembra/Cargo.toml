@@ -26,7 +26,7 @@ path = "../../examples/rust/executor.rs"
 [[example]]
 name = "hooks"
 path = "../../examples/rust/hooks.rs"
-required-features = ["hooks"]
+required-features = ["host"]
 
 [[example]]
 name = "composition"
@@ -35,7 +35,7 @@ path = "../../examples/rust/composition.rs"
 [[example]]
 name = "rpc"
 path = "../../examples/rust/rpc.rs"
-required-features = ["rpc", "views"]
+required-features = ["rpc"]
 
 [[example]]
 name = "wasm"
@@ -55,10 +55,6 @@ authoring = ["contracts", "tembra-contracts/authoring"]
 # Native Wasmtime execution is optional and never compiled into the browser target.
 wasm = ["host", "contracts", "dep:tembra-executor-wasm", "tembra-runtime/typed-state"]
 rpc = ["host", "tembra-runtime/rpc"]
-hooks = ["host", "tembra-runtime/hooks"]
-subscriptions = ["host", "tembra-runtime/subscriptions"]
-views = ["host", "tembra-runtime/views"]
-telemetry = ["host", "tembra-runtime/telemetry"]
 
 [dependencies]
 tembra-runtime = { workspace = true, optional = true }

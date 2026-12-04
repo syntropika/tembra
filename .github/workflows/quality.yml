@@ -128,8 +128,8 @@ jobs:
       - run: just install-tools
       - run: just install
       # Exercise the optimized Node package used by published consumers.
-      - run: bun run --cwd packages/ts/engine-node build --features=hooks,subscriptions,views,telemetry
-      - run: bun run --cwd packages/ts/engine-wasm build --features=hooks,subscriptions,views,telemetry
+      - run: bun run --cwd packages/ts/engine-node build
+      - run: bun run --cwd packages/ts/engine-wasm build
       # Keep the compiler SDK and verified source/build cache reusable across branch commits.
       # The interpreter build still verifies the pinned checkout, patches, ABI and output bytes.
       - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4

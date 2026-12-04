@@ -34,7 +34,7 @@ pub(crate) struct Shape {
 macro_rules! commands {
     ($(
         $(#[doc = $doc:literal])*
-        $variant:ident = $wire:literal $([$cfg:meta])? { $($field:ident: $ty:ty),* $(,)? }
+        $variant:ident = $wire:literal { $($field:ident: $ty:ty),* $(,)? }
             -> $output:ty => $handler:expr;
     )+) => {
         names! {
@@ -43,9 +43,9 @@ macro_rules! commands {
         }
 
         impl KernelOp {
-            /// Report whether this build implements the operation.
+            /// Report support for every operation in the kernel command table.
             pub const fn enabled(self) -> bool {
-                match self { $(Self::$variant => commands!(@enabled $($cfg)?),)+ }
+                true
             }
         }
 
@@ -64,7 +64,10 @@ macro_rules! commands {
             impl Command for input::$variant {
                 const OP: KernelOp = KernelOp::$variant;
                 type Output = $output;
-                commands!(@run [$($cfg)?] $output, $handler);
+                fn run(self, kernel: &Kernel) -> Result<$output> {
+                    let handler: fn(&Kernel, Self) -> Result<$output> = $handler;
+                    handler(kernel, self)
+                }
             }
         )+
 
@@ -91,25 +94,6 @@ macro_rules! commands {
                 fields: vec![$((stringify!($field), <$ty as Wire>::OPTIONAL, <$ty as Wire>::input())),*],
                 output: <$output as Wire>::ts(),
             }),+]
-        }
-    };
-    (@enabled) => { true };
-    (@enabled $cfg:meta) => { cfg!($cfg) };
-    (@run [] $output:ty, $handler:expr) => {
-        fn run(self, kernel: &Kernel) -> Result<$output> {
-            let handler: fn(&Kernel, Self) -> Result<$output> = $handler;
-            handler(kernel, self)
-        }
-    };
-    (@run [$cfg:meta] $output:ty, $handler:expr) => {
-        #[cfg($cfg)]
-        fn run(self, kernel: &Kernel) -> Result<$output> {
-            let handler: fn(&Kernel, Self) -> Result<$output> = $handler;
-            handler(kernel, self)
-        }
-        #[cfg(not($cfg))]
-        fn run(self, _: &Kernel) -> Result<$output> {
-            Err(unavailable(Self::OP.as_str()))
         }
     };
 }
@@ -239,10 +223,10 @@ commands! {
     ProgramForget = "program-forget" { program: Handle } -> () => |k, i| k.host.forget_program(i.program.0);
     /// Read the capabilities compiled into this kernel.
     Features = "features" {} -> Features => |_, _| Ok(Features {
-        hooks: cfg!(feature = "hooks"),
-        subscriptions: cfg!(feature = "subscriptions"),
-        views: cfg!(feature = "views"),
-        telemetry: cfg!(feature = "telemetry"),
+        hooks: true,
+        subscriptions: true,
+        views: true,
+        telemetry: true,
     });
     /// Prepare orb contracts as a reload candidate.
     Prepare = "prepare" { orbs: Vec<OrbDeclaration>, remove: Option<Vec<String>> } -> Reload => |k, i| {
@@ -423,7 +407,7 @@ commands! {
             .map(Invocation::from)
     };
     /// Admit the single owner-bound observation of a terminal hook.
-    BeginHookObservation = "begin-hook-observation" [feature = "hooks"] {
+    BeginHookObservation = "begin-hook-observation" {
         source: Handle,
         orb: Handle,
         operation: Handle,
@@ -561,15 +545,15 @@ commands! {
     /// Drain pending adapter actions in order.
     Drain = "drain" {} -> Vec<Action> => |k, _| Ok(drain(k));
     /// Restrict the methods a reference may call.
-    Restrict = "restrict" [feature = "views"] { reference: Handle, methods: Vec<String> } -> () => |k, i| {
+    Restrict = "restrict" { reference: Handle, methods: Vec<String> } -> () => |k, i| {
         k.host.restrict(i.reference.0, i.methods.into_iter().collect())
     };
     /// Allocate a stable contribution ordinal.
-    ContributionOrdinal = "contribution-ordinal" [feature = "hooks"] {} -> u32 => |k, _| {
+    ContributionOrdinal = "contribution-ordinal" {} -> u32 => |k, _| {
         k.host.contribution_ordinal()
     };
     /// Register a hook contribution.
-    Contribute = "contribute" [feature = "hooks"] {
+    Contribute = "contribute" {
         orb: Handle,
         target: String,
         hook: String,
@@ -587,11 +571,11 @@ commands! {
         })
     };
     /// Read the admitted contribution plan of a hook.
-    HookPlan = "hook-plan" [feature = "hooks"] { root: Handle, target: String, hook: String } -> Vec<Ident> => |k, i| {
+    HookPlan = "hook-plan" { root: Handle, target: String, hook: String } -> Vec<Ident> => |k, i| {
         Ok(idents(k.host.hook_plan(i.root.0, &i.target, &i.hook)?.iter().copied()))
     };
     /// Connect a scope listener to a source.
-    Listen = "listen" [feature = "subscriptions"] {
+    Listen = "listen" {
         scope: Handle,
         previous: Option<Handle>,
         name: String,
@@ -616,7 +600,7 @@ commands! {
         .map(Ident)
     };
     /// Subscribe an owner to a source.
-    Subscribe = "subscribe" [feature = "subscriptions"] {
+    Subscribe = "subscribe" {
         owner: OwnerInput,
         source: Handle,
         operation: Handle,
@@ -635,7 +619,7 @@ commands! {
         .map(Ident)
     };
     /// Queue a delivery.
-    Enqueue = "enqueue" [feature = "subscriptions"] {
+    Enqueue = "enqueue" {
         subscription: Handle,
         payload: Handle,
         bytes: Option<u32>,
@@ -649,15 +633,15 @@ commands! {
         )
     };
     /// Take the next queued delivery payload.
-    NextDelivery = "next-delivery" [feature = "subscriptions"] { subscription: Handle } -> Option<Ident> => |k, i| {
+    NextDelivery = "next-delivery" { subscription: Handle } -> Option<Ident> => |k, i| {
         Ok(k.host.next_delivery(i.subscription.0)?.map(|delivery| Ident(delivery.payload)))
     };
     /// Finish the current delivery.
-    FinishDelivery = "finish-delivery" [feature = "subscriptions"] { subscription: Handle } -> () => |k, i| {
+    FinishDelivery = "finish-delivery" { subscription: Handle } -> () => |k, i| {
         k.host.finish_delivery(i.subscription.0)
     };
     /// Remove a subscription.
-    Unsubscribe = "unsubscribe" [feature = "subscriptions"] { subscription: Handle } -> () => |k, i| {
+    Unsubscribe = "unsubscribe" { subscription: Handle } -> () => |k, i| {
         k.host.unsubscribe(i.subscription.0)
     };
 }
