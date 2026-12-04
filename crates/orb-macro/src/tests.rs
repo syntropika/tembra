@@ -20,13 +20,7 @@ fn options(package: &str, wit: Option<&std::path::Path>) -> Options {
     Options {
         package: Some(literal(package)),
         wit: wit.map(|dir| dir.display().to_string()),
-        wit_roots: Vec::new(),
-        contract: None,
-        context: false,
-        no_std: false,
-        facade: None,
-        imports: Vec::new(),
-        keyed: Vec::new(),
+        ..Options::default()
     }
 }
 

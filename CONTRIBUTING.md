@@ -52,9 +52,9 @@ A change keeps each invariant below. Each one names the tests that guard it, and
   - `examples/rust-orb-native/italian`, which builds as a component and natively (`just test-orb-examples`).
   - `crates/orb-macro/native-fixture/tests/trail.rs` (`just test-native-fixture`).
   - `a_renamed_facade_serves_the_copies_both_ways` in `crates/executor-wasm/tests/orb_macro_runtime.rs`, which builds the module `tally` of the runtime fixture both ways (`just test-orb-macro`).
-- Only the library of the primary package writes `contract/`. The Orb modules of tests, benches, binaries and examples write nothing.
-  - `the_other_targets_of_a_library_leave_its_contract_unchanged` in `crates/orb-macro/tests/configurations.rs`, on `crates/orb-macro/config-fixtures/library` (`just test-configurations`).
-  - Known exception: an example built with `crate-type = ["lib"]` writes `contract/` too, since the macro does not tell it from the library. The macro's guide names it as a limit.
+- Only the library of the primary package writes the WIT and TypeScript client outputs. The Orb modules of tests, benches, binaries and examples write nothing.
+  - `the_other_targets_of_a_library_leave_its_outputs_unchanged` in `crates/orb-macro/tests/configurations.rs`, on `crates/orb-macro/config-fixtures/library` (`just test-configurations`).
+  - Known exception: an example built with `crate-type = ["lib"]` can write both outputs because the macro treats it as the library. The macro's guide names this limit.
 - Native and compiled Orbs answer the same codes and values for the same calls.
   - `native_and_compiled_typed_state_keep_exact_values_for_the_same_operations` in `crates/executor-wasm/tests/typed_state.rs`, for exact typed values, patches, observations, cancellation and reload (`just test-orb-macro`).
   - `typed state keeps exact values, patches, observers and reload in both executors` in `packages/ts/sdk/test/component.node.test.mjs`, for the native executor and JavaScript component adapter (`just test-wasm-acceptance`).

@@ -178,6 +178,25 @@ impl NodeContract {
             .map(Into::into)
             .map_err(|error| napi::Error::from_reason(error.to_string()))
     }
+
+    /// Write TypeScript clients for the resolved world and return their paths.
+    #[napi]
+    pub fn write_typescript_clients(
+        &self,
+        out: String,
+        source: String,
+    ) -> napi::Result<Vec<String>> {
+        self.contract
+            .write_typescript_clients(std::path::Path::new(&out), &source)
+            .map(|files| {
+                files
+                    .into_iter()
+                    .map(|file| file.to_string_lossy().into_owned())
+                    .collect()
+            })
+            .map_err(|error| napi::Error::from_reason(error.to_string()))
+    }
+
     /// Inspect and install through the shared prepared-contract implementation.
     #[napi]
     pub fn request(&self, packet: String) -> String {

@@ -112,6 +112,24 @@ component manifest. Without `contract`, ordinary Cargo builds write `contract/` 
 manifest. Only the primary package's library writes a contract; dependencies and other targets
 keep the existing emission rules.
 
+Add `ts_client = "browser/clients"` to write typed TypeScript host clients during the same Cargo
+build. Both paths are relative to the Orb's `Cargo.toml`:
+
+```rust,ignore
+#[tembra::orb(
+    package = "example:notes@1.0.0",
+    contract = "contract/notes",
+    ts_client = "browser/clients",
+)]
+```
+
+The macro uses the same resolved WIT for both outputs and the service ABI signatures. This works
+for interfaces derived from Rust and interfaces implemented from supplied WIT. Client generation
+runs in Rust for native and Wasm builds. The client files follow the contract's target rules,
+including the library-example limitation described in the generated code section. See
+[typed clients for host applications](../../docs/tooling.md#typed-clients-for-host-applications)
+for the generated API.
+
 Build tooling can set `TEMBRA_CONTRACT_DIR` to override the attribute and the source default.
 `cargo tembra build --out <dir>` uses that override and writes the macro contract directly beside
 the packaged artifacts. It does not create a source contract mirror. Output environment values

@@ -7,7 +7,7 @@ use crate::{
     artifact::{ComponentRoles, Container, Identity, append_section, encode_orb_roles},
 };
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 use wit_parser::{
@@ -22,6 +22,16 @@ pub struct Contract {
     prepared: PreparedContract,
     /// The compact index each WIT definition was lowered to, for [`Self::type_names`].
     lowered: std::collections::HashMap<wit_parser::TypeId, u32>,
+}
+
+/// A named value type and its spellings in generated client modules.
+#[derive(serde::Serialize)]
+pub(crate) struct TypeName<'a> {
+    pub id: u32,
+    pub name: &'a str,
+    pub interface: Option<String>,
+    pub javascript: String,
+    pub qualified: String,
 }
 
 /// Every runtime query is answered by the prepared contract.
@@ -195,16 +205,19 @@ impl Contract {
         }
         match serde_json::from_str::<Own>(packet) {
             Ok(Own::TypeNames {}) => crate::port::envelope(Ok(self.type_names())),
-            Ok(Own::ClientSignatures {}) => crate::port::envelope(
-                self.prepared
-                    .check_resource_profile()
-                    .and_then(|()| self.prepared.service_signatures())
-                    .map_err(|error| {
-                        tembra_core::Error::invalid("wit_contract", error.to_string())
-                    }),
-            ),
+            Ok(Own::ClientSignatures {}) => {
+                crate::port::envelope(self.client_signatures().map_err(|error| {
+                    tembra_core::Error::invalid("wit_contract", error.to_string())
+                }))
+            }
             Err(_) => self.prepared.request(packet),
         }
+    }
+
+    /// Validate the host client profile and return the service ABI signatures.
+    pub(crate) fn client_signatures(&self) -> Result<BTreeMap<String, String>, Error> {
+        self.check_resource_profile()?;
+        self.service_signatures()
     }
 
     /// The WIT name of each record, variant, enum and flags type of the describe graph, by its
@@ -215,6 +228,11 @@ impl Contract {
     /// type an interface takes with `use b.{point as spot}` is `spot` there, written in that
     /// interface, an alias of `b`'s `point`.
     pub fn type_names(&self) -> serde_json::Value {
+        serde_json::json!(self.named_types())
+    }
+
+    /// Keep client type names in their prepared type index order.
+    pub(crate) fn named_types(&self) -> Vec<TypeName<'_>> {
         use wit_parser::{Type, TypeDefKind, TypeOwner};
         let interface = |owner: TypeOwner| match owner {
             TypeOwner::Interface(owner) => Some(owner),
@@ -251,13 +269,13 @@ impl Contract {
                     Some(declared) => format!("{declared}-{name}"),
                     None => name.to_owned(),
                 };
-                serde_json::json!({
-                    "id": id,
-                    "name": name,
-                    "interface": interface(written.owner).and_then(|owner| self.resolve.id_of(owner)),
-                    "javascript": heck::ToUpperCamelCase::to_upper_camel_case(name),
-                    "qualified": heck::ToUpperCamelCase::to_upper_camel_case(qualified.as_str()),
-                })
+                TypeName {
+                    id,
+                    name,
+                    interface: interface(written.owner).and_then(|owner| self.resolve.id_of(owner)),
+                    javascript: heck::ToUpperCamelCase::to_upper_camel_case(name),
+                    qualified: heck::ToUpperCamelCase::to_upper_camel_case(qualified.as_str()),
+                }
             })
             .collect()
     }
@@ -403,21 +421,22 @@ impl Contract {
     /// `Resolve::push_dir`, as another Orb's bindings read it, and with [`Self::from_dir`].
     pub fn standard_dependencies(&self) -> Vec<(&'static str, &'static str)> {
         let standard = crate::standard::packages();
-        let bundled = |id: PackageId| {
-            standard
-                .iter()
-                .any(|(name, ..)| *name == self.resolve.packages[id].name)
-        };
+        let roots = self.resolve.packages.iter().filter_map(|(id, package)| {
+            (!standard.iter().any(|(name, ..)| *name == package.name)).then_some(id)
+        });
+        self.standard_dependencies_from(roots)
+    }
+
+    /// Collect bundled dependencies of the packages included in one output.
+    pub(crate) fn standard_dependencies_from(
+        &self,
+        roots: impl IntoIterator<Item = PackageId>,
+    ) -> Vec<(&'static str, &'static str)> {
+        let standard = crate::standard::packages();
         // Every package a package of the contract reaches, a bundled one included: a bundled
         // package resolves only with the bundled packages it builds on.
         let mut reached = BTreeSet::new();
-        let mut pending: Vec<PackageId> = self
-            .resolve
-            .packages
-            .iter()
-            .map(|(id, _)| id)
-            .filter(|id| !bundled(*id))
-            .collect();
+        let mut pending: Vec<PackageId> = roots.into_iter().collect();
         while let Some(id) = pending.pop() {
             for dependency in self.resolve.package_direct_deps(id) {
                 if reached.insert(dependency) {

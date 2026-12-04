@@ -1,6 +1,6 @@
 //! A bench with an Orb module of its own.
 
-#[tembra::orb(package = "example:measure@1.0.0")]
+#[tembra::orb(package = "example:measure@1.0.0", ts_client = "browser/clients")]
 mod measure {
     pub mod scale {
         /// The scale.

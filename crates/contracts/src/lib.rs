@@ -33,6 +33,8 @@ mod standard_sources;
 mod state_shape;
 mod state_value;
 mod states;
+#[cfg(feature = "authoring")]
+mod typescript;
 mod validate;
 
 pub use artifact::{

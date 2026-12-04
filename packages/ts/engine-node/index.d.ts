@@ -20,6 +20,8 @@ export class NodeContract {
   constructor(directory: string, world?: string);
   /** Encoded WIT for type generation; the object retains the original import authority. */
   wit(): Uint8Array;
+  /** Write TypeScript clients for the resolved world and return their paths. */
+  writeTypescriptClients(out: string, source: string): string[];
   request(packet: string): string;
   sourceArtifact(source: string, name: string, apiVersion: number): Uint8Array;
   /**
