@@ -1,4 +1,6 @@
 //! Revision-checked guest mirrors and typed root-field patches.
+#[path = "typed_state/guest/cache.rs"]
+mod cache;
 
 use crate::{State, from_root, hook_path, import_module, supers, typed_state};
 use heck::ToUpperCamelCase;
@@ -114,46 +116,15 @@ pub(crate) fn code(
             }
         }
     });
+    let cache_runtime = cache::code();
     let root_code = quote! {
         ::#facade::__guest! {
             #[doc(hidden)]
             pub(crate) mod #cache {
                 use super::#import_ns::#import_package::#import_interface as bindings;
-                use ::core::cell::RefCell;
+                use bindings::#mirror as Mirror;
 
-                /// One generated mirror, replaced when another object or revision is current.
-                struct Slot(RefCell<::core::option::Option<bindings::Snapshot>>);
-
-                // SAFETY: components execute one export at a time on one thread. RefCell
-                // checks reentrant access, and no borrow is held across a kernel import.
-                unsafe impl ::core::marker::Sync for Slot {}
-
-                static CACHE: Slot = Slot(RefCell::new(::core::option::Option::None));
-
-                /// Read the current object snapshot, reusing only an acknowledged mirror.
-                pub(crate) fn snapshot() -> bindings::Snapshot {
-                    let cursor = bindings::current();
-                    if let ::core::option::Option::Some(snapshot) = CACHE.0
-                        .borrow()
-                        .as_ref()
-                        .filter(|snapshot| {
-                            snapshot.cursor.owner == cursor.owner
-                                && snapshot.cursor.revision == cursor.revision
-                        })
-                    {
-                        return snapshot.clone();
-                    }
-                    let snapshot = bindings::read();
-                    *CACHE.0.borrow_mut() = ::core::option::Option::Some(snapshot.clone());
-                    snapshot
-                }
-
-                /// Keep only a snapshot acknowledged by the authoritative host.
-                pub(crate) fn remember(snapshot: bindings::Snapshot) -> bindings::#mirror {
-                    let value = snapshot.value.clone();
-                    *CACHE.0.borrow_mut() = ::core::option::Option::Some(snapshot);
-                    value
-                }
+                #cache_runtime
             }
 
             impl exports::#init_ns::#init_package::#init_interface::Guest for __TembraExports {

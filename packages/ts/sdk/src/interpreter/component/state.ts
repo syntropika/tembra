@@ -1,6 +1,7 @@
 /** Checked state codecs shared by the component kernel and its host scope. */
 import { check, encode, VALUE_LIMIT } from "../codec.ts";
 import { query, type ContractPort, type ExecutionScope } from "../types.ts";
+import { StateSnapshots } from "./state-patch.ts";
 import { lift, type Signature } from "../wit-shape.ts";
 
 /** A state role resolved from the component's real WIT, never from an import's name. */
@@ -33,6 +34,7 @@ function normalized(value: unknown): unknown {
 
 /** Retain domain values while every private boundary uses the checked decimal-string wire. */
 export class ComponentState {
+  readonly #snapshots = new StateSnapshots();
   /** Bind codecs to the verified role and locally compiled function shapes. */
   constructor(
     readonly service: string,
@@ -85,7 +87,11 @@ export class ComponentState {
   /** Validate and lift a snapshot without interpreting ordinary strings as integers. */
   domain(value: unknown): unknown {
     const checked = check(this.contract, this.binding.initial, false, encode(value));
-    return lift(this.signatures.get(this.binding.initial)?.result, JSON.parse(checked.text));
+    const wire = JSON.parse(checked.text);
+    return this.#snapshots.issue(
+      wire,
+      lift(this.signatures.get(this.binding.initial)?.result, wire),
+    );
   }
 
   /** Capture domain state with its exact initial-result signature. */
@@ -96,12 +102,24 @@ export class ComponentState {
 
   /** Apply a checked field/list patch using the contract engine's shared implementation. */
   apply(current: unknown, patch: unknown): unknown {
+    const captured = JSON.parse(encode(patch).text);
+    const params = this.signatures.get(this.binding.apply)?.params;
+    if (this.#snapshots.has(current) && typeof params === "object" && "items" in params) {
+      const checked = query<Record<string, unknown>>(this.contract, {
+        kind: "state",
+        service: this.service,
+        action: "patch",
+        patch: captured,
+      });
+      const domain = lift(params.items[1], checked) as Record<string, unknown>;
+      return this.#snapshots.apply(current, checked, domain);
+    }
     const candidate = query<unknown>(this.contract, {
       kind: "state",
       service: this.service,
       action: "apply",
       value: this.wire(current),
-      patch,
+      patch: captured,
     });
     return this.domain(candidate);
   }

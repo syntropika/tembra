@@ -172,17 +172,10 @@ impl Environment {
                 if expected_owner != state.state.owner() {
                     return state.retained();
                 }
-                match state.state.update_at(context, revision, |value| {
-                    let arguments = contract
-                        .contract()
-                        .from_wire(
-                            contract.binding().apply,
-                            true,
-                            serde_json::json!([expected, change]),
-                        )
-                        .map_err(failure)?;
-                    contract.apply_patch(value, &arguments[1])
-                }) {
+                match state
+                    .state
+                    .apply_typed_patch_at(context, revision, contract, change)
+                {
                     Ok(_) => Ok(serde_json::json!({"tag":"stored", "val":state.cursor()?})),
                     Err(error)
                         if error.reason == tembra::core::Reason::StateRevision.as_str()

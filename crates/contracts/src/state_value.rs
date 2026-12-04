@@ -1,7 +1,6 @@
 //! Shared checked patches and lossless portable projections for typed state.
-use crate::{Error, Kind, PreparedContract, StateBinding, Ty, states::invalid, validate::Form};
+use crate::{Error, Kind, PreparedContract, StateBinding, Ty, states::invalid};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
 
 impl PreparedContract {
     /// Apply a checked field patch atomically to a native snapshot without invoking guest code.
@@ -13,39 +12,9 @@ impl PreparedContract {
     ) -> Result<Value, Error> {
         self.checked_state(state)?;
         self.validate_slot(state.initial, false, current)?;
-        let ty = self.state_function(state.apply).params[1].ty;
-        self.validate(Form::Native, ty, patch, 0)?;
-        let mut candidate = current.clone();
-        let fields = candidate.as_object_mut().ok_or_else(invalid)?;
-        for (name, change) in patch.as_object().ok_or_else(invalid)? {
-            match change["tag"].as_str() {
-                Some("keep") => {}
-                Some("set" | "replace") => {
-                    fields.insert(name.clone(), change["val"].clone());
-                }
-                Some("update") => {
-                    let list = fields
-                        .get_mut(name)
-                        .and_then(Value::as_array_mut)
-                        .ok_or_else(invalid)?;
-                    let mut seen = BTreeSet::new();
-                    for entry in change["val"].as_array().ok_or_else(invalid)? {
-                        let index = entry["index"].as_u64().ok_or_else(invalid)?;
-                        if !seen.insert(index) {
-                            return Err(Error("state list update repeats an index".into()));
-                        }
-                        let index = usize::try_from(index).map_err(|_| invalid())?;
-                        let value = list.get_mut(index).ok_or_else(|| {
-                            Error("state list update index is out of range".into())
-                        })?;
-                        *value = entry["value"].clone();
-                    }
-                }
-                _ => return Err(invalid()),
-            }
-        }
-        self.validate_slot(state.initial, false, &candidate)?;
-        Ok(candidate)
+        let checked = self.prepare_state_patch(state, patch)?;
+        // A valid base and payload-checked field replacements preserve the checked state graph.
+        checked.candidate(current)
     }
 
     /// Project typed wide integers and unsafe integral floats to lossless portable tags.

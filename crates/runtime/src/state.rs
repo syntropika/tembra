@@ -174,3 +174,28 @@ impl<T: 'static> State<T> {
         crate::Readable::new(self.host.clone(), self.object, None)
     }
 }
+
+#[cfg(feature = "typed-state")]
+impl State<serde_json::Value> {
+    /// Apply a wire patch after admission and CAS checks, then validate the candidate once.
+    pub fn apply_typed_patch_at(
+        &self,
+        context: &Context,
+        expected_revision: u64,
+        contract: &crate::TypedStateContract,
+        patch: serde_json::Value,
+    ) -> Result<Rc<serde_json::Value>> {
+        self.update_at(context, expected_revision, |value| {
+            self.host
+                .kernel()
+                .check_state_schema(self.object, Some(contract.schema()))?;
+            if self.snapshot()?.version != contract.version() {
+                return Err(Error::invalid(
+                    core::Reason::StateVersion,
+                    "typed patch uses a different state data version",
+                ));
+            }
+            contract.patch_candidate(value, patch)
+        })
+    }
+}

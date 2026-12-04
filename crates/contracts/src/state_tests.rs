@@ -382,3 +382,6 @@ fn portable_state_marks_unsafe_integral_floats_even_without_wide_integer_fields(
         json!(1.5)
     );
 }
+
+#[path = "state_patch_tests.rs"]
+mod patch;
