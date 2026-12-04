@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { verifyStateObservationScenario } from "./component-state-observation-scenario.ts";
-import { signature } from "../dist/runtime/adapters.js";
+import { signature } from "#tembra-adapters";
 
 const [adapter, artifact, fixtures] = process.argv.slice(2);
 const fetched = globalThis.fetch;
