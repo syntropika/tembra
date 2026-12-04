@@ -1,0 +1,24 @@
+package example:state-observation@1.0.0;
+
+/// A trusted native provider whose state is ordinary JSON.
+interface provider {
+    set: func(n: f64);
+    ping: func() -> u32;
+}
+
+/// Reads actual imported reference snapshots inside the source interpreter.
+interface reader {
+    read: func() -> string;
+    repeated: func() -> string;
+    typed: func() -> string;
+}
+
+world native-provider {
+    export provider;
+}
+
+world observer {
+    import provider;
+    import example:typed-state/ledger@1.0.0;
+    export reader;
+}

@@ -6,6 +6,7 @@ import type { Context } from "../runtime/context.ts";
 import type { State } from "../state.ts";
 import { portableState } from "../state/portable.ts";
 import { Code, Reason } from "../bridge/identifiers.ts";
+import { KernelOp } from "../bridge/protocol.ts";
 import { isDescriptor } from "../error.ts";
 import type { ComponentState } from "./component/state.ts";
 import type { ExecutionScope } from "./types.ts";
@@ -334,6 +335,10 @@ export class Scope {
         const reference = this.reference(request, authority).reference;
         const record = this.declaration.session.handles.reference(reference);
         const snapshot = this.snapshot(reference.state.value, record.object, request.known);
+        const typed = this.declaration.session.kernel.command(KernelOp.StateTyped, {
+          object: record.object,
+        });
+        if (!typed) return snapshot;
         return {
           ...snapshot,
           ...(Object.hasOwn(snapshot, "value") ? { value: portableState(snapshot.value) } : {}),

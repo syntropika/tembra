@@ -1,6 +1,4 @@
 /** Checked state codecs shared by the component kernel and its host scope. */
-import { Code, Reason } from "../../bridge/identifiers.ts";
-import { isDescriptor } from "../../error.ts";
 import { check, encode, VALUE_LIMIT } from "../codec.ts";
 import { query, type ContractPort, type ExecutionScope } from "../types.ts";
 import { lift, type Signature } from "../wit-shape.ts";
@@ -72,24 +70,12 @@ export class ComponentState {
         { owner: string; revision: string },
         unknown,
       ];
-      try {
-        answer = execution.sync({
-          operation: "state.apply",
-          id,
-          expected: wire[0],
-          change: wire[1],
-        });
-      } catch (error) {
-        if (
-          !isDescriptor(error) ||
-          !(
-            error.code === Code.Cancelled ||
-            (error.code === Code.Conflict && error.reason === Reason.StateRevision)
-          )
-        )
-          throw error;
-        answer = { tag: "retained", val: read() };
-      }
+      answer = execution.sync({
+        operation: "state.apply",
+        id,
+        expected: wire[0],
+        change: wire[1],
+      });
     } else throw new Error("Unknown typed state function");
     const slot = this.binding[name as "current" | "read" | "apply"];
     const checked = check(this.contract, slot, false, encode(answer));

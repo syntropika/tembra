@@ -5,7 +5,7 @@
 //! same native provider of the dials the Orb imports, and compares the services each build
 //! declares, by their identities. It runs every scenario of `scenarios()` on both, each in a root
 //! of its own, and compares what each step answers: a call's value, or its error's code and reason,
-//! the claims the kernel holds, a state's JSON, or what the provider's `hold` saw; and the address
+//! the claims the kernel holds, typed state values, or what the provider's `hold` saw; and the address
 //! of each object of the provider the step's calls reached, its service, key and principal. The
 //! steps name a service by its interface: a new scenario is a module of the fixture, or a function
 //! of one, and a row of the list.
@@ -42,8 +42,8 @@ enum Feature {
     Imports,
     /// A call of an import that the method stops awaiting, or that its caller cancels.
     Cancellation,
-    /// The JSON the kernel keeps for a state.
-    StateJson,
+    /// The typed values the kernel keeps for a state.
+    TypedState,
     /// The WIT resources the Orb issues to its callers.
     WitResources,
     /// The code and reason of a call that fails.
@@ -75,7 +75,7 @@ enum Step {
     Cancel(&'static str, &'static str, Value),
     /// The claims the kernel holds beyond those it held when the scenario's root began.
     Claims,
-    /// The JSON the kernel keeps for the state of the `main` object of a service.
+    /// The typed values kept for the state of the `main` object of a service.
     State(&'static str),
     /// What the provider's `hold` saw since the step that last asked, or since the host started.
     Seen,
@@ -241,7 +241,7 @@ fn scenarios() -> Vec<Scenario> {
             vec![Cancel("glancing", "wait", json!([])), Seen, Claims],
         ),
         row(
-            StateJson,
+            TypedState,
             "a state starts from its default and keeps the typed WIT shape of each value",
             vec![
                 State("ledger"),
@@ -265,7 +265,7 @@ fn scenarios() -> Vec<Scenario> {
             ],
         ),
         row(
-            StateJson,
+            TypedState,
             "a state holding an enum with an unrelated Serde tag reads back its typed WIT shape",
             vec![
                 State("sketching"),

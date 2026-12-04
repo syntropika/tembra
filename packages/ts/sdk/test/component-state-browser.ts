@@ -1,6 +1,33 @@
 /** Real typed-state components exercising the JavaScript host in Chrome. */
 import { createHost, type PreparedComponent } from "../src/browser.ts";
 import type { Readable } from "../src/state.ts";
+import { verifyStateObservationScenario } from "./component-state-observation-scenario.ts";
+
+/** Read another Orb's state through the actual source interpreter and prepared typed component. */
+export async function verifyBrowserStateObservation(
+  base: object,
+  component: PreparedComponent,
+  signature: symbol,
+): Promise<void> {
+  const metadata = await (await fetch("/state-observation.json")).json();
+  const host = await createHost({ isolated: { ...base, components: [component] } });
+  try {
+    await verifyStateObservationScenario(
+      host,
+      async (name) => {
+        const response = await fetch(`/${name}.wasm`);
+        if (!response.ok) throw new Error(`Missing ${name} fixture`);
+        return new Uint8Array(await response.arrayBuffer());
+      },
+      signature,
+      metadata.providerSignature,
+    );
+  } finally {
+    await host.close();
+  }
+  equal(host.diagnostics().references, 0, "source observation references after close");
+  equal(host.diagnostics().values, 0, "source observation values after close");
+}
 
 interface Book {
   amount: bigint;

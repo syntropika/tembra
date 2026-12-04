@@ -43,42 +43,50 @@ impl TypedStateContract {
     pub fn schema(&self) -> &str {
         &self.binding.schema
     }
+
     /// Read the state ABI version.
     pub fn version(&self) -> u32 {
         self.binding.version
     }
+
     /// Read the checked function slots.
     pub fn binding(&self) -> &StateBinding {
         &self.binding
     }
+
     /// Read the prepared contract used by this codec.
     pub fn contract(&self) -> &PreparedContract {
         &self.contract
     }
+
     /// Validate native values without passing through JSON text.
     pub fn validate(&self, value: &Value) -> Result<()> {
         self.contract
             .validate_slot(self.binding.initial, false, value)
             .map_err(invalid)
     }
+
     /// Encode exact native integers as canonical wire decimal strings.
     pub fn to_wire(&self, value: Value) -> Result<Value> {
         self.contract
             .to_wire(self.binding.initial, false, value)
             .map_err(invalid)
     }
+
     /// Decode canonical wire values without rounding integers.
     pub fn from_wire(&self, value: Value) -> Result<Value> {
         self.contract
             .from_wire(self.binding.initial, false, value)
             .map_err(invalid)
     }
+
     /// Project state into the established portable bigint envelope.
     pub fn portable(&self, value: &Value) -> Result<Value> {
         self.contract
             .state_to_portable(&self.binding, value)
             .map_err(invalid)
     }
+
     /// Apply a checked patch to a native snapshot.
     pub fn apply_patch(&self, value: &Value, patch: &Value) -> Result<Value> {
         self.contract
@@ -87,6 +95,7 @@ impl TypedStateContract {
     }
 }
 
+/// Classify contract failures as invalid state data.
 fn invalid(error: tembra_contracts::Error) -> Error {
     Error::invalid(core::Reason::State, error.to_string())
 }

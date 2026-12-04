@@ -467,6 +467,10 @@ commands! {
     StateSchema = "state-schema" { object: Handle, schema: Option<String> } -> () => |k, i| {
         k.host.check_state_schema(i.object.0, i.schema.as_deref())
     };
+    /// Identify snapshots whose portable profile is backed by a retained state schema.
+    StateTyped = "state-typed" { object: Handle } -> bool => |k, i| {
+        k.host.state_is_typed(i.object.0)
+    };
     /// Read an object's state metadata.
     Snapshot = "snapshot" { object: Handle } -> Snapshot => |k, i| {
         k.host.snapshot(i.object.0).map(Snapshot::from)

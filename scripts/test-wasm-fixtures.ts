@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { build } from "../packages/ts/sdk/src/tooling/index.ts";
+import { buildStateObservationFixture } from "../packages/ts/sdk/test/component-state-observation-build.ts";
 
 // Every compiled component is also prepared for browsers, so Chrome qualifies exactly these bytes.
 const compiledInputs = {
@@ -515,8 +516,13 @@ const artifacts = await build({ root: sources, outDir: directory, builds });
 for (const artifact of artifacts) {
   await writeFile(path.join(directory, `${artifact.name}.wasm`), await readFile(artifact.path));
 }
+const observationArtifacts = await buildStateObservationFixture(
+  root,
+  directory,
+  path.join(typedTarget, "typed-state-contract/typed-state.wit"),
+);
 // Every compiled target must have produced its application-owned browser adapter.
 for (const [name, target] of Object.entries(builds))
   if (target.browser && !artifacts.find((artifact) => artifact.name === name)?.browser)
     throw new Error(`Build ${name} produced no browser adapter`);
-console.log(JSON.stringify(artifacts, null, 2));
+console.log(JSON.stringify([...artifacts, ...observationArtifacts], null, 2));

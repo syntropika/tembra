@@ -55,6 +55,13 @@ A stale or cancelled commit retains the authoritative snapshot without replaying
 The author validates canonical candidate data before attempting a commit, so an author refusal
 can precede a stale or cancelled commit. SDK callers still observe cancellation of their call.
 
+A nested update of the same state can commit before the outer update applies its candidate.
+The outer `update` then returns `Ok` with the authoritative retained value, discarding its stale
+candidate without retrying the closure. The same rule applies if other reentrant code commits
+between the snapshot read and apply; nesting is an example, not a separate conflict policy.
+Earlier side effects of the closure are not rolled back. Avoid reentrant mutations when an
+outer candidate must be adopted.
+
 Reloading typed state requires the same structural schema and version. Incompatible schemas,
 legacy/typed transitions and adding typed state to an already live stateless object need an
 explicit migration adapter; this API does not provide one. Existing dynamic SDK state migrations

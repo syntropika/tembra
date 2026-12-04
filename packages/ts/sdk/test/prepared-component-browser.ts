@@ -16,7 +16,11 @@ import {
 } from "../src/browser.ts";
 import type { BrowserHostOptions } from "../src/browser.ts";
 import type { HttpHandlerResponse } from "../src/interpreter/http-ingress.ts";
-import { verifyBrowserTypedState } from "./component-state-browser.ts";
+import {
+  verifyBrowserStateObservation,
+  verifyBrowserTypedState,
+} from "./component-state-browser.ts";
+import { signature } from "../src/runtime/adapters.ts";
 import { verifyKeyedCompiledScenario } from "./keyed-compiled-scenario.ts";
 import {
   verifyBrowserResourceOwnership,
@@ -181,6 +185,16 @@ interface Adapters {
   filesystem: PreparedComponent;
 }
 
+/** Run only the real source observation parity regression through its prepared typed provider. */
+export async function verifyPreparedStateObservation(engine?: URL): Promise<string[]> {
+  await verifyBrowserStateObservation(
+    engine ? { engine } : {},
+    await adapter("typed-state"),
+    signature,
+  );
+  return ["source reference snapshots preserve typed and untyped numeric policies"];
+}
+
 /** Qualify every prepared-adapter scenario; returns the passed scenario names. */
 export async function verifyPreparedComponents(engine?: URL): Promise<string[]> {
   if (
@@ -207,6 +221,10 @@ export async function verifyPreparedComponents(engine?: URL): Promise<string[]> 
   };
   const base = engine ? { engine } : {};
   const scenarios: [string, () => Promise<void>][] = [
+    [
+      "source reference snapshots preserve typed and untyped numeric policies",
+      () => verifyBrowserStateObservation(base, adapters.typedState, signature),
+    ],
     [
       "compiled typed state exact values, patches, observers and reload",
       () => verifyBrowserTypedState(base, adapters.typedState),

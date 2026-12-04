@@ -25,21 +25,19 @@ count on their own and it refuses the key `refused`.
 
 Its `readings` service imports the same interface plainly, which reaches the provider's `main`
 object, and passes the provider's `tally` record on as it is: `read` returns it in a record of the
-module, `total` and `joined` take it back, alone and in a list, and the service's state keeps the
-last one, which the kernel stores in the provider record's WIT shape. The state
-also holds a field under `#[cfg(any())]`, which no build compiles, and the `Default` the macro
-writes for the state leaves the field out with it. Its `library` service takes and returns the
-`book` and `topic` of `example:shelves/shelf@1.0.0`, in `consumed/deps/`, an interface the
-fixture's `shelf` service implements: the types of the shelf's export. Every installation binds the
-plain import to the provider too.
+module, `total` and `joined` take it back, alone and in a list. The service copies its fields into
+local `SavedTally` records for its typed `Recorded` state; method signatures still use the
+provider's `tally`. The state schema is derived from these local data types, independently of
+Serde. Its `library` service takes and returns the `book` and `topic` of
+`example:shelves/shelf@1.0.0`, in `consumed/deps/`, an interface the fixture's `shelf` service
+implements: the types of the shelf's export. Every installation binds the plain import to the
+provider too.
 
 The fixture also imports `example:ledger/book@1.0.0`, from `consumed/deps/`, and uses none of it,
-so the component does not import it; the contract `cargo tembra build` writes from the macro's WIT
-imports it as written, an interface with a resource, so every installation binds it to a keeper of
-the ledger, a native one in the test, which answers no method. The ledger's `tally` holds
-resource handles, which `serde` cannot write. The bindings leave a type out of a state's `serde`
-derives by its bare name, so they leave the provider's `tally` out too, and the macro gives it its
-derives back by its full name for the state of `readings`.
+so the component does not import it; the generated contract still imports the complete interface.
+Every installation binds it to a keeper of the ledger, a native one in the test, which answers no
+method. The ledger's `tally` holds resource handles and remains outside the local typed state
+schema, even though its name matches the counter provider's data record.
 
 Its `speller` service, in the `spelling` module, imports `example:texts/texts@1.0.0` plainly, from
 `consumed/deps/`, an interface with a resource: `spell-job` takes a record of the module holding
@@ -131,8 +129,8 @@ native host:
   sockets' `types` is the one it imports, and the test grants a filesystem, a network destination
   and an HTTP origin; natively, `orb()` refuses the imports;
 - `steady` selects the module `steady`, with a state, a root resource and the `context`, which
-  implements the interface of the state example's contract, whose `deps/` holds the kernel's
-  package.
+  implements the interface of the typed state example's generated contract. Its local
+  `SavedCount` stores the consumed counter's fields.
 
 Run `just test-orb-macro` from the repository root to build both real components and execute
 `executor-wasm/tests/orb_macro_runtime.rs`, one test on Cranelift and one on Pulley. Each test

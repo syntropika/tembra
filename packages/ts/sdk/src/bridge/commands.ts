@@ -62,6 +62,7 @@ export const KernelOp = Object.freeze({
   Invocation: "invocation",
   StateInit: "state-init",
   StateSchema: "state-schema",
+  StateTyped: "state-typed",
   Snapshot: "snapshot",
   StateAdopt: "state-adopt",
   Task: "task",
@@ -872,6 +873,11 @@ export interface StateSchemaInput {
   schema?: string | null | undefined;
 }
 
+/** Identify snapshots whose portable profile is backed by a retained state schema. */
+export interface StateTypedInput {
+  object: number;
+}
+
 /** Read an object's state metadata. */
 export interface SnapshotInput {
   object: number;
@@ -1074,6 +1080,7 @@ export interface KernelCommands {
   invocation: { input: InvocationInput; output: Invocation };
   "state-init": { input: StateInitInput; output: Snapshot };
   "state-schema": { input: StateSchemaInput; output: null };
+  "state-typed": { input: StateTypedInput; output: boolean };
   snapshot: { input: SnapshotInput; output: Snapshot };
   "state-adopt": { input: StateAdoptInput; output: Snapshot };
   task: { input: TaskInput; output: number };

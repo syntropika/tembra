@@ -435,3 +435,17 @@ test(
       ]);
     }),
 );
+
+test(
+  "source reference snapshots preserve numeric policies in the Node JavaScript host",
+  { skip: missing("TEMBRA_WASM_FIXTURES"), timeout: 120000 },
+  () =>
+    scratch(async (directory) => {
+      const fixtures = process.env.TEMBRA_WASM_FIXTURES;
+      const bytes = new Uint8Array(await readFile(path.join(fixtures, "typed-state.wasm")));
+      assert.deepEqual(
+        await inAdapter(directory, bytes, "component-state-observation-adapter.mjs", fixtures),
+        [{ ok: true }],
+      );
+    }),
+);

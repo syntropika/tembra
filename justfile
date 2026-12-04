@@ -196,9 +196,8 @@ build-typed-state out-dir:
     set -euo pipefail
     mkdir -p "$1"
     fixture_target="$(cd "$1" && pwd)"
-    TEMBRA_CONTRACT_DIR="$fixture_target/typed-state-contract" cargo rustc --locked --release --target wasm32-unknown-unknown --manifest-path crates/orb-macro/runtime-fixture/Cargo.toml --no-default-features --features typed-state,no-std -- -Clinker=wasm-component-ld
-    build_target="$(cargo metadata --no-deps --format-version 1 --manifest-path crates/orb-macro/runtime-fixture/Cargo.toml | bun -e 'console.log((await Bun.stdin.json()).target_directory)')"
-    cp "$build_target/wasm32-unknown-unknown/release/tembra_orb_runtime_fixture.wasm" "$fixture_target/typed-state.wasm"
+    TEMBRA_CONTRACT_DIR="$fixture_target/typed-state-contract" cargo rustc --locked --release --target wasm32-unknown-unknown --manifest-path crates/orb-macro/runtime-fixture/Cargo.toml --target-dir "$fixture_target" --no-default-features --features typed-state,no-std -- -Clinker=wasm-component-ld
+    cp "$fixture_target/wasm32-unknown-unknown/release/tembra_orb_runtime_fixture.wasm" "$fixture_target/typed-state.wasm"
 
 # Compile the same fixed-WIT codec provider and importing consumer used by the native tests.
 build-import-resources target-dir:
