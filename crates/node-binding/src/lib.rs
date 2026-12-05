@@ -2,6 +2,7 @@
 use napi_derive::napi;
 pub mod browser;
 mod interpreter;
+mod package;
 
 /// Immutable Orb bytes and their checked prepared contract, shared by every installation.
 #[napi]

@@ -4,7 +4,7 @@ import path from "node:path";
 import ts from "typescript";
 
 import { NodeContract } from "@syntropika/tembra-engine-node";
-import { query } from "../interpreter/types.ts";
+import { sourceImports } from "./standard-module.ts";
 import { witTypes } from "./wit.ts";
 import { resolver } from "./resolver.ts";
 import { typecheck } from "./typecheck.ts";
@@ -77,15 +77,7 @@ export async function build(config: BuildConfig): Promise<readonly Artifact[]> {
       if (target.references !== undefined)
         throw new Error(`Build ${name} declares reference views in its source Orb`);
       const program = typecheck(entry, root, types!.files, ["tembra-wasm"]);
-      const description = query<{ imports: { contract?: string; type_only?: boolean }[] }>(
-        contract,
-        { kind: "describe" },
-      );
-      const imports = new Set(
-        description.imports.flatMap((item) =>
-          item.type_only === false && item.contract ? [item.contract] : [],
-        ),
-      );
+      const imports = sourceImports(contract);
       const result = await Bun.build({
         entrypoints: ["tembra:entry"],
         root,

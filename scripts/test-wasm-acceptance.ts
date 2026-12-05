@@ -186,6 +186,7 @@ const environment = {
   TEMBRA_WASM_ENGINE: engine,
   TEMBRA_WASM_FIXTURES: fixtures,
   TEMBRA_WASM_ORB: path.join(fixtures, "calculator.wasm"),
+  TEMBRA_WASM_ORB_PACKAGE: path.join(fixtures, "calculator.orb"),
   TEMBRA_WASM_TYPED_STATE: path.join(fixtures, "typed-state.wasm"),
   TEMBRA_WASM_PROVIDER: provider,
   TEMBRA_WASM_PROBE: probe,

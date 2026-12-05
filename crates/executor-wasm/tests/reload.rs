@@ -2,37 +2,140 @@
 mod support;
 use futures::{FutureExt, channel::oneshot, executor::LocalPool, task::LocalSpawnExt};
 use serde_json::{Value, json};
-use std::rc::Rc;
+use std::{
+    io::{Cursor, Write},
+    rc::Rc,
+};
 use tembra::Host;
-use tembra_executor_wasm::{Engine, Install, Limits};
+use tembra_executor_wasm::{Engine, Install, Limits, OrbPackage};
+use zip::{ZipWriter, write::SimpleFileOptions};
+
+/// Make a ZIP from the exact files published by the fixture.
+fn package(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    for &(name, bytes) in files {
+        zip.start_file(name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+/// Build the same distribution envelope the SDK prepares from the TypeScript entry.
+fn source_package(bundle: &str) -> Vec<u8> {
+    package(&[
+        ("orb.json", br#"{"formatVersion":1,"name":"calculator","apiVersion":1,"kind":"source",
+            "entry":"orb.ts","bundle":"orb.js","wit":{"entry":"contract.wit","world":"calculator"}}"#),
+        ("orb.ts", include_bytes!("../../../packages/ts/sdk/test/fixtures/wasm-orb/orb.ts")),
+        ("contract.wit", include_bytes!("../../../packages/ts/sdk/test/fixtures/wasm-orb/contract.wit")),
+        ("orb.js", bundle.as_bytes()),
+    ])
+}
+
+/// Check declared assets and a raw component package without external fixtures.
+#[test]
+fn a_component_package_with_assets_installs_without_an_interpreter() {
+    let component = wat::parse_str("(component)").unwrap();
+    let bytes = package(&[
+        (
+            "orb.json",
+            br#"{"formatVersion":1,"name":"empty","apiVersion":1,"kind":"component",
+            "entry":"plugin.wasm","wit":{"entry":"contract.wit"},"assets":["data.txt"]}"#,
+        ),
+        ("plugin.wasm", &component),
+        ("contract.wit", b"package test:archive; world empty {}"),
+        ("data.txt", b"asset"),
+        ("notes.txt", b"undeclared"),
+    ]);
+    let wrapped = OrbPackage::decode(&bytes).unwrap();
+    assert_eq!(wrapped.asset("data.txt"), Some(b"asset".as_slice()));
+    assert_eq!(wrapped.asset("notes.txt"), None);
+
+    let engine = Engine::new(Limits::default()).unwrap();
+    let orb = engine.load_package(&bytes, Install::default()).unwrap();
+    let mut pool = LocalPool::new();
+    let host = Host::new(pool.spawner());
+    host.install(vec![orb]).unwrap();
+    assert_eq!(engine.instances(), 1);
+    pool.run_until(host.close()).unwrap();
+    assert_eq!(engine.instances(), 0);
+}
+
+/// Install a packaged component directly in the Rust host with no source interpreter configured.
+#[test]
+#[ignore = "requires TEMBRA_WASM_PROVIDER"]
+fn install_a_packaged_rust_component() {
+    let component =
+        std::fs::read(std::env::var_os("TEMBRA_WASM_PROVIDER").expect("TEMBRA_WASM_PROVIDER"))
+            .unwrap();
+    let bytes = package(&[
+        (
+            "orb.json",
+            br#"{"formatVersion":1,"name":"arithmetic","apiVersion":1,"kind":"component",
+            "entry":"plugin.wasm","wit":{"entry":"contract.wit","world":"arithmetic-provider"}}"#,
+        ),
+        ("plugin.wasm", &component),
+        (
+            "contract.wit",
+            include_bytes!("../../../examples/wasm-orb/contract.wit"),
+        ),
+    ]);
+    let engine = Engine::new(Limits::default()).unwrap();
+    let orb = engine.load_package(&bytes, Install::default()).unwrap();
+    let mut pool = LocalPool::new();
+    let host = Host::new(pool.spawner());
+    host.install(vec![orb]).unwrap();
+    let reference = Rc::new(
+        host.get(
+            "arithmetic::example:integrated/arithmetic@1.0.0",
+            vec!["main".into()],
+            "alice",
+        )
+        .unwrap(),
+    );
+    pool.run_until(reference.ready()).unwrap();
+    let called = reference.clone();
+    assert_eq!(
+        pool.run_until(host.root("alice", move |context| {
+            async move {
+                called
+                    .call::<_, Value>(&context, "double", json!([21]))
+                    .await
+            }
+            .boxed_local()
+        }))
+        .unwrap(),
+        json!(42),
+    );
+    reference.release().unwrap();
+    pool.run_until(host.close()).unwrap();
+    assert_eq!(engine.instances(), 0);
+}
 
 /// Run real TypeScript revisions, an aborted opener and per-realm resource cleanup.
 #[test]
-#[ignore = "requires TEMBRA_WASM_ENGINE and TEMBRA_WASM_ORB"]
+#[ignore = "requires TEMBRA_WASM_ENGINE and TEMBRA_WASM_ORB_PACKAGE"]
 fn replace_and_abort_real_interpreted_orbs() {
     let component =
         std::fs::read(std::env::var_os("TEMBRA_WASM_ENGINE").expect("TEMBRA_WASM_ENGINE")).unwrap();
-    let bytes =
-        std::fs::read(std::env::var_os("TEMBRA_WASM_ORB").expect("TEMBRA_WASM_ORB")).unwrap();
-    let prepared = tembra_contracts::Artifact::decode(&bytes).unwrap();
-    let tembra_contracts::ArtifactImplementation::Source(source) = &prepared.implementation else {
-        panic!("expected source");
-    };
-    let source = source.clone();
+    let bytes = std::fs::read(
+        std::env::var_os("TEMBRA_WASM_ORB_PACKAGE").expect("TEMBRA_WASM_ORB_PACKAGE"),
+    )
+    .unwrap();
+    let package = OrbPackage::decode(&bytes).unwrap();
+    let bundle = package.manifest().bundle.as_deref().unwrap();
+    let source = std::str::from_utf8(package.file(bundle).unwrap()).unwrap();
+    assert_eq!(
+        package.asset("assets/label.txt"),
+        Some(b"calculator".as_slice())
+    );
+    assert_eq!(package.asset("notes.txt"), None);
     let engine = Engine::new(Limits::default())
         .unwrap()
         .interpreter(&component)
         .unwrap();
-    let contract = prepared.contract.clone();
     let install =
         || Install::default().requires("example:integrated/arithmetic@1.0.0", "native.math", 1);
-    let prepared = engine
-        .load(
-            &tembra_contracts::Artifact::package_source("calculator", 1, &contract, &source)
-                .unwrap(),
-            install(),
-        )
-        .unwrap();
+    let prepared = engine.load_package(&bytes, install()).unwrap();
     let native = support::native_math("native.math");
     let mut pool = LocalPool::new();
     let host = Host::new(pool.spawner());
@@ -92,11 +195,7 @@ fn replace_and_abort_real_interpreted_orbs() {
     let changed = source.replace("return 42;", "return 84;");
     assert_ne!(source, changed);
     let replacement = engine
-        .load(
-            &tembra_contracts::Artifact::package_source("calculator", 1, &contract, &changed)
-                .unwrap(),
-            install(),
-        )
+        .load_package(&source_package(&changed), install())
         .unwrap();
     pool.run_until(host.reload(vec![replacement], 5000))
         .unwrap();
@@ -141,11 +240,7 @@ globalThis.__tembraOrb.services.calculation.create = self => originalCreate(new 
 "#
     );
     let candidate = engine
-        .load(
-            &tembra_contracts::Artifact::package_source("calculator", 1, &contract, &validating)
-                .unwrap(),
-            install(),
-        )
+        .load_package(&source_package(&validating), install())
         .unwrap();
     let changing_host = host.clone();
     let changing_reference = reference.clone();
@@ -174,11 +269,7 @@ globalThis.__tembraOrb.services.calculation.create = self => originalCreate(new 
         "{changed}\nglobalThis.__tembraOrb.services.calculation.create = (self) => {{ const total=self.state(0); const resource=self.resource('number',{{open(){{throw new Error('opener refused')}}}}); return {{total,resource}}; }};"
     );
     let candidate = engine
-        .load(
-            &tembra_contracts::Artifact::package_source("calculator", 1, &contract, &failing)
-                .unwrap(),
-            install(),
-        )
+        .load_package(&source_package(&failing), install())
         .unwrap();
     assert!(pool.run_until(host.reload(vec![candidate], 5000)).is_err());
     assert_eq!(engine.instances(), 1);

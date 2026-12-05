@@ -2,6 +2,8 @@ import { execFileSync } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { bundleOrbPackage } from "../packages/ts/sdk/src/node.ts";
+import { packOrbFixture } from "./fixtures/orb-package.ts";
 import { build } from "../packages/ts/sdk/src/tooling/index.ts";
 import { buildStateObservationFixture } from "../packages/ts/sdk/test/component-state-observation-build.ts";
 
@@ -57,8 +59,8 @@ await mkdir(path.join(sources, "storage"), { recursive: true });
 const guest = JSON.stringify(path.join(root, "packages/ts/sdk/src/guest.ts"));
 const http = JSON.stringify(path.join(root, "packages/ts/sdk/src/http.ts"));
 const fixture = path.join(root, "packages/ts/sdk/test/fixtures/wasm-orb");
-let calculator = await readFile(path.join(fixture, "orb.ts"), "utf8");
-calculator = calculator
+const calculatorEntry = await readFile(path.join(fixture, "orb.ts"), "utf8");
+const calculator = calculatorEntry
   .replaceAll('"@syntropika/tembra-sdk/http"', http)
   .replaceAll('"@syntropika/tembra-sdk"', guest);
 await writeFile(
@@ -516,6 +518,27 @@ const artifacts = await build({ root: sources, outDir: directory, builds });
 for (const artifact of artifacts) {
   await writeFile(path.join(directory, `${artifact.name}.wasm`), await readFile(artifact.path));
 }
+// The Rust host installs the same prepared source bundle that the Node SDK distributes.
+const manifest = {
+  formatVersion: 1,
+  name: "calculator",
+  apiVersion: 1,
+  kind: "source",
+  entry: "orb.ts",
+  wit: { entry: "contract.wit", world: "calculator" },
+  assets: ["assets/label.txt"],
+};
+const members = [
+  ["orb.ts", calculatorEntry],
+  ["contract.wit", await readFile(path.join(fixture, "contract.wit"))],
+  ["assets/label.txt", "calculator"],
+  ["notes.txt", "undeclared"],
+] as const;
+const bundle = await bundleOrbPackage(packOrbFixture(manifest, members));
+await writeFile(
+  path.join(directory, "calculator.orb"),
+  packOrbFixture({ ...manifest, bundle: "orb.js" }, [...members, ["orb.js", bundle]]),
+);
 const observationArtifacts = await buildStateObservationFixture(
   root,
   directory,
