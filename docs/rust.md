@@ -196,6 +196,29 @@ other orbs, see [the Rust WIT resource example](../examples/rust-orb-wit-resourc
 same artifact runs in browsers through an adapter the application's build prepares from it, see
 [browser preparation](tooling.md#prepare-a-compiled-orb-for-browsers).
 
+### Prepare a source Orb from Rust
+
+Enable the `source-preparation` feature of `tembra-contracts` to call
+`Contract::prepare_source` with an application-selected frontend and bundler. This entry point
+runs in the Rust host without a JavaScript runtime. An asynchronous bundler such as Rolldown
+can implement the callback directly.
+
+```rust,ignore
+let contract = tembra_contracts::Contract::from_dir(wit_directory, Some("calculator"))?;
+let bytes = contract.prepare_source(
+    "orb.ts",
+    async |contract, entry| frontend.check(contract, entry).await,
+    async |request| bundler.bundle(request).await,
+).await?;
+let orb = engine.load(&bytes, Install::default())?;
+```
+
+The frontend uses the resolved WIT contract to generate declarations, semantically checks the
+entry and returns its literal `SourceIdentity`. The bundler starts from `request.entry()` and
+uses `request.resolve()` and `request.load()` for runtime modules. Tembra selects guest SDK exports,
+checks WASI imports and validates the finished script before encoding the artifact. The
+[TypeScript SDK entry point](tooling.md#use-a-host-provided-bundler) supplies its own frontend.
+
 ## Orb distribution packages
 
 The `wasm` feature also supports the [.orb ZIP format](typescript.md#orb-distribution-packages).

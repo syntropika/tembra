@@ -5,7 +5,8 @@ import { createContext, runInContext } from "node:vm";
 import path from "node:path";
 import { StandardHost } from "../src/interpreter/standard-host.ts";
 import { fetchHttpProvider } from "../src/interpreter/fetch-http-provider.ts";
-import { resolver } from "../src/tooling/resolver.ts";
+import { bunResolver } from "../src/tooling/bun-bundler.ts";
+import { sourceModules } from "../src/tooling/resolver.ts";
 
 const imports = new Set(["wasi:http/client@0.3.0", "wasi:http/types@0.3.0"]);
 const bootstrap = await Bun.build({
@@ -31,10 +32,12 @@ const helper = await Bun.build({
         }));
       },
     },
-    resolver(
-      path.resolve(import.meta.dir, ".."),
-      { entry: "src/http.ts", wit: "wit/http.wit" },
-      imports,
+    bunResolver(
+      sourceModules(
+        path.resolve(import.meta.dir, ".."),
+        path.resolve(import.meta.dir, "../src/http.ts"),
+        imports,
+      ),
     ),
   ],
   format: "iife",

@@ -5,15 +5,16 @@ import { builtinModules } from "node:module";
 import path from "node:path";
 
 import { checkModuleNames } from "./source-syntax.ts";
-import type { BuildTarget } from "./types.ts";
+import type { SourceBundleRequest } from "./source.ts";
 import { checkStandardImport, standardModule } from "./standard-module.ts";
 
-/** Resolve and bundle dependencies under the selected runtime rules. */
-export function resolver(
+/** Supply Orb registration, guest dependency resolution and checked module contents. */
+export function sourceModules(
   root: string,
-  target: BuildTarget,
+  orb: string,
   imports: ReadonlySet<string>,
-): Bun.BunPlugin {
+): Pick<SourceBundleRequest, "entry" | "resolve" | "load"> {
+  const entry = "tembra:entry";
   const resolveModule = resolve.create.sync({
     fileSystem: fs,
     conditionNames: ["tembra-wasm", "source", "import", "default"],
@@ -23,48 +24,38 @@ export function resolver(
     aliasFields: [],
   });
   return {
-    name: "tembra-platform",
-    /** Register target-specific resolution and embedded entrypoint rules. */
-    setup(builder) {
-      builder.onResolve({ filter: /^tembra:entry$/ }, () => ({
-        path: "entry",
-        namespace: "tembra-orb",
-      }));
-      builder.onLoad({ filter: /.*/, namespace: "tembra-orb" }, () => ({
-        contents: `import orb from ${JSON.stringify(path.resolve(root, target.entry))}; globalThis.__tembraOrb = orb;`,
-        loader: "js",
-      }));
-      builder.onResolve({ filter: /^wasi:/ }, (request) => {
-        checkStandardImport(imports, request.path, request.importer);
-        return { path: request.path, namespace: "tembra-standard" };
-      });
-      builder.onLoad({ filter: /.*/, namespace: "tembra-standard" }, (request) => ({
-        contents: standardModule(request.path),
-        loader: "js",
-      }));
-      builder.onResolve({ filter: /.*/ }, (request) => {
-        if (
-          request.path.startsWith("node:") ||
-          request.path.startsWith("bun:") ||
-          builtinModules.includes(request.path)
-        )
-          throw new Error(`${request.importer}: ${request.path} requires its host runtime`);
-        if (request.kind === "entry-point-build") return;
-        const resolved = resolveModule(
-          path.dirname(request.importer || path.join(root, "entry.js")),
-          request.path,
-        );
-        if (!resolved)
-          throw new Error(`${request.importer}: no compatible implementation for ${request.path}`);
-        if (resolved.endsWith(".node"))
-          throw new Error("Native Node packages cannot run inside an Orb");
-        return { path: resolved };
-      });
-      builder.onLoad({ filter: /\.[cm]?[jt]sx?$/ }, async (request) => {
-        const source = await readFile(request.path, "utf8");
-        checkModuleNames(request.path, source);
-        return undefined;
-      });
+    entry,
+    /** Select a guest implementation or a declared standard interface. */
+    resolve(specifier, importer) {
+      if (specifier.startsWith("wasi:")) {
+        checkStandardImport(imports, specifier, importer);
+        return specifier;
+      }
+      if (
+        specifier.startsWith("node:") ||
+        specifier.startsWith("bun:") ||
+        builtinModules.includes(specifier)
+      )
+        throw new Error(`${importer}: ${specifier} requires its host runtime`);
+      const directory = path.isAbsolute(importer) ? path.dirname(importer) : root;
+      const resolved = resolveModule(directory, specifier);
+      if (!resolved) throw new Error(`${importer}: no compatible implementation for ${specifier}`);
+      if (resolved.endsWith(".node"))
+        throw new Error("Native Node packages cannot run inside an Orb");
+      return resolved;
+    },
+    /** Load virtual modules and validate JS and TS before the bundler transforms them. */
+    async load(id) {
+      if (id === entry)
+        return `import orb from ${JSON.stringify(orb)}; globalThis.__tembraOrb = orb;`;
+      if (id.startsWith("wasi:")) {
+        checkStandardImport(imports, id, entry);
+        return standardModule(id);
+      }
+      if (!/\.[cm]?[jt]sx?$/.test(id)) return undefined;
+      const source = await readFile(id, "utf8");
+      checkModuleNames(id, source);
+      return source;
     },
   };
 }

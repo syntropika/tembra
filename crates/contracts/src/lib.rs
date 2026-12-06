@@ -27,6 +27,8 @@ mod resource_profile;
 mod roles;
 mod selection;
 mod signatures;
+#[cfg(feature = "source-preparation")]
+mod source;
 #[cfg(feature = "authoring")]
 mod standard;
 mod standard_sources;
@@ -66,6 +68,8 @@ pub use references::ReferenceBinding;
 pub use resource_profile::{ResourceSignature, SignaturePart, SignatureReason, SignatureRefusal};
 pub use roles::ServicePolicy;
 pub use selection::OrbProvider;
+#[cfg(feature = "source-preparation")]
+pub use source::{SourceBundleRequest, SourceIdentity};
 #[doc(hidden)]
 pub use standard_sources::{WASI_SOURCES, bundled};
 pub use state_patch::{CheckedStatePatch, StateFieldChange};

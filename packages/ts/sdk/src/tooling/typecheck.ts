@@ -7,7 +7,6 @@ export function typecheck(
   entry: string,
   root: string,
   virtual: ReadonlyMap<string, string> = new Map(),
-  conditions: readonly string[] = [],
 ): ts.Program {
   const configFile = ts.findConfigFile(root, ts.sys.fileExists);
   const loaded = configFile ? ts.readConfigFile(configFile, ts.sys.readFile) : { config: {} };
@@ -18,8 +17,11 @@ export function typecheck(
     ts.sys,
     configFile ? path.dirname(configFile) : root,
   );
+  const javascript = /\.[cm]?jsx?$/.test(entry);
   const options: ts.CompilerOptions = {
     ...parsed.options,
+    allowJs: parsed.options.allowJs ?? (javascript || parsed.options.checkJs === true),
+    checkJs: parsed.options.checkJs ?? (javascript && parsed.options.allowJs !== false),
     target: ts.ScriptTarget.ES2023,
     module: ts.ModuleKind.ESNext,
     moduleResolution: ts.ModuleResolutionKind.Bundler,
@@ -30,7 +32,7 @@ export function typecheck(
     lib: ["lib.es2023.d.ts", "lib.esnext.disposable.d.ts"],
     types: [],
     allowArbitraryExtensions: true,
-    customConditions: [...conditions, "source"],
+    customConditions: ["tembra-wasm", "source"],
   };
   const host = ts.createCompilerHost(options);
   const readFile = host.readFile;
@@ -62,11 +64,13 @@ export function typecheck(
           true,
         );
   };
-  // The package entry locates its canonical guest declarations in source or installed output.
-  const packageEntry = new URL(import.meta.resolve("@syntropika/tembra-sdk"));
-  const environment = fileURLToPath(
-    new URL(packageEntry.pathname.endsWith(".ts") ? "guest.ts" : "guest.d.ts", packageEntry),
-  );
+  // Use the compiler's guest conditions for explicit SDK imports and ambient guest globals.
+  const sdk = "@syntropika/tembra-sdk";
+  const environment =
+    ts.resolveModuleName(sdk, entry, options, host).resolvedModule?.resolvedFileName ??
+    ts.resolveModuleName(sdk, fileURLToPath(import.meta.url), options, host).resolvedModule
+      ?.resolvedFileName;
+  if (!environment) throw new Error("Cannot locate the Tembra guest declarations");
   // Include selected ambient declarations without typechecking unrelated build entrypoints.
   const ambient = parsed.fileNames.filter((file) => /\.d\.[cm]?ts$/.test(file));
   const aliases = [...virtual.keys()].filter((file) => file.endsWith(".d.wit.ts"));

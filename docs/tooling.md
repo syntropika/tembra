@@ -1,8 +1,9 @@
 # Build tools
 
 Build tooling turns an orb into one immutable `.wasm` artifact before installation.
-Import it from `@syntropika/tembra-sdk/tooling` and run it with Bun.
-It needs the built Node engine (`just build-node`). It does not need the interpreter.
+Import it from `@syntropika/tembra-sdk/tooling`. It uses the Node engine for WIT and artifact
+packaging (`just build-node` when working from source). The `build()` convenience API uses Bun's
+bundler by default.
 
 ```ts
 import { build } from "@syntropika/tembra-sdk/tooling";
@@ -129,6 +130,33 @@ unresolved in the bundle. Minification is enabled by default; set `minify: false
 
 The bundle runs in the dquickts interpreter, not in Node or a browser. Node and DOM APIs are not
 available. The orb receives filesystem and network access only through granted WASI imports.
+
+### Use a host-provided bundler
+
+`prepareSource()` works on Node and Bun. It returns the artifact as a `Uint8Array` and keeps the
+generated WIT declarations in memory. Tembra typechecks the source and extracts the literal Orb
+identity before calling the bundler. It validates the returned script and packages it with the
+prepared contract.
+
+```ts
+import { prepareSource, type SourceBundler } from "@syntropika/tembra-sdk/tooling";
+
+async function prepare(bundler: SourceBundler) {
+  return prepareSource({ entry: "orb.ts", wit: "contract.wit", world: "calculator" }, bundler);
+}
+```
+
+The trusted bundler starts from the virtual `request.entry` and calls `request.load(id)` for that
+entry and each module. It passes every runtime dependency through `request.resolve(specifier,
+importer)`, which selects the guest SDK and checks callable WASI imports against the contract.
+Resolved IDs are absolute file paths or virtual module IDs. Virtual modules contain JavaScript.
+When `load` returns `undefined` for another file type, use the bundler's normal loader. Forward
+`request.minify` and `request.define` to the bundler and return one closed JavaScript script as text.
+See the [Node test's esbuild adapter](../packages/ts/sdk/test/node.test.mjs).
+
+Pass the same callback as the second argument to `build(config, bundler)` to write artifacts and
+editor declarations. Rust hosts can pass the bytes directly to `tembra::wasm::Engine::load` or
+use [the Rust preparation entry point](rust.md#prepare-a-source-orb-from-rust).
 
 ## Compiled orbs
 
