@@ -328,7 +328,7 @@ dependencies = [
 
 [[package]]
 name = "tembra-contracts"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "heck",
@@ -342,7 +342,7 @@ dependencies = [
 
 [[package]]
 name = "tembra-core"
-version = "0.6.0"
+version = "0.7.0"
 
 [[package]]
 name = "tembra-wasm-http-handler"
