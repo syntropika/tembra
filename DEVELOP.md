@@ -101,6 +101,23 @@ just build-http-handler <http-handler-target-directory>
 The interpreter recipe packages the same `interpreter.wasm` into `packages/ts/engine-node/dist` and
 `packages/ts/engine-wasm/dist/interpreter`. Use reusable cache and target directories.
 
+The Rust `embedded-interpreter` feature includes `crates/executor-wasm/interpreter.wasm` directly
+from the crate source. Release packaging uses that file for npm with `just package-embedded-interpreter`.
+When changing interpreter code or its toolchain, stage any new input files and run
+`just refresh-embedded-interpreter <wasi-sdk> <cache-directory> [<dquickts-checkout>]` with the pinned
+tools. Commit both the rebuilt interpreter and its fingerprint. `just check-embedded-interpreter`
+verifies that the bundled bytes and their tracked inputs still match. The original checked-in file
+came from the `@syntropika/tembra-engine-node@0.7.0` npm archive.
+
+Run both Rust configurations with Cargo. The fixture at `crates/tembra/tests/fixtures/doubler.orb`
+contains its TypeScript entry, WIT contract and JavaScript prepared with the SDK's `bundleOrbPackage`.
+To regenerate it, run `just build-node` and `bun scripts/fixtures/doubler.ts`.
+
+```sh
+cargo test --locked -p tembra --no-default-features --features wasm --test embedded_interpreter
+cargo test --locked -p tembra --no-default-features --features embedded-interpreter --test embedded_interpreter
+```
+
 Runtime acceptance uses real artifacts. Build the engines, interpreter and SDK first. Then run
 every isolated orb suite with an output directory outside the checkout:
 
@@ -135,7 +152,8 @@ Only runs on `main` save the Cargo caches, and only after a pass. Other runs res
 keys match.
 Every build and all acceptance suites still run on cache hits. Quality matrix jobs disable debug information and incremental output to fit hosted runner disks; debug assertions remain enabled. Interpreter cache keys include its
 sources, private ABI and standard bindings, dependencies and pinned toolchains; the build rechecks
-the upstream source revision and WASI SDK archive checksum before packaging identical engine bytes.
+the upstream source revision and WASI SDK archive checksum. Acceptance then packages the
+checked-in interpreter so its tests exercise the exact bytes distributed by Rust and npm.
 The test profile optimizes Cranelift's compiler while retaining debug assertions in Tembra, avoiding
 repeated unoptimized guest compilation in source-Orb tests. New branch commits cancel obsolete
 checks; main and tag validation are not interrupted. Failed acceptance logs are retained as workflow

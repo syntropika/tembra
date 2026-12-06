@@ -36,6 +36,8 @@ deps:
 
 test: build-node build-wasm build-sdk
     cargo test --locked --workspace --all-features
+    cargo test --locked -p tembra --no-default-features --features wasm --test embedded_interpreter
+    cargo test --locked -p tembra-executor-wasm --no-default-features --lib external_interpreter_stays_out_of_the_test_executable
     just test-minimal-host
     just test-native-fixture
     just test-native-rpc
@@ -65,6 +67,19 @@ test-doc:
 # Without a dquickts checkout, the build clones one into the cache and still verifies the pinned revision.
 build-interpreter sdk cache source="" toolchain=nightly:
     bun crates/executor-wasm/guest/build.ts --sdk "$1" --cache "$2" ${3:+--source "$3"} --toolchain "$4" --package
+
+# Validate and package the interpreter shipped in the Rust crate.
+package-embedded-interpreter:
+    bun scripts/embedded-interpreter.ts package
+
+check-embedded-interpreter:
+    bun scripts/embedded-interpreter.ts check
+
+# Rebuild the distributable interpreter with the pinned tools and update its fingerprint.
+refresh-embedded-interpreter sdk cache source="":
+    bun scripts/embedded-interpreter.ts check-sdk "$1"
+    just build-interpreter "$1" "$2" "$3"
+    bun scripts/embedded-interpreter.ts refresh packages/ts/engine-node/dist/interpreter.wasm
 
 # Compile the example Rust provider component; reuse the target directory between runs.
 build-provider target-dir toolchain=nightly:
@@ -317,7 +332,7 @@ test-orb-both-ways:
         exit 1
     fi
 
-check: fmt-check check-ci-parts build-node build-wasm build-sdk
+check: fmt-check check-ci-parts check-embedded-interpreter build-node build-wasm build-sdk
     bun run typecheck
     just lint
     just deps

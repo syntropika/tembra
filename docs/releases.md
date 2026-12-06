@@ -24,7 +24,11 @@ from `tembra-runtime`, the optional contracts module, the Orb macro and the Wasm
 before the facade can resolve from the registry. All local dependencies of publishable Rust
 crates have exact registry versions as well as local paths.
 
-The workflow builds one verified interpreter and shares its Node, browser and React Native assets with the mobile and packaging jobs. Mobile builds download it before packaging; every distributed copy has the same bytes.
+The workflow validates the interpreter checked into `crates/executor-wasm/interpreter.wasm` against
+its input fingerprint and ABI, tests those exact bytes in acceptance, and
+shares those bytes with the Node, browser and React Native packaging jobs. npm packaging checks
+those copies against the Rust crate's interpreter. Cargo includes the bytes in native builds
+when the `embedded-interpreter` feature is enabled.
 
 Every platform builds its Node addon and loads it with Node. The workflow also runs
 the repository quality checks, isolated orb acceptance, Swift tests and Android unit

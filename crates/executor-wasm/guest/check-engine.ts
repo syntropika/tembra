@@ -107,3 +107,12 @@ export async function prepareBrowserEngine(
     bytes: module.byteLength,
   };
 }
+
+/** Package identical interpreter bytes for the Node and browser engines. */
+export async function packageEngine(bytes: Uint8Array): Promise<void> {
+  const packages = path.resolve(import.meta.dir, "../../../packages/ts");
+  await prepareBrowserEngine(bytes, path.join(packages, "engine-wasm/dist/interpreter"));
+  const node = path.join(packages, "engine-node/dist");
+  await mkdir(node, { recursive: true });
+  await writeFile(path.join(node, "interpreter.wasm"), bytes);
+}

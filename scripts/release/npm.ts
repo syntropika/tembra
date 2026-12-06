@@ -37,10 +37,9 @@ export function checkArtifacts(root: string, version: string): void {
     if (!existsSync(path.join(root, "packages/ts", file)))
       throw new Error(`Missing release artifact: ${file}`);
   }
-  const interpreter = readFileSync(
-    path.join(root, "packages/ts/engine-node/dist/interpreter.wasm"),
-  );
+  const interpreter = readFileSync(path.join(root, "crates/executor-wasm/interpreter.wasm"));
   for (const file of [
+    "engine-node/dist/interpreter.wasm",
     "engine-wasm/dist/interpreter/interpreter.wasm",
     "react-native/native/interpreter/tembra/interpreter.wasm",
   ]) {

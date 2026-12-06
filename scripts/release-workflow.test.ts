@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { interpreterFingerprint, readEmbeddedInterpreter } from "./embedded-interpreter.ts";
 import { checkArtifacts } from "./release/npm.ts";
 import { nodePlatforms } from "./release/metadata.ts";
 
@@ -27,9 +28,63 @@ const workflow = Bun.YAML.parse(
   jobs: Record<string, Job>;
 };
 
+test("acceptance exercises the interpreter that the release ships", () => {
+  const quality = Bun.YAML.parse(
+    readFileSync(path.join(root, ".github/workflows/quality.yml"), "utf8"),
+  ) as { jobs: Record<string, Job> };
+  const steps = quality.jobs.acceptance!.steps!;
+  const build = steps.findIndex((step) => step.run?.includes("just build-interpreter"));
+  const packaged = steps.findIndex((step) => step.run === "just package-embedded-interpreter");
+  expect(build).toBeGreaterThanOrEqual(0);
+  expect(packaged).toBeGreaterThan(build);
+  for (const recipe of ["test-wasm-acceptance", "test-mobile-wasm"])
+    expect(steps.findIndex((step) => step.run?.includes(`just ${recipe}`))).toBeGreaterThan(
+      packaged,
+    );
+});
+
+test("bundled interpreter verification rejects changed sources and bytes", () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "tembra-interpreter-stamp-"));
+  try {
+    const guest = path.join(directory, "crates/executor-wasm/guest");
+    const source = path.join(guest, "runtime.ts");
+    const protocol = path.join(guest, "../src/protocol.rs");
+    const asset = path.join(guest, "../interpreter.wasm");
+    const stamp = path.join(guest, "../interpreter.sha256");
+    const bytes = Buffer.from("qualified interpreter");
+    mkdirSync(guest, { recursive: true });
+    mkdirSync(path.dirname(protocol), { recursive: true });
+    writeFileSync(source, "export const version = 1;");
+    writeFileSync(protocol, "const LIMIT: u32 = 1;");
+    writeFileSync(path.join(directory, "justfile"), 'nightly := "nightly-2026-10-15"\n');
+    writeFileSync(
+      path.join(directory, "bun.lock"),
+      '{"packages":{"typescript":["typescript@5.9.3"]}}',
+    );
+    execFileSync("git", ["init", "--quiet"], { cwd: directory });
+    execFileSync("git", ["add", "crates"], { cwd: directory });
+    writeFileSync(asset, bytes);
+    writeFileSync(stamp, interpreterFingerprint(directory, bytes));
+    expect(readEmbeddedInterpreter(directory)).toEqual(bytes);
+
+    writeFileSync(source, "export const version = 2;");
+    expect(() => readEmbeddedInterpreter(directory)).toThrow("build inputs changed");
+    writeFileSync(source, "export const version = 1;");
+    writeFileSync(protocol, "const LIMIT: u32 = 2;");
+    expect(() => readEmbeddedInterpreter(directory)).toThrow("build inputs changed");
+    writeFileSync(protocol, "const LIMIT: u32 = 1;");
+    writeFileSync(asset, "different interpreter");
+    expect(() => readEmbeddedInterpreter(directory)).toThrow("build inputs changed");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("mobile builds consume the shared interpreter before packaging", () => {
   const producer = workflow.jobs.interpreter!;
-  expect(producer.steps!.some((step) => step.run?.includes("just build-interpreter"))).toBe(true);
+  expect(
+    producer.steps!.some((step) => step.run?.includes("just package-embedded-interpreter")),
+  ).toBe(true);
   const upload = producer.steps!.find((step) => step.with?.name === "interpreter")!;
   expect(upload.uses).toStartWith("actions/upload-artifact@");
   for (const directory of [
@@ -131,10 +186,11 @@ test("tag recovery checks the exact tag and main ancestry before version validat
   }
 });
 
-test("release packaging refuses a missing or different mobile interpreter", () => {
+test("release packaging requires the same interpreter for Rust and npm", () => {
   const directory = mkdtempSync(path.join(tmpdir(), "tembra-release-assets-"));
   const packages = path.join(directory, "packages/ts");
   const mobile = path.join(packages, "react-native/native/interpreter/tembra/interpreter.wasm");
+  const embedded = path.join(directory, "crates/executor-wasm/interpreter.wasm");
   try {
     const files = [
       ...nodePlatforms.map((platform) => `engine-node/dist/tembra-${platform}.node`),
@@ -161,6 +217,16 @@ test("release packaging refuses a missing or different mobile interpreter", () =
     }
     expect(() => checkArtifacts(directory, "1.2.3")).toThrow("react-native/native/interpreter");
     mkdirSync(path.dirname(mobile), { recursive: true });
+    writeFileSync(mobile, "qualified interpreter");
+    expect(() => checkArtifacts(directory, "1.2.3")).toThrow(
+      "crates/executor-wasm/interpreter.wasm",
+    );
+    mkdirSync(path.dirname(embedded), { recursive: true });
+    writeFileSync(embedded, "different interpreter");
+    expect(() => checkArtifacts(directory, "1.2.3")).toThrow(
+      "Release interpreter differs: engine-node/dist/interpreter.wasm",
+    );
+    writeFileSync(embedded, "qualified interpreter");
     writeFileSync(mobile, "different interpreter");
     expect(() => checkArtifacts(directory, "1.2.3")).toThrow("Release interpreter differs");
     writeFileSync(mobile, "qualified interpreter");
