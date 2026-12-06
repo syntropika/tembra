@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 description = "Isolated WebAssembly execution over the Tembra host"
 
+[features]
+embedded-interpreter = []
+
 [dependencies]
 tembra = { package = "tembra-runtime", path = "../runtime", version = "=0.7.0", features = [
   "typed-state",

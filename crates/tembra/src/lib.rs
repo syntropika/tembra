@@ -2,6 +2,8 @@
 //!
 //! The default `host` feature runs native Orbs. Enable `wasm` on native targets for
 //! `wasm::Engine`, which loads isolated Orbs as the same `Orb` type.
+//! Enable `embedded-interpreter` to configure the bundled TypeScript interpreter with
+//! `wasm::Engine::embedded_interpreter`.
 //! Enable `contracts` for prepared WIT contracts or `authoring` for WIT parsing and packaging.
 //! Guests use `default-features = false` with `macros` to declare components using `orb`
 //! without linking the host runtime; the feature brings the `wit-bindgen` the generated

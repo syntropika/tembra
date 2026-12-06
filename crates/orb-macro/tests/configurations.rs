@@ -279,7 +279,7 @@ const FACADE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../tembra/Cargo.toml"
 
 /// Public features select targets, dependencies or tools rather than ordinary host capabilities.
 #[test]
-fn the_facade_has_six_public_dependency_and_tooling_features() {
+fn the_facade_has_seven_public_dependency_and_tooling_features() {
     let manifest: toml::Table = std::fs::read_to_string(FACADE).unwrap().parse().unwrap();
     let features = manifest["features"].as_table().unwrap();
     let names = features
@@ -289,7 +289,15 @@ fn the_facade_has_six_public_dependency_and_tooling_features() {
         .collect::<Vec<_>>();
     assert_eq!(
         names,
-        ["authoring", "contracts", "host", "macros", "rpc", "wasm"]
+        [
+            "authoring",
+            "contracts",
+            "embedded-interpreter",
+            "host",
+            "macros",
+            "rpc",
+            "wasm",
+        ]
     );
     assert_eq!(
         features["default"].as_array().unwrap(),
@@ -330,7 +338,7 @@ fn the_facade_checks_with_each_feature_alone() {
 #[test]
 #[ignore = "runs cargo on the facade: just test-configurations"]
 fn the_facade_checks_for_wasm32_with_macros() {
-    let failed = ["macros", "macros,host"]
+    let failed = ["macros", "macros,host", "macros,embedded-interpreter"]
         .into_iter()
         .filter_map(|features| {
             check_facade(features, &["--target", "wasm32-unknown-unknown"]).err()

@@ -153,6 +153,9 @@ jobs:
             tar -xzf "$RUNNER_TEMP/wasi-sdk.tar.gz" -C "$RUNNER_TEMP"
           fi
           just build-interpreter "$RUNNER_TEMP/wasi-sdk-34.0-x86_64-linux" "$RUNNER_TEMP/interpreter"
+      - name: Package the interpreter shipped by Rust and npm for acceptance
+        if: hashFiles('crates/executor-wasm/interpreter.wasm') != ''
+        run: just package-embedded-interpreter
       - run: just build-sdk
       - run: just check-stream-adapter "$RUNNER_TEMP/stream-adapter"
       - run: just build-provider "$RUNNER_TEMP/provider"

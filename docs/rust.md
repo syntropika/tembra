@@ -8,16 +8,17 @@ The default build contains the native host only; it does not compile Wasmtime, T
 tembra = "0.3.0"
 ```
 
-The facade has six public features:
+The facade has seven public features:
 
-| Feature     | Purpose                                                                                   |
-| ----------- | ----------------------------------------------------------------------------------------- |
-| `host`      | Native host execution; enabled by default                                                 |
-| `macros`    | Rust Orb declarations and generated WIT bindings                                          |
-| `contracts` | Prepared contract model through `tembra::contracts`                                       |
-| `authoring` | WIT parsing, component verification and artifact packaging                                |
-| `wasm`      | Isolated native Wasmtime execution through `tembra::wasm`; enables `host` and `contracts` |
-| `rpc`       | Native RPC transport; enables `host`                                                      |
+| Feature                | Purpose                                                                                   |
+| ---------------------- | ----------------------------------------------------------------------------------------- |
+| `host`                 | Native host execution; enabled by default                                                 |
+| `macros`               | Rust Orb declarations and generated WIT bindings                                          |
+| `contracts`            | Prepared contract model through `tembra::contracts`                                       |
+| `authoring`            | WIT parsing, component verification and artifact packaging                                |
+| `wasm`                 | Isolated native Wasmtime execution through `tembra::wasm`; enables `host` and `contracts` |
+| `embedded-interpreter` | Bundled TypeScript interpreter for native hosts; enables `wasm`                           |
+| `rpc`                  | Native RPC transport; enables `host`                                                      |
 
 Hooks, managed subscriptions and method access policies are standard host capabilities.
 Telemetry is available in the SDK but records only when `HostOptions.telemetry` is set.
@@ -30,7 +31,7 @@ browser applications execute isolated Orbs through the TypeScript SDK.
 
 Removing the `hooks`, `subscriptions`, `views` and `telemetry` Cargo features is a breaking
 manifest change. Remove those four names from dependency feature lists and build commands.
-Keep any of the six features above that the application uses. Existing hook declarations,
+Keep the features above that the application uses. Existing hook declarations,
 subscriptions and access policies continue to work with `host` alone. Enabling telemetry
 still requires the runtime option; removing its Cargo flag does not start recording.
 
@@ -215,6 +216,17 @@ host.reload(vec![engine.load_package(&revised_package_bytes, install())?], 5_000
 A source package includes a prepared JavaScript `bundle`, which dquickts executes directly.
 A component package uses the native component executor and does not require the interpreter.
 Use `OrbPackage::decode` to inspect the manifest and read any declared asset with `asset(path)`.
+
+To load prepared TypeScript packages without shipping a separate Wasm file, enable
+`embedded-interpreter` and configure the engine with the bundled interpreter:
+
+```rust,ignore
+let engine = Engine::new(Limits::default())?.embedded_interpreter()?;
+host.install(vec![engine.load_package(&package_bytes, Install::default())?])?;
+```
+
+The bundled interpreter matches the npm engine assets for the same release. The feature is
+disabled by default. Hosts can supply their own interpreter with `Engine::interpreter(bytes)`.
 
 ## Serve incoming HTTP
 

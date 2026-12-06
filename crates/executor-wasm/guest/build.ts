@@ -4,7 +4,7 @@ import { copyFile, lstat, mkdir, readFile, readdir, readlink, writeFile } from "
 import path from "node:path";
 import { parseArgs } from "node:util";
 import ts from "typescript";
-import { checkEngine, prepareBrowserEngine } from "./check-engine.ts";
+import { checkEngine, packageEngine } from "./check-engine.ts";
 import * as abi from "../../../packages/ts/sdk/src/interpreter/abi.ts";
 import {
   METHODS,
@@ -195,12 +195,7 @@ const manifest = {
   sdk: execFileSync(path.join(sdk, "bin/clang"), ["--version"], { encoding: "utf8" }),
 };
 await writeFile(path.join(cache, "engine.json"), JSON.stringify(manifest, null, 2) + "\n");
-if (values.package) {
-  const packages = path.resolve(root, "../../../packages/ts");
-  await mkdir(path.join(packages, "engine-node/dist"), { recursive: true });
-  await copyFile(destination, path.join(packages, "engine-node/dist/interpreter.wasm"));
-  await prepareBrowserEngine(bytes, path.join(packages, "engine-wasm/dist/interpreter"));
-}
+if (values.package) await packageEngine(bytes);
 console.log(JSON.stringify({ module: destination, ...manifest }));
 
 /** Stop the build when a tool fails, retaining the compiler's own diagnostic. */

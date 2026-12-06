@@ -305,6 +305,12 @@ impl Engine {
         Ok(self)
     }
 
+    /// Compile the bundled TypeScript interpreter for this engine using the private ABI checks.
+    #[cfg(feature = "embedded-interpreter")]
+    pub fn embedded_interpreter(self) -> Result<Self> {
+        self.interpreter(include_bytes!("../interpreter.wasm"))
+    }
+
     /// Reuse live compiled code while fresh Stores retain all mutable state and permissions.
     pub(crate) fn compiled(&self, bytes: &[u8]) -> Result<Arc<Component>> {
         let key: [u8; 32] = Sha256::digest(bytes).into();
@@ -404,6 +410,24 @@ mod tests {
             assert!(engine.clone().interpreter(bytes).is_err());
         }
         assert!(engine.interpreter.is_none());
+    }
+
+    #[cfg(not(feature = "embedded-interpreter"))]
+    #[test]
+    fn external_interpreter_stays_out_of_the_test_executable() {
+        let bytes =
+            std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/interpreter.wasm")).unwrap();
+        let executable = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        assert!(
+            !executable
+                .windows(bytes.len())
+                .any(|window| window == bytes),
+            "the interpreter is embedded without the feature"
+        );
+        Engine::new(Limits::default())
+            .unwrap()
+            .interpreter(&bytes)
+            .unwrap();
     }
 
     #[test]

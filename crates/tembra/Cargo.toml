@@ -54,6 +54,7 @@ contracts = ["dep:tembra-contracts"]
 authoring = ["contracts", "tembra-contracts/authoring"]
 # Native Wasmtime execution is optional and never compiled into the browser target.
 wasm = ["host", "contracts", "dep:tembra-executor-wasm", "tembra-runtime/typed-state"]
+embedded-interpreter = ["wasm", "tembra-executor-wasm/embedded-interpreter"]
 rpc = ["host", "tembra-runtime/rpc"]
 
 [dependencies]
