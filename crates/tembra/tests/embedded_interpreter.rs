@@ -12,12 +12,8 @@ fn a_new_engine_requires_explicit_interpreter_configuration() {
         .load_package(DOUBLER, Install::default())
         .err()
         .expect("a source Orb needs an interpreter");
-    assert!(
-        error
-            .to_string()
-            .contains("source Orbs require a configured interpreter"),
-        "{error}"
-    );
+    assert_eq!(error.code, tembra::Code::Unavailable);
+    assert_eq!(error.reason, "wasm_executor");
     // A caller-supplied core module must still export the private interpreter ABI.
     let error = engine
         .interpreter(b"\0asm\x01\0\0\0")
