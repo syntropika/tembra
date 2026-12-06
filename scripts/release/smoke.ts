@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { packOrbFixture } from "../fixtures/orb-package.ts";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -149,6 +150,26 @@ const built: { relay: string; arithmetic: string } = JSON.parse(
   readFileSync(path.join(artifacts, "artifacts.json"), "utf8"),
 );
 
+// Verify package-local source preparation in the same minimal npm installation.
+const packagedSource = path.join(artifacts, "relay.orb");
+writeFileSync(
+  packagedSource,
+  packOrbFixture(
+    {
+      formatVersion: 1,
+      name: "smoke",
+      apiVersion: 1,
+      kind: "source",
+      entry: "relay.ts",
+      wit: { entry: "contract.wit", world: "relay-provider" },
+    },
+    [
+      ["relay.ts", readFileSync(path.join(directory, "orb/relay.ts"))],
+      ["contract.wit", readFileSync(path.join(directory, "orb/contract.wit"))],
+    ],
+  ),
+);
+
 // Every published SDK entry must resolve to generated declarations under ordinary NodeNext rules.
 const sdk: { exports: Record<string, unknown> } = JSON.parse(
   readFileSync(path.join(directory, "node_modules/@syntropika/tembra-sdk/package.json"), "utf8"),
@@ -164,12 +185,13 @@ writeFileSync(
   `import { readFileSync } from "node:fs";
 ${entries}
 import { TembraError } from "@syntropika/tembra-sdk";
-import { createHost as nodeHost } from "@syntropika/tembra-sdk/node";
+import { createHost as nodeHost, loadOrbPackage } from "@syntropika/tembra-sdk/node";
 import init from "@syntropika/tembra-engine-wasm";
 import { interpreterURL } from "@syntropika/tembra-engine-wasm/assets";
 
-const [relayFile, arithmeticFile] = process.argv.slice(2);
-if (!relayFile || !arithmeticFile) throw new Error("Usage: consumer <relay.wasm> <arithmetic.wasm>");
+const [relayFile, arithmeticFile, packageFile] = process.argv.slice(2);
+if (!relayFile || !arithmeticFile || !packageFile)
+  throw new Error("Usage: consumer <relay.wasm> <arithmetic.wasm> <relay.orb>");
 
 const interpreter = interpreterURL();
 if (interpreter.href !== import.meta.resolve("@syntropika/tembra-engine-wasm/interpreter"))
@@ -212,19 +234,20 @@ for (const [label, create] of [
 const host = nodeHost();
 try {
   await host.load(arithmeticFile);
-  await host.load(relayFile, {
-    requires: { "example:integrated/arithmetic@1.0.0": { orb: "arithmetic", apiVersion: 1 } },
-  });
+  const requires = { "example:integrated/arithmetic@1.0.0": { orb: "arithmetic", apiVersion: 1 } };
+  await host.load(relayFile, { requires });
   const arithmetic = await host.get("arithmetic::example:integrated/arithmetic@1.0.0", "main");
   if ((await arithmetic.double(21)) !== 42) throw new Error("Compiled provider failed");
   const relay = await host.get("smoke::example:integrated/relay@1.0.0", "main");
   if ((await relay.quadruple(5)) !== 20) throw new Error("Isolated source Orb failed");
+  await host.reload([await loadOrbPackage(packageFile, { requires })]);
+  if ((await relay.quadruple(6)) !== 24) throw new Error("Isolated Orb ZIP failed");
   relay.release();
   arithmetic.release();
 } finally {
   await host.close();
 }
-console.log("Packed trusted, isolated source and compiled Orbs passed");
+console.log("Packed trusted, isolated source, compiled and ZIP Orbs passed");
 `,
 );
 writeFileSync(
@@ -287,7 +310,7 @@ execFileSync(
   },
 );
 // Node runs the compiled JavaScript; Bun keeps its supported source condition.
-const inputs = [built.relay, built.arithmetic];
+const inputs = [built.relay, built.arithmetic, packagedSource];
 execFileSync("node", [path.join(directory, "build/consumer.js"), ...inputs], {
   cwd: directory,
   stdio: "inherit",

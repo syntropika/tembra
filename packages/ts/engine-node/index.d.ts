@@ -15,6 +15,17 @@ export class NodeArtifact {
   request(packet: string): string;
 }
 
+/** The shared native ZIP reader for the SDK's Orb package loader. */
+export class OrbPackage {
+  constructor(bytes: Uint8Array);
+  static archiveLimit(): number;
+  manifest(): string;
+  hasFile(name: string): boolean;
+  file(name: string): Buffer | null;
+  contract(): NodeContract;
+  artifact(): Buffer;
+}
+
 /** Resolved WIT used by optional sandbox platform adapters. */
 export class NodeContract {
   constructor(directory: string, world?: string);

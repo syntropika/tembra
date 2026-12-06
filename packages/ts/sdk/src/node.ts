@@ -1,6 +1,4 @@
 import { createRequire } from "node:module";
-import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { orb } from "./authoring/orb.ts";
 import { readFile } from "node:fs/promises";
 import { isolate, type AdaptedHostOptions } from "#tembra-adapters";
@@ -8,6 +6,15 @@ import { NodeExecution, type InterpreterOptions } from "./interpreter/node.ts";
 import type { HostOptions } from "./authoring/types.ts";
 import type { KernelPort } from "./bridge/kernel.ts";
 import { Host } from "./host.ts";
+
+import { loadOrbPackage, orbLocation } from "./package/load.ts";
+
+export {
+  bundleOrbPackage,
+  loadOrbPackage,
+  type OrbPackage,
+  type OrbPackageManifest,
+} from "./package/load.ts";
 
 export type NodeHostOptions = Omit<HostOptions, "kernel"> & {
   kernel?: KernelPort;
@@ -33,14 +40,10 @@ export function createHost(options: NodeHostOptions = {}): Host {
     load:
       options.load ??
       (async (location, registration) => {
-        const url =
-          location instanceof URL
-            ? location
-            : /^[a-z]+:/i.test(location)
-              ? new URL(location)
-              : pathToFileURL(path.resolve(location));
+        const url = orbLocation(location);
+        if (url.pathname.endsWith(".orb")) return loadOrbPackage(url, registration);
         if (!url.pathname.endsWith(".wasm"))
-          throw new Error("Orb loading requires a built .wasm artifact");
+          throw new Error("Orb loading requires a .orb package or a built .wasm artifact");
         let source: Uint8Array;
         if (url.protocol === "file:") source = new Uint8Array(await readFile(url));
         else {

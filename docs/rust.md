@@ -196,6 +196,26 @@ other orbs, see [the Rust WIT resource example](../examples/rust-orb-wit-resourc
 same artifact runs in browsers through an adapter the application's build prepares from it, see
 [browser preparation](tooling.md#prepare-a-compiled-orb-for-browsers).
 
+## Orb distribution packages
+
+The `wasm` feature also supports the [.orb ZIP format](typescript.md#orb-distribution-packages).
+Read the package bytes and pass them to `Engine::load_package` with the same installation options
+as `Engine::load`.
+
+```rust,ignore
+use tembra::wasm::{Engine, Install, Limits};
+
+let engine = Engine::new(Limits::default())?.interpreter(&interpreter_bytes)?;
+let install = || Install::default().requires("example:integrated/arithmetic@1.0.0", "arithmetic", 1);
+host.install(vec![engine.load_package(&package_bytes, install())?])?;
+host.reload(vec![engine.load_package(&revised_package_bytes, install())?], 5_000)
+    .await?;
+```
+
+A source package includes a prepared JavaScript `bundle`, which dquickts executes directly.
+A component package uses the native component executor and does not require the interpreter.
+Use `OrbPackage::decode` to inspect the manifest and read any declared asset with `asset(path)`.
+
 ## Serve incoming HTTP
 
 A compiled component can export the standard `wasi:http/handler@0.3.0` interface. The application

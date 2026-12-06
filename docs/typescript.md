@@ -76,8 +76,8 @@ isolated orbs. Keep runtime validation in the orb even when application code sup
 ## Isolated orbs
 
 Orbs declared with `orb()` in application code are trusted. Their callbacks run in the host's
-JavaScript runtime. To run an orb isolated in WebAssembly, [build](tooling.md) it into a `.wasm`
-artifact and install that artifact:
+JavaScript runtime. To isolate an Orb, install an [.orb package](#orb-distribution-packages) in
+the Node host or [build](tooling.md) a `.wasm` artifact for the existing runtime loaders.
 
 ```ts
 import { readFile } from "node:fs/promises";
@@ -98,9 +98,9 @@ const artifact = new Uint8Array(await readFile("revised.wasm"));
 await host.reload([{ artifact, requires }]);
 ```
 
-The default `host.load(location, { requires, grants, cli })` loader accepts only `.wasm` artifacts.
-It reads `file:` locations and fetches other URLs. The artifact supplies
-the orb name, API version and WIT contract. The installer supplies the rest:
+The Node host accepts `.orb` packages and `.wasm` artifacts through `host.load`. It reads local
+paths and `file:` URLs and fetches remote URLs. The Orb supplies its name, API version and WIT
+contract. The installer supplies the rest:
 
 - `requires` maps each WIT import to an installed orb and API version.
 - `grants` gives this orb access to registered providers. Providers alone grant nothing.
@@ -303,6 +303,53 @@ from cleanup callbacks are refused. A declared dependency has its factory scope'
 instead. Plain compiled WIT imports select the default `main` instance. A compiled Orb can select
 keys through a [typed WIT reference view](tooling.md#keyed-dependency-references), with the same
 root ownership and admission rules.
+
+## Orb distribution packages
+
+An `.orb` is a ZIP with an `orb.json` manifest at the root.
+
+```json
+{
+  "formatVersion": 1,
+  "name": "calculator",
+  "apiVersion": 1,
+  "kind": "source",
+  "entry": "src/orb.ts",
+  "wit": { "entry": "wit/calculator.wit", "world": "calculator" },
+  "assets": ["data/settings.json"]
+}
+```
+
+- `source` uses a JS or TS entry that exports the Orb as its default export. Node can prepare
+  this entry at load time. Include relative modules in the ZIP and use `wit` to declare imports
+  and exports. The loader resolves local WIT dependencies from `deps/` beside the WIT entry.
+- `component` uses a `.wasm` entry. A raw component needs `wit`. An existing Tembra component
+  artifact carries its own contract and identity, so omit `wit` and use the same name and API
+  version in the manifest.
+- `assets` lists optional files. The loader exposes a copy through `readAsset(path)`.
+  Source Orbs can import a declared file as bytes using a specifier such as
+  `orb:asset/data/settings.json`. Component applications can supply assets through their own
+  providers and grants.
+
+ZIP paths are relative and use forward slashes. The loader checks entry types, paths, checksums
+and sizes before preparing the Orb. It accepts stored and deflated entries, up to 4,096 entries,
+64 MiB compressed and 128 MiB unpacked. Dependencies and capabilities are still granted by the
+host through the standard installation options.
+
+```ts
+import { createHost, loadOrbPackage } from "@syntropika/tembra-sdk/node";
+
+const host = createHost();
+await host.load("arithmetic.orb");
+const requires = { "example:integrated/arithmetic@1.0.0": { orb: "arithmetic", apiVersion: 1 } };
+await host.load("calculator.orb", { requires });
+await host.reload([await loadOrbPackage("calculator-next.orb", { requires })]);
+```
+
+For Rust distribution, run `bundleOrbPackage(bytes)` from the same SDK entry point during
+packaging. Add the returned JavaScript to the ZIP and set `bundle` to its relative `.js` path.
+Both hosts load that bundle directly with the reusable dquickts interpreter. No per-plugin
+Wasm file is needed. See [installation from Rust](rust.md#orb-distribution-packages).
 
 ## Incoming HTTP
 

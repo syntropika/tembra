@@ -64,6 +64,8 @@ tokio-rustls = { version = "0.26", default-features = false, features = [
 ] }
 webpki-roots = "1"
 url = "2.5"
+tempfile = "3"
+zip = { version = "=9.3.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [build-dependencies]
 tembra-contracts = { workspace = true, default-features = false }
@@ -78,7 +80,6 @@ libc = "0.2"
 
 [dev-dependencies]
 tembra = { package = "tembra-runtime", path = "../runtime", features = ["rpc"] }
-tempfile = "3"
 wat = "=1.263.0"
 wit-component = { version = "=0.261.0", features = ["dummy-module"] }
 wit-parser = "=0.261.0"

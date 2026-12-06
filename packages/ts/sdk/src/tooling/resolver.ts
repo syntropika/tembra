@@ -3,33 +3,10 @@ import fs from "node:fs";
 import { readFile } from "node:fs/promises";
 import { builtinModules } from "node:module";
 import path from "node:path";
-import ts from "typescript";
 
-import { METHODS, RESOURCES } from "../interpreter/standard.ts";
-import { resourceClassName } from "../interpreter/standard-codec.ts";
+import { checkModuleNames } from "./source-syntax.ts";
 import type { BuildTarget } from "./types.ts";
-
-/** Interfaces with generated standard WASI source bindings. */
-export const STANDARD_INTERFACES: ReadonlySet<string> = new Set([
-  ...METHODS.map((method) => method.interface),
-  ...RESOURCES.map((name) => name.split("#")[0]!),
-]);
-
-/** Re-export the interpreter's generated module for one imported standard interface. */
-function standardModule(contract: string): string {
-  const names = new Set(
-    METHODS.filter((method) => method.interface === contract && method.resource === undefined).map(
-      (method) => method.name,
-    ),
-  );
-  for (const name of RESOURCES)
-    if (name.startsWith(`${contract}#`)) names.add(resourceClassName(name));
-  return [
-    `const module = globalThis.__tembraStandard[${JSON.stringify(contract)}];`,
-    `if (!module) throw new Error(${JSON.stringify(`The Orb contract does not import ${contract}`)});`,
-    ...[...names].map((name) => `export const ${name} = module.${name};`),
-  ].join("\n");
-}
+import { checkStandardImport, standardModule } from "./standard-module.ts";
 
 /** Resolve and bundle dependencies under the selected runtime rules. */
 export function resolver(
@@ -58,10 +35,7 @@ export function resolver(
         loader: "js",
       }));
       builder.onResolve({ filter: /^wasi:/ }, (request) => {
-        if (!imports.has(request.path))
-          throw new Error(`${request.importer}: the Orb contract does not import ${request.path}`);
-        if (!STANDARD_INTERFACES.has(request.path))
-          throw new Error(`${request.importer}: ${request.path} has no source binding yet`);
+        checkStandardImport(imports, request.path, request.importer);
         return { path: request.path, namespace: "tembra-standard" };
       });
       builder.onLoad({ filter: /.*/, namespace: "tembra-standard" }, (request) => ({
@@ -88,23 +62,7 @@ export function resolver(
       });
       builder.onLoad({ filter: /\.[cm]?[jt]sx?$/ }, async (request) => {
         const source = await readFile(request.path, "utf8");
-        const parsed = ts.createSourceFile(request.path, source, ts.ScriptTarget.Latest, true);
-        /** Reject browser and Node facilities absent from the embedded runtime. */
-        function check(node: ts.Node): void {
-          if (
-            ts.isCallExpression(node) &&
-            (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-              (ts.isIdentifier(node.expression) && node.expression.text === "require"))
-          ) {
-            const argument = node.arguments[0];
-            if (!argument || !ts.isStringLiteralLike(argument))
-              throw new Error(
-                `${request.path}: dynamic module names must be resolved before publishing an orb`,
-              );
-          }
-          ts.forEachChild(node, check);
-        }
-        check(parsed);
+        checkModuleNames(request.path, source);
         return undefined;
       });
     },

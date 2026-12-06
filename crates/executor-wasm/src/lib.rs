@@ -12,6 +12,7 @@ mod http;
 pub mod ingress;
 mod install;
 mod io;
+mod package;
 mod port;
 mod protocol;
 mod providers;
@@ -26,6 +27,7 @@ mod codegen;
 
 pub use engine::{Engine, Limits, LogRecord};
 pub use install::{Cli, Input, Install, Output, ReaderFactory, WriterFactory};
+pub use package::{OrbPackage, OrbPackageKind, OrbPackageManifest, OrbPackageWit};
 #[doc(hidden)]
 pub use port::{InterpreterPort, PortEvent, PortEvents, PortReply, PortTicket};
 pub use providers::{
