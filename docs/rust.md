@@ -216,6 +216,9 @@ host.reload(vec![engine.load_package(&revised_package_bytes, install())?], 5_000
 A source package includes a prepared JavaScript `bundle`, which dquickts executes directly.
 A component package uses the native component executor and does not require the interpreter.
 Use `OrbPackage::decode` to inspect the manifest and read any declared asset with `asset(path)`.
+`OrbPackage::wit_files()` borrows the original bytes of the `.wit` files that `contract()` stages for resolution.
+It yields paths relative to the directory of `wit.entry`, including sibling files and `deps/`.
+When the manifest omits `wit`, the iterator is empty.
 
 To load prepared TypeScript packages without shipping a separate Wasm file, enable
 `embedded-interpreter` and configure the engine with the bundled interpreter:

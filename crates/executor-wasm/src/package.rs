@@ -95,6 +95,21 @@ impl OrbPackage {
             .flatten()
     }
 
+    /// Borrow the original `.wit` bytes that [`Self::contract`] stages for resolution.
+    /// Paths are relative to the directory of `wit.entry` and include siblings and `deps/`.
+    /// The iterator is empty when the manifest omits `wit`.
+    pub fn wit_files(&self) -> impl Iterator<Item = (&str, &[u8])> {
+        self.manifest.wit.iter().flat_map(|wit| {
+            let prefix = wit.entry.rfind('/').map_or("", |end| &wit.entry[..=end]);
+            self.files.iter().filter_map(move |(file, bytes)| {
+                let relative = file.strip_prefix(prefix)?;
+                (relative.ends_with(".wit")
+                    && (!relative.contains('/') || relative.starts_with("deps/")))
+                .then_some((relative, bytes.as_slice()))
+            })
+        })
+    }
+
     /// Require every named member and check the shape of the selected implementation.
     fn check_manifest(&self) -> Result<()> {
         let manifest = &self.manifest;
@@ -168,19 +183,7 @@ impl OrbPackage {
             .map_err(failure);
         };
         let directory = tempfile::tempdir().map_err(failure)?;
-        let prefix = wit
-            .entry
-            .rsplit_once('/')
-            .map_or("", |(parent, _)| &wit.entry[..parent.len() + 1]);
-        for (file, bytes) in &self.files {
-            let Some(relative) = file.strip_prefix(prefix) else {
-                continue;
-            };
-            if !relative.ends_with(".wit")
-                || (relative.contains('/') && !relative.starts_with("deps/"))
-            {
-                continue;
-            }
+        for (relative, bytes) in self.wit_files() {
             let destination = directory.path().join(relative);
             fs::create_dir_all(destination.parent().unwrap()).map_err(failure)?;
             OpenOptions::new()
