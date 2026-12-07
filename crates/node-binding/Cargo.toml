@@ -19,8 +19,8 @@ napi = { version = "=3.14.2", default-features = false, features = [
 napi-derive = "=3.6.12"
 tembra-bridge.workspace = true
 tembra-contracts.workspace = true
-tembra-executor-wasm = { path = "../executor-wasm", version = "=0.8.0" }
-tembra = { package = "tembra-runtime", path = "../runtime", version = "=0.8.0" }
+tembra-executor-wasm = { path = "../executor-wasm", version = "=0.9.0" }
+tembra = { package = "tembra-runtime", path = "../runtime", version = "=0.9.0" }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 # Browser component preparation (build time only): exact component import names and
