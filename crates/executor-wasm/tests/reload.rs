@@ -3,6 +3,7 @@ mod support;
 use futures::{FutureExt, channel::oneshot, executor::LocalPool, task::LocalSpawnExt};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     io::{Cursor, Write},
     rc::Rc,
 };
@@ -29,6 +30,82 @@ fn source_package(bundle: &str) -> Vec<u8> {
         ("contract.wit", include_bytes!("../../../packages/ts/sdk/test/fixtures/wasm-orb/contract.wit")),
         ("orb.js", bundle.as_bytes()),
     ])
+}
+
+#[test]
+fn a_package_exposes_the_wit_tree_used_to_resolve_its_contract() {
+    let entry = b"package test:archive;\r\nworld plugin {\r\n  import test:flat/tools;\r\n  import test:nested/types;\r\n  export greeting;\r\n}\r\n";
+    let sibling = b"interface greeting { hello: func(); }\n";
+    let flat_dependency = b"package test:flat; interface tools {}\n";
+    let directory_dependency = b"package test:nested; interface types {}\n";
+    let bytes = package(&[
+        (
+            "orb.json",
+            br#"{"formatVersion":1,"name":"archive","apiVersion":1,"kind":"source",
+            "entry":"orb.js","wit":{"entry":"contracts/plugin.wit","world":"plugin"}}"#,
+        ),
+        ("orb.js", b""),
+        ("contracts/plugin.wit", entry),
+        ("contracts/greeting.wit", sibling),
+        ("contracts/deps/flat.wit", flat_dependency),
+        ("contracts/deps/nested/types.wit", directory_dependency),
+        ("contracts/deps/unrelated.txt", b"excluded"),
+        ("contracts/other/invalid.wit", b"excluded"),
+        ("contracts-other/invalid.wit", b"excluded"),
+        ("invalid.wit", b"excluded"),
+    ]);
+    let package = OrbPackage::decode(&bytes).unwrap();
+    assert_eq!(
+        package.wit_files().collect::<BTreeMap<_, _>>(),
+        BTreeMap::from([
+            ("deps/flat.wit", flat_dependency.as_slice()),
+            ("deps/nested/types.wit", directory_dependency.as_slice()),
+            ("greeting.wit", sibling.as_slice()),
+            ("plugin.wit", entry.as_slice()),
+        ]),
+    );
+    assert_eq!(package.contract().unwrap().world(), "plugin");
+}
+
+#[test]
+fn a_package_exposes_root_wit_even_when_its_contract_cannot_resolve() {
+    let entry = b"package test:archive; world plugin { import test:missing/tools; }";
+    let sibling = b"interface greeting { hello: func(); }\n";
+    let bytes = package(&[
+        (
+            "orb.json",
+            br#"{"formatVersion":1,"name":"archive","apiVersion":1,"kind":"source",
+            "entry":"orb.js","wit":{"entry":"plugin.wit"}}"#,
+        ),
+        ("orb.js", b""),
+        ("plugin.wit", entry),
+        ("greeting.wit", sibling),
+        ("other/excluded.wit", b"excluded"),
+    ]);
+    let package = OrbPackage::decode(&bytes).unwrap();
+    assert_eq!(
+        package.wit_files().collect::<BTreeMap<_, _>>(),
+        BTreeMap::from([
+            ("greeting.wit", sibling.as_slice()),
+            ("plugin.wit", entry.as_slice()),
+        ]),
+    );
+    assert!(matches!(package.contract(), Err(error) if error.to_string().contains("test:missing")));
+}
+
+#[test]
+fn a_package_without_declared_wit_exposes_no_wit_files() {
+    let bytes = package(&[
+        (
+            "orb.json",
+            br#"{"formatVersion":1,"name":"archive","apiVersion":1,"kind":"source","entry":"orb.js"}"#,
+        ),
+        ("orb.js", b""),
+        ("unused.wit", b"excluded"),
+    ]);
+    let package = OrbPackage::decode(&bytes).unwrap();
+    assert!(package.wit_files().next().is_none());
+    assert_eq!(package.contract().unwrap().world(), "empty");
 }
 
 /// Check declared assets and a raw component package without external fixtures.
