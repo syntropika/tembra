@@ -341,7 +341,7 @@ jobs:
         with:
           bun-version: 1.4.3
       - run: bun install --frozen-lockfile
-      - run: cargo install wasm-bindgen-cli --locked --version 0.2.129
+      - run: cargo install wasm-bindgen-cli --locked --version 0.2.130
       - run: bun run --cwd packages/ts/engine-wasm build
       - run: cargo install just --version 1.21.0 --locked
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4

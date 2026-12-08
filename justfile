@@ -342,7 +342,7 @@ check: fmt-check check-ci-parts check-embedded-interpreter build-node build-wasm
 
 install-tools:
     cargo install --locked cargo-machete --version 0.9.2
-    cargo install --locked wasm-bindgen-cli --version 0.2.129
+    cargo install --locked wasm-bindgen-cli --version 0.2.130
     cargo install --locked wasm-component-ld --version 0.5.31
     just _install-git-cliff
 
