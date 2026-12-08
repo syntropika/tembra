@@ -106,10 +106,7 @@ mod tests {
             call(&mut pool, &host, &shelf, "alice", "rows", json!([])),
             json!(3)
         );
-        assert_eq!(
-            logged(),
-            ["open db at [] of host", "open cache, 3 rows"]
-        );
+        assert_eq!(logged(), ["open db at [] of host", "open cache, 3 rows"]);
         shelf.release().unwrap();
         pool.run_until(host.close()).unwrap();
         assert_eq!(logged(), ["close cache, 6 rows", "close db, 6 rows"]);

@@ -11,9 +11,7 @@ description = "Isolated WebAssembly execution over the Tembra host"
 embedded-interpreter = []
 
 [dependencies]
-tembra = { package = "tembra-runtime", path = "../runtime", version = "=0.10.1", features = [
-  "typed-state",
-] }
+tembra = { package = "tembra-runtime", path = "../runtime", version = "=0.10.1" }
 tembra-contracts.workspace = true
 serde.workspace = true
 serde_json.workspace = true

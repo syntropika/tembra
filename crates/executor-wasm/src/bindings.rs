@@ -11,8 +11,8 @@ use std::{
     rc::{Rc, Weak},
 };
 use tembra::{
-    AcquisitionOptions, Cancellation, Context, Declaration, Reference, Resource, ResourceSignal,
-    Result, State,
+    AcquisitionOptions, Cancellation, Context, Declaration, InternalState, Reference, Resource,
+    ResourceSignal, Result, State, StateContract, WitState,
 };
 
 mod operations;
@@ -92,11 +92,38 @@ struct Handles {
     hooks: RefCell<BTreeMap<u32, BoundHook>>,
 }
 
-/// A state handle keeps its checked wire codec beside the native retained value.
+/// A state handle: WIT state, checked by its service's contract, or internal state, which the
+/// guest's own rule checks.
 #[derive(Clone)]
-struct StateHandle {
-    state: State<Value>,
-    contract: Option<tembra::TypedStateContract>,
+enum StateHandle {
+    Wit(State<WireState>),
+    Internal(InternalState<Value>),
+}
+
+/// The canonical WIT value of a component's state. The guest owns the author's rule; the
+/// contract checks the WIT shape of each value.
+pub(crate) struct WireState(Value);
+
+impl WitState for WireState {
+    fn encode(&self) -> Result<Value> {
+        Ok(self.0.clone())
+    }
+
+    fn decode(value: Value) -> Result<Self> {
+        Ok(Self(value))
+    }
+
+    fn duplicate(&self) -> Self {
+        Self(self.0.clone())
+    }
+
+    fn normalize(&mut self, _: &StateContract) -> Result<()> {
+        Ok(())
+    }
+
+    fn validate(&self, contract: &StateContract) -> Result<()> {
+        contract.validate(&self.0)
+    }
 }
 
 impl Handles {

@@ -35,7 +35,7 @@ path = "../../examples/rust/composition.rs"
 [[example]]
 name = "rpc"
 path = "../../examples/rust/rpc.rs"
-required-features = ["rpc", "authoring", "typed-state"]
+required-features = ["rpc", "authoring"]
 
 [[example]]
 name = "wasm"
@@ -45,16 +45,15 @@ required-features = ["wasm"]
 [features]
 default = ["host"]
 host = ["dep:tembra-runtime"]
-typed-state = ["tembra-runtime?/typed-state"]
 # Guest crates enable macros without linking the application's host implementation. The feature
 # brings the wit-bindgen the generated bindings use: the macro follows the rules of one version,
 # so the facade picks it, not the guest.
-macros = ["dep:tembra-orb-macro", "dep:wit-bindgen", "typed-state"]
+macros = ["dep:tembra-orb-macro", "dep:wit-bindgen"]
 contracts = ["dep:tembra-contracts"]
 # WIT parsing and artifact packaging are build-time tools, separate from prepared contracts.
 authoring = ["contracts", "tembra-contracts/authoring"]
 # Native Wasmtime execution is optional and never compiled into the browser target.
-wasm = ["host", "contracts", "dep:tembra-executor-wasm", "typed-state"]
+wasm = ["host", "contracts", "dep:tembra-executor-wasm"]
 embedded-interpreter = ["wasm", "tembra-executor-wasm/embedded-interpreter"]
 rpc = ["host", "tembra-runtime/rpc"]
 
@@ -82,11 +81,11 @@ serde_json.workspace = true
 
 [[test]]
 name = "reactive"
-required-features = ["authoring", "typed-state"]
+required-features = ["authoring"]
 
 [[test]]
 name = "rpc"
-required-features = ["rpc", "authoring", "typed-state"]
+required-features = ["rpc", "authoring"]
 
 [[test]]
 name = "contract_facade"

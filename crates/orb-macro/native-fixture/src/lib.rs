@@ -1506,7 +1506,7 @@ pub mod counters {
     pub mod counter {
         use super::{Inputs, Tally};
         use std::rc::Rc;
-        use tembra::{Context, Declaration, Resource, State};
+        use tembra::{Context, Declaration, InternalState, Resource};
 
         /// A counter, an object per key and principal, which counts up to the limit the host
         /// resolves from its address.
@@ -1515,7 +1515,7 @@ pub mod counters {
             /// The object's key and principal, as `a/alice`.
             name: String,
             /// The count, the object's state.
-            count: State<u32>,
+            count: InternalState<u32>,
             /// What the counter shows its count on, a resource of the object.
             display: Resource<String>,
             /// What every counter shares.
@@ -1596,16 +1596,12 @@ pub mod counters {
 
             /// The count.
             pub fn count(&self) -> tembra::Result<u32> {
-                Ok(*self.count.value()?)
+                Ok(*self.count.read()?)
             }
 
             /// The count, as the counter's display shows it.
             pub fn display(&self) -> tembra::Result<String> {
-                Ok(format!(
-                    "{}: {}",
-                    self.display.value()?,
-                    self.count.value()?
-                ))
+                Ok(format!("{}: {}", self.display.value()?, self.count.read()?))
             }
 
             /// Set the count to what the host's operation makes of it, and return it, or fail past

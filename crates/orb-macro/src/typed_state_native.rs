@@ -6,6 +6,8 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::Ident;
 
+#[path = "typed_state/native/copy.rs"]
+mod copy;
 #[path = "typed_state/native/decode.rs"]
 mod decode;
 #[path = "typed_state/native/encode.rs"]
@@ -28,6 +30,14 @@ pub(crate) fn code(
         facade,
         encode: format_ident!("__tembra_{}_encode", schema.binding_name().to_snake_case()),
         decode: format_ident!("__tembra_{}_decode", schema.binding_name().to_snake_case()),
+        duplicate: format_ident!(
+            "__tembra_{}_duplicate",
+            schema.binding_name().to_snake_case()
+        ),
+        normalize: format_ident!(
+            "__tembra_{}_normalize",
+            schema.binding_name().to_snake_case()
+        ),
     };
     let mut output = Vec::new();
     for node in &schema.nodes {
@@ -37,52 +47,56 @@ pub(crate) fn code(
         ));
     }
     let ident = &state.ident;
-    let root = crate::supers(modules[state.scope].len());
     let encode = &codec.encode;
     let decode = &codec.decode;
-    let validate = state.validator.as_ref().map_or_else(
-        || quote! { ::core::result::Result::Ok(()) },
-        |validator| quote! { self.#validator() },
-    );
-    let validate_value = if state.validator.is_some() {
+    let duplicate = &codec.duplicate;
+    let normalize = if schema.fields.iter().any(|field| codec.floats(&field.ty)) {
+        let normalize = &codec.normalize;
         quote! {
-            Self::#decode(value.clone()).and_then(|state|
-                <Self as #root __tembra_state::NativeState>::validate(&state)
-            )
+            self.#normalize()
+                .map_err(|refusal| ::#facade::Error::invalid(::#facade::core::Reason::State, refusal))
         }
     } else {
-        quote! {
-            let _ = value;
-            ::core::result::Result::Ok(())
-        }
+        quote! { ::core::result::Result::Ok(()) }
     };
+    let validate = state.validator.as_ref().map_or_else(
+        || quote! { ::core::result::Result::Ok(()) },
+        |validator| {
+            quote! {
+                self.#validator().map_err(|refusal| {
+                    ::#facade::Error::invalid(::#facade::core::Reason::StateValidation, refusal)
+                })
+            }
+        },
+    );
     output.push((state.scope, quote! {
         ::#facade::__host! {
-            impl #root __tembra_state::NativeState for #ident {
+            impl ::#facade::WitState for #ident {
                 /// Encode this state with its structural WIT codec.
-                fn encode(&self)
-                    -> ::core::result::Result<::#facade::serde_json::Value, ::std::string::String>
-                {
+                fn encode(&self) -> ::#facade::Result<::#facade::serde_json::Value> {
                     self.#encode()
+                        .map_err(|refusal| ::#facade::Error::invalid(::#facade::core::Reason::State, refusal))
                 }
 
                 /// Decode the canonical value into the author's state type.
-                fn decode(value: ::#facade::serde_json::Value)
-                    -> ::core::result::Result<Self, ::std::string::String>
-                {
+                fn decode(value: ::#facade::serde_json::Value) -> ::#facade::Result<Self> {
                     Self::#decode(value)
+                        .map_err(|refusal| ::#facade::Error::invalid(::#facade::core::Reason::State, refusal))
+                }
+
+                /// Copy this state field by field.
+                fn duplicate(&self) -> Self {
+                    self.#duplicate()
+                }
+
+                /// Refuse a non-finite float and store negative zero as zero.
+                fn normalize(&mut self, _: &::#facade::StateContract) -> ::#facade::Result<()> {
+                    #normalize
                 }
 
                 /// Apply the author's validation rule to this state.
-                fn validate(&self) -> ::core::result::Result<(), ::std::string::String> {
+                fn validate(&self, _: &::#facade::StateContract) -> ::#facade::Result<()> {
                     #validate
-                }
-
-                /// Validate a canonical value when the state declares an author rule.
-                fn validate_value(value: &::#facade::serde_json::Value)
-                    -> ::core::result::Result<(), ::std::string::String>
-                {
-                    #validate_value
                 }
             }
         }
@@ -97,4 +111,6 @@ struct Codec<'a> {
     facade: &'a Ident,
     encode: Ident,
     decode: Ident,
+    duplicate: Ident,
+    normalize: Ident,
 }

@@ -627,7 +627,7 @@ fn a_validated_state_declares_so_and_updates_fallibly() {
     ));
     assert!(plain.contains("pub fn validate (& self)"), "{plain}");
     assert!(!plain.contains("self . validate () ? ;"), "{plain}");
-    assert!(plain.contains("NativeState for Count"), "{plain}");
+    assert!(plain.contains("WitState for Count"), "{plain}");
     for wrong in [
         "pub fn validate(&mut self) -> Result<(), String>",
         "pub fn validate(&self) -> bool",
@@ -4604,7 +4604,7 @@ fn a_states_default_and_serde_derives_are_the_authors() {
                 "example:ledger@1.0.0",
                 &state(attributes, "", returned),
             ));
-            assert!(generated.contains("NativeState for Balance"), "{generated}");
+            assert!(generated.contains("WitState for Balance"), "{generated}");
             assert!(!generated.contains(written), "{generated}");
             assert!(!generated.contains("# [derive (:: serde"), "{generated}");
         }
@@ -4653,7 +4653,7 @@ fn a_states_default_and_serde_derives_are_the_authors() {
             )),
             "{entered}"
         );
-        assert!(entered.contains("NativeState for Balance"), "{entered}");
+        assert!(entered.contains("WitState for Balance"), "{entered}");
         for unexpected in [written, "pub use exports"] {
             assert!(!entered.contains(unexpected), "{unexpected}\n{entered}");
         }
@@ -4662,7 +4662,7 @@ fn a_states_default_and_serde_derives_are_the_authors() {
     let module = expanded("example:ledger@1.0.0", LEDGER);
     let generated = tokens(&module);
     assert_eq!(
-        generated.matches("NativeState for Balance").count(),
+        generated.matches("WitState for Balance").count(),
         2,
         "{generated}"
     );
@@ -7742,15 +7742,17 @@ fn the_factory_of_its_service_declares_a_state_natively() {
             }
         }",
     );
-    let stated = ":: tembra :: State < :: tembra :: serde_json :: Value >";
+    let stated = ":: tembra :: State < super :: ledger :: Total >";
     let ledger = native(&module, &["ledger"]);
     for expected in [
         format!("pub (crate) fn __tembra_service_ledger (orb : & str) -> :: tembra :: Service < (() , {stated}) >"),
-        "| declaration | { let state = self :: super :: __tembra_state :: declare :: < super :: ledger :: Total > (& declaration , self :: super :: __TEMBRA_CONTRACT , \"example:book/ledger@1.0.0\" , \"example:book/state-ledger@1.0.0\" , \"example:book/state-ledger-init@1.0.0\" , 1u32 , \"Total\" ,) ? ; :: core :: result :: Result :: Ok ((() , state)) }".to_owned(),
+        "let __tembra_state_contract = :: tembra :: StateContract :: new (super :: __TEMBRA_CONTRACT , \"example:book/ledger@1.0.0\" , \"example:book/state-ledger@1.0.0\" , \"example:book/state-ledger-init@1.0.0\" , 1u32 ,) ;".to_owned(),
+        "move | declaration | { REFUSAL :: core :: result :: Result :: Ok ((() , state)) }".replace("REFUSAL ", REFUSAL),
+        ":: core :: result :: Result :: Ok (contract) => service . state :: < super :: ledger :: Total > (contract) ,".to_owned(),
         format!(". method_with (\"count\" , move | __tembra_object : :: std :: rc :: Rc < (() , {stated}) > , __tembra_context : :: tembra :: Context , () : () | self :: super :: __tembra_state :: scoped (__tembra_context . clone () , __tembra_object . 1 . clone () , async move {{ __tembra_context . check () ? ; :: core :: result :: Result :: Ok (Ledger :: count ()) }}) , __TEMBRA_CODEC_COUNT ,)"),
         format!(". payload_method (\"issue\" , move | __tembra_object : :: std :: rc :: Rc < (() , {stated}) > , __tembra_context : :: tembra :: Context , mut __tembra_payload : :: tembra :: portable :: Payload | self :: super :: __tembra_state :: scoped (__tembra_context . clone () , __tembra_object . 1 . clone () , async move {{"),
         format!(", | object : & (() , {stated}) | object . 1 . clone ())"),
-        format!("pub (crate) fn __tembra_resource_ticket < E : 'static > (service : :: tembra :: Service < E > , __tembra_state_of : fn (& E) -> {stated}) -> :: tembra :: Service < E >"),
+        "pub (crate) fn __tembra_resource_ticket < E : 'static , S : 'static > (service : :: tembra :: Service < E > , __tembra_state_of : fn (& E) -> :: tembra :: State < S >) -> :: tembra :: Service < E >".to_owned(),
         ". payload_method (\"[constructor]ticket\" , move | __tembra_object : :: std :: rc :: Rc < E > , __tembra_context : :: tembra :: Context , mut __tembra_payload : :: tembra :: portable :: Payload | self :: super :: __tembra_state :: scoped (__tembra_context . clone () , __tembra_state_of (& __tembra_object) , async move {".to_owned(),
         ". payload_method (\"[method]ticket.sum\" , move | __tembra_object : :: std :: rc :: Rc < E > , __tembra_context : :: tembra :: Context , mut __tembra_payload : :: tembra :: portable :: Payload | self :: super :: __tembra_state :: scoped (__tembra_context . clone () , __tembra_state_of (& __tembra_object) , async move {".to_owned(),
     ] {
@@ -7763,10 +7765,12 @@ fn the_factory_of_its_service_declares_a_state_natively() {
     ] {
         assert!(shelf.contains(expected), "{expected}\n{shelf}");
     }
+    let stated = ":: tembra :: State < super :: notes :: kept :: Kept >";
     let notes = native(&module, &["notes"]);
     for expected in [
         format!("-> :: tembra :: Service < (Notes , {stated}) >"),
-        "move | declaration | { let state = self :: super :: __tembra_state :: declare :: < super :: notes :: kept :: Kept > (& declaration , self :: super :: __TEMBRA_CONTRACT , \"example:book/notes@1.0.0\" , \"example:book/state-notes@1.0.0\" , \"example:book/state-notes-init@1.0.0\" , 2u32 , \"Kept\" ,) ? ; :: core :: result :: Result :: Ok ((Notes :: create (& inputs , & declaration) ? , state)) }".to_owned(),
+        "let __tembra_state_contract = :: tembra :: StateContract :: new (super :: __TEMBRA_CONTRACT , \"example:book/notes@1.0.0\" , \"example:book/state-notes@1.0.0\" , \"example:book/state-notes-init@1.0.0\" , 2u32 ,) ;".to_owned(),
+        "move | declaration | { REFUSAL :: core :: result :: Result :: Ok ((Notes :: create (& inputs , & declaration) ? , state)) }".replace("REFUSAL ", REFUSAL),
         format!(". method_with (\"title\" , move | __tembra_object : :: std :: rc :: Rc < (Notes , {stated}) > , __tembra_context : :: tembra :: Context , () : () | self :: super :: __tembra_state :: scoped (__tembra_context . clone () , __tembra_object . 1 . clone () , async move {{ __tembra_context . check () ? ; :: core :: result :: Result :: Ok (Notes :: title (& __tembra_object . 0)) }}) , __TEMBRA_CODEC_TITLE ,)"),
         format!(". local_method (\"kept\" , move | __tembra_object : :: std :: rc :: Rc < (Notes , {stated}) > , __tembra_context : :: tembra :: Context , () : () | self :: super :: __tembra_state :: scoped (__tembra_context . clone () , __tembra_object . 1 . clone () , async move {{ __tembra_context . check () ? ; :: core :: result :: Result :: Ok (Notes :: kept ()) }}) ,)"),
     ] {
@@ -7779,16 +7783,18 @@ fn the_factory_of_its_service_declares_a_state_natively() {
     );
     let state = native(&module, &["__tembra_state"]);
     for expected in [
-        "pub (crate) fn scoped < F : :: core :: future :: Future > (context : :: tembra :: Context , state : :: tembra :: State < :: tembra :: serde_json :: Value > , future : F ,) -> impl :: core :: future :: Future < Output = F :: Output > {",
-        "pub fn read < T : NativeState > () -> T {",
-        "pub fn mutate < T : NativeState >",
-        "object . state . update_at",
-        ":: tembra :: TypedStateContract :: new",
-        "declaration . typed_state (initial , contract , | _ | :: core :: result :: Result :: Ok (())) ?",
+        "pub (crate) fn scoped < T : 'static , F : :: core :: future :: Future > (context : :: tembra :: Context , state : :: tembra :: State < T > , future : F ,) -> impl :: core :: future :: Future < Output = F :: Output > {",
+        "pub fn read < T : :: tembra :: WitState > () -> T {",
+        "pub fn mutate < T : :: tembra :: WitState >",
+        "object . state . replace_at (& object . context , expected ,",
+        "declaration . state (T :: default ())",
     ] {
         assert!(state.contains(expected), "{expected}\n{state}");
     }
 }
+
+/// The refusal of a state contract that each factory of a stateful service returns first.
+const REFUSAL: &str = "if let :: core :: option :: Option :: Some (error) = & __tembra_state_refusal { return :: core :: result :: Result :: Err (error . clone ()) ; } let state = self :: super :: __tembra_state :: declare (& declaration) ? ; ";
 
 /// The resources of the Orb's root natively: `orb_named` builds a table of them for the Orb, which
 /// the Orb's create fills, declaring each with its version, its dependencies, none here, `#[open]`,
@@ -10354,26 +10360,38 @@ fn typed_state_validates_after_structural_encoding() {
         .expect("native mutation")
         .split("pub (crate) fn declare")
         .next()
-        .unwrap();
-    let encoded = mutate
-        .find("let candidate = value . encode () ?")
-        .expect("encode native candidate");
-    let validated = mutate
-        .find("T :: validate_value (& candidate) ?")
-        .expect("validate canonical candidate before checking call or cursor");
-    let applied = mutate
-        .find("object . state . update_at")
+        .expect("native mutation body");
+    // The change runs once on a copy. The runtime's state handle normalizes and validates the
+    // candidate once, and only a candidate that the handle did not take is checked here.
+    let changed = mutate
+        .find("change (& mut next) ;")
+        .expect("one author change");
+    let adopted = mutate
+        .find("object . state . replace_at (& object . context , expected , | _ | { candidate . take ()")
         .expect("central native adoption");
-    assert!(encoded < validated && validated < applied, "{mutate}");
-    assert_eq!(mutate.matches("T :: validate_value").count(), 1, "{mutate}");
-    assert!(!mutate.contains("value . validate ()"), "{mutate}");
+    let unadopted = mutate
+        .find("if let :: core :: option :: Option :: Some (mut candidate) = candidate {")
+        .expect("refusal of an unadopted candidate");
+    assert!(changed < adopted && adopted < unadopted, "{mutate}");
+    assert!(!mutate.contains("encode"), "{mutate}");
+    assert_eq!(
+        mutate.matches("WitState :: validate").count(),
+        1,
+        "{mutate}"
+    );
     assert!(
         mutate.contains("error . code == :: tembra :: core :: Code :: Cancelled"),
         "{mutate}"
     );
     assert!(mutate.contains("error . code == :: tembra :: core :: Code :: Conflict && error . reason == :: tembra :: core :: Reason :: StateRevision . as_str ()"),"{mutate}");
     assert!(
-        mutate.contains("return :: core :: result :: Result :: Err (error . to_string ())"),
+        mutate.contains(
+            "error . reason == :: tembra :: core :: Reason :: StateValidation . as_str ()"
+        ),
+        "{mutate}"
+    );
+    assert!(
+        mutate.contains("} else { error . to_string () }"),
         "{mutate}"
     );
     assert!(!mutate.contains("Result :: Err (_)"), "{mutate}");
@@ -10381,27 +10399,22 @@ fn typed_state_validates_after_structural_encoding() {
         .split("pub (crate) fn declare")
         .nth(1)
         .expect("native declaration");
-    let encoded = declared
-        .find("let initial = initial . encode ()")
-        .expect("encode native initial state");
-    let validated = declared
-        .find("T :: validate_value (& initial)")
-        .expect("validate canonical initial state");
-    let declared_at = declared
-        .find("declaration . typed_state")
-        .expect("central schema-only validator");
-    assert!(encoded < validated && validated < declared_at, "{declared}");
-    assert!(declared.contains("declaration . typed_state (initial , contract , | _ | :: core :: result :: Result :: Ok (())) ?"),"{declared}");
-    let reload = declared
-        .split("declaration . validate_on_reload")
-        .nth(1)
-        .expect("separate retained business validator");
-    assert!(reload.contains("retained . value () ?"), "{reload}");
     assert!(
-        reload.contains("T :: validate_value (value . as_ref ())"),
-        "{reload}"
+        declared.contains("declaration . state (T :: default ())"),
+        "{declared}"
     );
-    assert!(reload.contains("\"state_validation\""), "{reload}");
+    assert!(!declared.contains("validate_on_reload"), "{declared}");
+    let rule = generated
+        .split("impl :: tembra :: WitState for Count")
+        .nth(1)
+        .expect("native WIT state")
+        .split("fn validate (& self , _ : & :: tembra :: StateContract)")
+        .nth(1)
+        .expect("native rule");
+    assert!(
+        rule.starts_with(" -> :: tembra :: Result < () > { self . validate () . map_err (| refusal | { :: tembra :: Error :: invalid (:: tembra :: core :: Reason :: StateValidation , refusal) }) }"),
+        "{rule}"
+    );
 }
 
 /// A schema-only state does not copy a full candidate to run an absent business rule.
@@ -10412,7 +10425,7 @@ fn typed_state_without_a_rule_omits_validation_copies() {
         "mod notebook {pub mod counter {#[state] pub struct Kept {pub rows: Vec<u64>} #[service] pub struct Counter; impl Counter {pub fn count()->u32 {0}}}}",
     );
     let generated = tokens(&module);
-    assert!(generated.contains("fn validate_value (value : & :: tembra :: serde_json :: Value) -> :: core :: result :: Result < () , :: std :: string :: String > { let _ = value ; :: core :: result :: Result :: Ok (()) }"),"{generated}");
+    assert!(generated.contains("fn validate (& self , _ : & :: tembra :: StateContract) -> :: tembra :: Result < () > { :: core :: result :: Result :: Ok (()) }"),"{generated}");
     let initial = generated
         .split("fn initial ()")
         .nth(1)

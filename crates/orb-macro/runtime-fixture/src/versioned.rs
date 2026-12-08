@@ -72,7 +72,8 @@ pub mod counting {
 mod tests {
     use super::counting;
     use crate::native::{call, hosting, ready};
-    use serde_json::{Value, json};
+    use serde_json::json;
+    use tembra::WitState;
 
     /// Natively, the revision built keeps its state at the version it declares, 1, or 2 with the
     /// `revised` feature, from the state's `Default`; a reload of the same code keeps the state, at
@@ -82,7 +83,7 @@ mod tests {
         let revised = cfg!(feature = "revised");
         let (mut pool, host) = hosting(counting::orb().unwrap());
         let counter = ready(&mut pool, &host, "example:versioned/counter@1.0.0");
-        let state = counter.state::<Value>().unwrap();
+        let state = counter.state::<counting::counter::Count>().unwrap();
         let add = |pool: &mut _, by: u32| call(pool, &host, &counter, "alice", "add", json!([by]));
         assert_eq!(add(&mut pool, 3), json!(3));
         pool.run_until(host.reload(vec![counting::orb().unwrap()], 5_000))
@@ -93,7 +94,7 @@ mod tests {
             true => (2, json!({"total": 4, "additions": 2})),
         };
         assert_eq!(counter.state_snapshot().unwrap().0.version, version);
-        assert_eq!(*state.value().unwrap(), kept);
+        assert_eq!(state.value().unwrap().encode().unwrap(), kept);
         counter.release().unwrap();
         pool.run_until(host.close()).unwrap();
     }

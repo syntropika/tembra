@@ -55,9 +55,7 @@ impl Environment {
                     .state_service
                     .as_deref()
                     .filter(|service| self.contract.states().contains_key(*service))
-                    .map(|service| {
-                        tembra::TypedStateContract::from_prepared(self.contract.clone(), service)
-                    })
+                    .map(|service| StateContract::from_prepared(self.contract.clone(), service))
                     .transpose()?;
                 if let Some(binding) = binding.as_deref()
                     && contract
@@ -69,7 +67,7 @@ impl Environment {
                         "state binding differs from the checked service state",
                     ));
                 }
-                let state = match &contract {
+                let state = match contract {
                     Some(contract) => {
                         if version != contract.version() {
                             return Err(failure(
@@ -78,24 +76,21 @@ impl Environment {
                         }
                         // The guest owns initial/update author rules; this boundary checks WIT
                         // shape. Reload runs the exported validator on the retained value below.
-                        declaration.typed_state(
-                            contract.from_wire(initial)?,
-                            contract.clone(),
-                            |_| Ok(()),
-                        )?
+                        StateHandle::Wit(
+                            declaration.state(WireState(contract.from_wire(initial)?))?,
+                        )
                     }
-                    None => declaration.internal_state(initial, version, |_| Ok(()))?,
+                    None => StateHandle::Internal(declaration.internal_state(
+                        initial,
+                        version,
+                        |_| Ok(()),
+                    )?),
                 };
                 if let Some(callback) = validate {
                     let check_state = state.clone();
-                    let codec = contract.clone();
                     let environment = self.clone();
                     declaration.validate_on_reload(move || {
-                        let value = check_state.value()?;
-                        let value = match &codec {
-                            Some(contract) => contract.to_wire(value.as_ref().clone())?,
-                            None => value.as_ref().clone(),
-                        };
+                        let value = check_state.wire()?;
                         environment.session.blocking(
                             crate::abi::Operation::Declare,
                             serde_json::to_string(&GuestCommand::Validate {
@@ -109,10 +104,7 @@ impl Environment {
                     })?;
                 }
                 let id = self.handles.allocate()?;
-                self.handles
-                    .states
-                    .borrow_mut()
-                    .insert(id, StateHandle { state, contract });
+                self.handles.states.borrow_mut().insert(id, state);
                 encode(&id)
             }
             Request::StateRead {
@@ -122,14 +114,14 @@ impl Environment {
             } => {
                 // Handle ownership and the live kernel snapshot are checked on every read.
                 let state = self.state(owner, id)?;
-                let snapshot = state.state.snapshot()?;
+                let snapshot = state.snapshot_metadata()?;
                 let mut reply = snapshot_reply(
                     snapshot.revision,
                     snapshot.version,
                     known.as_deref(),
                     || state.wire(),
                 )?;
-                reply["owner"] = Value::String(state.state.owner().to_string());
+                reply["owner"] = Value::String(state.owner().to_string());
                 Ok(reply)
             }
             Request::StateUpdate {
@@ -139,10 +131,10 @@ impl Environment {
             } => {
                 let context = Self::context(scope)?;
                 let state = self.state(owner, id)?;
-                if state.contract.is_some() {
+                let StateHandle::Internal(internal) = &state else {
                     return Err(failure("typed state requires a revision-checked patch"));
-                }
-                state.state.update(context, |_| Ok(value))?;
+                };
+                internal.update(context, |_| Ok(value))?;
                 state.snapshot()
             }
             Request::StateCurrent { scope: owner, id } => {
@@ -161,21 +153,21 @@ impl Environment {
                     return Err(failure("operation requires an admitted invocation"));
                 };
                 let state = self.state(owner, id)?;
-                let contract = state
-                    .contract
-                    .as_ref()
-                    .ok_or_else(|| failure("state is not typed"))?;
+                let StateHandle::Wit(typed) = &state else {
+                    return Err(failure("state is not typed"));
+                };
                 // Owner identity is never an environment-local handle. A foreign cursor can only
                 // retain the authoritative snapshot; it cannot select a different object.
                 let expected_owner = exact_id(&expected.owner)?;
                 let revision = exact_id(&expected.revision)?;
-                if expected_owner != state.state.owner() {
+                if expected_owner != typed.owner() {
                     return state.retained();
                 }
-                match state
-                    .state
-                    .apply_typed_patch_at(context, revision, contract, change)
-                {
+                match typed.replace_at(context, revision, |value| {
+                    Ok(WireState(
+                        typed.contract().patch_candidate(&value.0, change)?,
+                    ))
+                }) {
                     Ok(_) => Ok(serde_json::json!({"tag":"stored", "val":state.cursor()?})),
                     Err(error)
                         if error.reason == tembra::core::Reason::StateRevision.as_str()
@@ -664,28 +656,43 @@ async fn ready(signal: &Cancellation, reference: &tembra::Reference) -> Result<(
 }
 
 impl StateHandle {
-    /// Encode the retained native value with the owning service's checked state codec.
+    /// Read the kernel identity of the object that owns the state.
+    fn owner(&self) -> tembra::core::Id {
+        match self {
+            Self::Wit(state) => state.owner(),
+            Self::Internal(state) => state.owner(),
+        }
+    }
+
+    /// Read the kernel revision and data version of the retained value.
+    fn snapshot_metadata(&self) -> Result<tembra::core::Snapshot> {
+        match self {
+            Self::Wit(state) => state.snapshot(),
+            Self::Internal(state) => state.snapshot(),
+        }
+    }
+
+    /// Encode the retained value with the owning service's checked state codec.
     fn wire(&self) -> Result<Value> {
-        let value = self.state.value()?.as_ref().clone();
-        match &self.contract {
-            Some(contract) => contract.to_wire(value),
-            None => Ok(value),
+        match self {
+            Self::Wit(state) => state.contract().to_wire(state.read()?.0.clone()),
+            Self::Internal(state) => Ok(state.read()?.as_ref().clone()),
         }
     }
 
     /// Read the actual kernel object identity together with its current revision.
     fn cursor(&self) -> Result<Value> {
         Ok(serde_json::json!({
-            "owner": self.state.owner().to_string(),
-            "revision": self.state.snapshot()?.revision.to_string(),
+            "owner": self.owner().to_string(),
+            "revision": self.snapshot_metadata()?.revision.to_string(),
         }))
     }
 
     /// Return the retained wire value with the kernel's exact identity.
     fn snapshot(&self) -> Result<Value> {
-        let snapshot = self.state.snapshot()?;
+        let snapshot = self.snapshot_metadata()?;
         let mut reply = snapshot_value(self.wire()?, snapshot.revision, snapshot.version)?;
-        reply["owner"] = Value::String(self.state.owner().to_string());
+        reply["owner"] = Value::String(self.owner().to_string());
         Ok(reply)
     }
 

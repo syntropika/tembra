@@ -27,7 +27,7 @@ mod by_hand {
         rc::Rc,
     };
     use tembra::{
-        Code, Context, Error, Orb, Resource, Result, Service, State, contracts::Contract,
+        Code, Context, Error, InternalState, Orb, Resource, Result, Service, contracts::Contract,
         core::Address,
     };
 
@@ -70,7 +70,7 @@ world counters {
     /// The environment of a counter object, which its factory builds.
     struct Counter {
         name: String,
-        count: State<u32>,
+        count: InternalState<u32>,
         display: Resource<String>,
         tally: Rc<Tally>,
     }
@@ -189,13 +189,13 @@ world counters {
                     },
                 )
                 .method("count", |counter: Rc<Counter>, _, (): ()| async move {
-                    Ok(*counter.count.value()?)
+                    Ok(*counter.count.read()?)
                 })
                 .method("display", |counter: Rc<Counter>, _, (): ()| async move {
                     Ok(format!(
                         "{}: {}",
                         counter.display.value()?,
-                        counter.count.value()?
+                        counter.count.read()?
                     ))
                 })
                 .local_method(
@@ -376,7 +376,15 @@ fn session(orb: fn(&Events) -> Orb) -> (Vec<String>, Vec<String>) {
         }))
         .unwrap();
     answers.extend(called);
-    assert_eq!(references[0].state::<u32>().err().unwrap().reason, "state");
+    // Internal state is not observable through a reference, whatever WIT type it is read as.
+    assert_eq!(
+        references[0]
+            .state::<tembra_orb_native_fixture::calculator::walker::Position>()
+            .err()
+            .unwrap()
+            .reason,
+        "state"
+    );
     for reference in &references {
         reference.release().unwrap();
     }

@@ -6,11 +6,9 @@ mod host;
 mod orb;
 pub mod portable;
 mod state;
-#[cfg(feature = "typed-state")]
-mod typed_state;
+mod wit_state;
 pub use clock::Clock;
-#[cfg(feature = "typed-state")]
-pub use typed_state::TypedStateContract;
+pub use wit_state::{StateContract, WitState};
 mod events;
 mod readable;
 #[cfg(feature = "rpc")]
@@ -28,9 +26,13 @@ pub use orb::{Codec, Orb, Provider, Service};
 /// Orb crate names it through the facade, with no dependency of its own.
 #[doc(hidden)]
 pub use serde_json;
-pub use state::State;
+pub use state::{InternalState, State};
 pub use tembra_core as core;
 pub use tembra_core::{Code, Error, Result};
 
-#[cfg(all(test, feature = "typed-state"))]
-mod typed_state_tests;
+#[cfg(test)]
+mod state_handle_tests;
+#[cfg(test)]
+mod wit_state_fixture;
+#[cfg(test)]
+mod wit_state_tests;

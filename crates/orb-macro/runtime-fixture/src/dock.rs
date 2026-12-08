@@ -107,7 +107,11 @@ pub mod dock {
 
             /// The label, at the berth of the ship this manifest was made on.
             pub fn describe(&self) -> String {
-                format!("{} at berth {}", self.label, Mooring::with(|mooring| mooring.berth))
+                format!(
+                    "{} at berth {}",
+                    self.label,
+                    Mooring::with(|mooring| mooring.berth)
+                )
             }
         }
 
@@ -280,7 +284,10 @@ mod tests {
         pool.run_until(host.settled());
         assert_eq!(
             journal(),
-            ["close line at berth 1", "close mooring 1, 1 moored, by host"]
+            [
+                "close line at berth 1",
+                "close mooring 1, 1 moored, by host"
+            ]
         );
         assert_eq!(call(&mut pool, &host, &two, "alice", "tie", json!([1])), 2);
         two.release().unwrap();

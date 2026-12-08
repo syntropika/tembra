@@ -8,7 +8,7 @@ use futures::{FutureExt, executor::LocalPool};
 use serde_json::{Value, json};
 use std::{cell::Cell, rc::Rc};
 use tembra::{
-    Host, Orb, Reference, Service,
+    Host, Orb, Reference, Service, WitState,
     core::Code,
     portable::{Delivered, Issuable, Nominal, Owned, Payload},
 };
@@ -164,7 +164,13 @@ fn a_method_of_the_resource_reaches_its_objects_state_and_the_roots_resources() 
             .call_portable(&context, "[method]accumulator.store", ())
             .await?;
         assert_eq!(stored, (12, 2));
-        assert_eq!(*reference.state::<Value>()?.value()?, json!({ "count": 2 }));
+        assert_eq!(
+            reference
+                .state::<calculator::accumulators::Stored>()?
+                .value()?
+                .encode()?,
+            json!({ "count": 2 })
+        );
         Ok(())
     });
 }

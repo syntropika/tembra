@@ -129,7 +129,8 @@ pub mod gatehouse {
                 Visits::run(Visit {
                     who,
                     hour: Hour(hour),
-                }).await
+                })
+                .await
             }
 
             /// Tell every contributor where a guest goes.
@@ -152,7 +153,8 @@ pub mod gatehouse {
                 let admission = Guard::run(guard::Admission {
                     value,
                     blocked: false,
-                }).await;
+                })
+                .await;
                 (admission.value, admission.blocked)
             }
 
@@ -178,7 +180,8 @@ pub mod gatehouse {
                 Guard::run(guard::Admission {
                     value,
                     blocked: false,
-                }).await
+                })
+                .await
             }
 
             /// The last admission `admitted` answered, which the state holds.
@@ -271,16 +274,31 @@ mod tests {
         let host = Host::new(pool.spawner());
         let provider_contract = Contract::from_source(
             "admission.wit",
-            &format!("{}\nworld provider {{ export guard; }}", include_str!("../admission/admission.wit")),
+            &format!(
+                "{}\nworld provider {{ export guard; }}",
+                include_str!("../admission/admission.wit")
+            ),
             Some("provider"),
-        ).unwrap();
+        )
+        .unwrap();
         let guards = Orb::new("guards", 1).service(
             Service::new("guards::example:admission/guard@1.0.0", |_| Ok(()))
-                .signature(provider_contract.service_signatures().unwrap().remove("example:admission/guard@1.0.0"))
-                .method("apply", |_, _, (admission,): (Value,)| async move { Ok(admission) }),
+                .signature(
+                    provider_contract
+                        .service_signatures()
+                        .unwrap()
+                        .remove("example:admission/guard@1.0.0"),
+                )
+                .method("apply", |_, _, (admission,): (Value,)| async move {
+                    Ok(admission)
+                }),
         );
-        host.install(vec![super::gatehouse::orb(providers()).unwrap(), contributor, guards])
-            .unwrap();
+        host.install(vec![
+            super::gatehouse::orb(providers()).unwrap(),
+            contributor,
+            guards,
+        ])
+        .unwrap();
         let desk = ready(&mut pool, &host, "example:gatehouse/desk@1.0.0");
         assert_eq!(
             call(&mut pool, &host, &desk, "alice", "visit", json!(["ada", 9])),

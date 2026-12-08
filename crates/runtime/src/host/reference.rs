@@ -419,14 +419,16 @@ impl Reference {
         }
     }
 
-    /// Read native typed state and bind all its observers to this claim's lifetime.
-    pub fn state<T: 'static>(&self) -> Result<crate::Readable<T>> {
+    /// Read and observe the provider's WIT state as `T`, whether a native Orb or a component
+    /// stores it. Bind all its observers to this claim's lifetime. Refuse a service without WIT
+    /// state with `gone/state`.
+    pub fn state<T: crate::WitState>(&self) -> Result<crate::Readable<T>> {
         if self.status()? != core::Status::Live {
             return Err(Error::invalid(Reason::NotReady, "reference is not live"));
         }
         self.check_observable_state()?;
         let view =
-            crate::Readable::new(self.host.clone(), self.object, Some(self.released.clone()));
+            crate::Readable::wit(self.host.clone(), self.object, Some(self.released.clone()));
         view.value()?;
         Ok(view)
     }

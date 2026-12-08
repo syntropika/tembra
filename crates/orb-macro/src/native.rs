@@ -632,44 +632,32 @@ fn context_module(facade: &Ident) -> TokenStream {
     }
 }
 
-/// Native state access uses the generated structural codec and the runtime's object authority.
+/// Native state access uses the runtime's state handle and the object's invocation authority.
 /// Each poll installs its own object, while revision checks prevent a nested update from being
-/// overwritten by an older candidate. Author serialization does not define this representation.
+/// overwritten by an older candidate. The state type implements `WitState` with its generated
+/// structural codec; author serialization does not define this representation.
 pub(crate) fn state_access(facade: &Ident) -> TokenStream {
     let items = quote! {
-        /// The generated codec and author rule for one WIT state record.
-        pub trait NativeState: ::core::default::Default + Sized + 'static {
-            /// Encode the state according to its structural WIT fields.
-            fn encode(&self) -> ::core::result::Result<::#facade::serde_json::Value, String>;
-
-            /// Decode a validated native state value without author serialization.
-            fn decode(value: ::#facade::serde_json::Value) -> ::core::result::Result<Self, String>;
-
-            /// Apply the author's state validation rule.
-            fn validate(&self) -> ::core::result::Result<(), String>;
-
-            /// Validate a canonical candidate only when the author supplied a rule.
-            fn validate_value(value: &::#facade::serde_json::Value) -> ::core::result::Result<(), String>;
-        }
-
-        /// The state and invocation authority of the object currently being polled.
-        struct Object {
+        /// The state handle and invocation authority of the object currently being polled.
+        struct Object<T> {
             context: ::#facade::Context,
-            state: ::#facade::State<::#facade::serde_json::Value>,
+            state: ::#facade::State<T>,
         }
 
         ::std::thread_local! {
-            static OBJECT: ::core::cell::RefCell<::core::option::Option<::std::rc::Rc<Object>>> =
-                const { ::core::cell::RefCell::new(::core::option::Option::None) };
+            static OBJECT: ::core::cell::RefCell<
+                ::core::option::Option<::std::rc::Rc<dyn ::core::any::Any>>
+            > = const { ::core::cell::RefCell::new(::core::option::Option::None) };
         }
 
         /// Restore the preceding object's scope after every poll, including a panic.
-        pub(crate) fn scoped<F: ::core::future::Future>(
+        pub(crate) fn scoped<T: 'static, F: ::core::future::Future>(
             context: ::#facade::Context,
-            state: ::#facade::State<::#facade::serde_json::Value>,
+            state: ::#facade::State<T>,
             future: F,
         ) -> impl ::core::future::Future<Output = F::Output> {
-            let object = ::std::rc::Rc::new(Object { context, state });
+            let object: ::std::rc::Rc<dyn ::core::any::Any> =
+                ::std::rc::Rc::new(Object { context, state });
             let mut future = ::std::boxed::Box::pin(future);
             ::core::future::poll_fn(move |cx| {
                 let _entered = Entered::enter(object.clone());
@@ -678,11 +666,11 @@ pub(crate) fn state_access(facade: &Ident) -> TokenStream {
         }
 
         /// Restore the prior scope when the current poll exits.
-        struct Entered(::core::option::Option<::std::rc::Rc<Object>>);
+        struct Entered(::core::option::Option<::std::rc::Rc<dyn ::core::any::Any>>);
 
         impl Entered {
             /// Enter the state owner for the duration of one poll.
-            fn enter(object: ::std::rc::Rc<Object>) -> Self {
+            fn enter(object: ::std::rc::Rc<dyn ::core::any::Any>) -> Self {
                 Self(OBJECT.with(|current| current.replace(::core::option::Option::Some(object))))
             }
         }
@@ -695,82 +683,87 @@ pub(crate) fn state_access(facade: &Ident) -> TokenStream {
             }
         }
 
-        /// Require a method of an object that owns state.
-        fn current() -> ::std::rc::Rc<Object> {
+        /// Require a method of an object whose state has type `T`.
+        fn current<T: 'static>() -> ::std::rc::Rc<Object<T>> {
             OBJECT
                 .with(|current| current.borrow().clone())
+                .and_then(|object| object.downcast::<Object<T>>().ok())
                 .expect("a state is read and updated inside a method of the service that owns it")
         }
 
-        /// Decode the authoritative immutable value of the current object.
-        pub fn read<T: NativeState>() -> T {
-            let value = current()
-                .state
-                .value()
-                .expect("the kernel keeps the state of an object running a call");
-            T::decode(value.as_ref().clone())
-                .expect("the kernel state has the structural WIT shape of this type")
+        /// Copy the authoritative immutable value of the current object.
+        pub fn read<T: ::#facade::WitState>() -> T {
+            ::#facade::WitState::duplicate(
+                current::<T>()
+                    .state
+                    .read()
+                    .expect("the kernel keeps the state of an object running a call")
+                    .as_ref(),
+            )
         }
 
-        /// Run the author change once and adopt it only at the revision it read.
-        pub fn mutate<T: NativeState>(
+        /// Run the author change once on a copy and adopt it only at the revision it read. As in
+        /// a component, the change runs before the handle checks the call, and a refusal of the
+        /// candidate comes before a cancellation or a stale revision, which return the retained
+        /// value.
+        pub fn mutate<T: ::#facade::WitState>(
             change: impl ::core::ops::FnOnce(&mut T),
             _name: &str,
         ) -> ::core::result::Result<T, String> {
-            let object = current();
+            let object = current::<T>();
             let expected = object.state.snapshot()
                 .expect("the kernel keeps the state of an object running a call")
                 .revision;
-            let previous = object.state.value()
-                .expect("the kernel keeps the state of an object running a call");
-            let mut value = T::decode(previous.as_ref().clone())?;
-            change(&mut value);
-            let candidate = value.encode()?;
-            T::validate_value(&candidate)?;
-            let stored = match object.state.update_at(
-                &object.context,
-                expected,
-                |_| ::core::result::Result::Ok(candidate),
-            ) {
-                ::core::result::Result::Ok(stored) => stored,
+            let mut next = ::#facade::WitState::duplicate(
+                object.state.read()
+                    .expect("the kernel keeps the state of an object running a call")
+                    .as_ref(),
+            );
+            change(&mut next);
+            let mut candidate = ::core::option::Option::Some(next);
+            let adopted = object.state.replace_at(&object.context, expected, |_| {
+                candidate.take().ok_or_else(|| {
+                    ::#facade::Error::invalid(
+                        ::#facade::core::Reason::State,
+                        "the candidate was adopted already",
+                    )
+                })
+            });
+            let refused = |error: ::#facade::Error| {
+                if error.reason == ::#facade::core::Reason::State.as_str()
+                    || error.reason == ::#facade::core::Reason::StateValidation.as_str()
+                {
+                    error.message
+                } else {
+                    error.to_string()
+                }
+            };
+            match adopted {
+                ::core::result::Result::Ok(stored) => {
+                    ::core::result::Result::Ok(::#facade::WitState::duplicate(stored.as_ref()))
+                }
                 ::core::result::Result::Err(error)
                     if error.code == ::#facade::core::Code::Cancelled
                         || (error.code == ::#facade::core::Code::Conflict
                             && error.reason == ::#facade::core::Reason::StateRevision.as_str()) =>
                 {
-                    object.state.value().expect("the kernel keeps the state of an object running a call")
+                    if let ::core::option::Option::Some(mut candidate) = candidate {
+                        let contract = object.state.contract();
+                        ::#facade::WitState::normalize(&mut candidate, contract)
+                            .and_then(|()| ::#facade::WitState::validate(&candidate, contract))
+                            .map_err(refused)?;
+                    }
+                    ::core::result::Result::Ok(read::<T>())
                 }
-                ::core::result::Result::Err(error) => return ::core::result::Result::Err(error.to_string()),
-            };
-            T::decode(stored.as_ref().clone())
+                ::core::result::Result::Err(error) => ::core::result::Result::Err(refused(error)),
+            }
         }
 
-        /// Bind the generated WIT state codec and author validator to the object's declaration.
-        pub(crate) fn declare<T: NativeState>(
+        /// Declare the state of a new object from its default value.
+        pub(crate) fn declare<T: ::#facade::WitState + ::core::default::Default>(
             declaration: &::#facade::Declaration,
-            contract: &'static [u8],
-            service: &'static str,
-            binding: &'static str,
-            init: &'static str,
-            version: u32,
-            _name: &'static str,
-        ) -> ::#facade::Result<::#facade::State<::#facade::serde_json::Value>> {
-            let initial = T::default();
-            let initial = initial.encode()
-                .map_err(|refusal| ::#facade::Error::invalid("state", refusal))?;
-            T::validate_value(&initial)
-                .map_err(|refusal| ::#facade::Error::invalid("state_validation", refusal))?;
-            let contract = ::#facade::TypedStateContract::new(
-                contract, service, binding, init, version,
-            )?;
-            let state = declaration.typed_state(initial, contract, |_| ::core::result::Result::Ok(()))?;
-            let retained = state.clone();
-            declaration.validate_on_reload(move || {
-                let value = retained.value()?;
-                T::validate_value(value.as_ref())
-                    .map_err(|refusal| ::#facade::Error::invalid("state_validation", refusal))
-            })?;
-            ::core::result::Result::Ok(state)
+        ) -> ::#facade::Result<::#facade::State<T>> {
+            declaration.state(T::default())
         }
     };
     wrapped(facade, items)
@@ -1399,6 +1392,28 @@ fn registration(
             quote! { self::#root __tembra_resource::#table }
         });
     let table_index = syn::Index::from(1 + usize::from(state.is_some()));
+    let state_path =
+        state.map(|state| crate::relative(depth, &analysis.modules[state.scope], &state.ident));
+    // The state contract, built once for all the service's objects.
+    let state_contract = state.map(|state| {
+        let version = state.version;
+        let service = state.service.as_ref().expect("resolved state owner");
+        let binding = crate::identity(&analysis.package, &format!("state-{}", wit::kebab(service)));
+        let init = crate::identity(
+            &analysis.package,
+            &format!("state-{}-init", wit::kebab(service)),
+        );
+        quote! {
+            let __tembra_state_contract = ::#facade::StateContract::new(
+                #root __TEMBRA_CONTRACT,
+                #identity,
+                #binding,
+                #init,
+                #version,
+            );
+            let __tembra_state_refusal = __tembra_state_contract.as_ref().err().cloned();
+        }
+    });
     let (environment, factory) = match (state, &object_table) {
         (None, None) => (
             environment,
@@ -1410,31 +1425,18 @@ fn registration(
             },
         ),
         (state, object_table) => {
-            let declared_state = state.map(|state| {
-                let path = crate::relative(depth, &analysis.modules[state.scope], &state.ident);
-                let version = state.version;
-                let name = state.ident.to_string();
-                let service = state.service.as_ref().expect("resolved state owner");
-                let binding =
-                    crate::identity(&analysis.package, &format!("state-{}", wit::kebab(service)));
-                let init = crate::identity(
-                    &analysis.package,
-                    &format!("state-{}-init", wit::kebab(service)),
-                );
+            // A contract the module's own state role does not match fails each object's creation.
+            let declared_state = state.map(|_| {
                 quote! {
-                    let state = self::#root __tembra_state::declare::<#path>(
-                        &declaration,
-                        self::#root __TEMBRA_CONTRACT,
-                        #identity,
-                        #binding,
-                        #init,
-                        #version,
-                        #name,
-                    )?;
+                    if let ::core::option::Option::Some(error) = &__tembra_state_refusal {
+                        return ::core::result::Result::Err(error.clone());
+                    }
+                    let state = self::#root __tembra_state::declare(&declaration)?;
                 }
             });
-            let state_type =
-                state.map(|_| quote! { , ::#facade::State<::#facade::serde_json::Value> });
+            let state_type = state_path
+                .as_ref()
+                .map(|path| quote! { , ::#facade::State<#path> });
             let kept_state = state.map(|_| quote! { , state });
             let shared_table = object_table
                 .as_ref()
@@ -1453,9 +1455,10 @@ fn registration(
             let kept_table = object_table
                 .as_ref()
                 .map(|_| quote! { , __tembra_object_resources });
-            // The factory moves what it captures: the inputs of a create, the root's table.
-            let capture =
-                (service.create.is_some() || object_table.is_some()).then(|| quote! { move });
+            // The factory moves what it captures: the inputs of a create, the root's table, the
+            // refusal of the state contract.
+            let capture = (service.create.is_some() || object_table.is_some() || state.is_some())
+                .then(|| quote! { move });
             let built = match &service.create {
                 Some(_) => quote! { #build? },
                 None => quote! { () },
@@ -1605,6 +1608,18 @@ fn registration(
         );
         quote! { #glue(#built #state_of #resources_of #hooks_of #resources #imported) }
     });
+    let built = match &state_path {
+        Some(path) => quote! {
+            {
+                let service = #built;
+                match __tembra_state_contract {
+                    ::core::result::Result::Ok(contract) => service.state::<#path>(contract),
+                    ::core::result::Result::Err(_) => service,
+                }
+            }
+        },
+        None => built,
+    };
     let registry = format_ident!("{REGISTRY}");
     let registered = Literal::usize_unsuffixed(service.scope);
     Ok(quote! {
@@ -1615,6 +1630,7 @@ fn registration(
             ) -> ::#facade::Service<#environment> {
                 #(#codecs)*
 
+                #state_contract
                 #shared
                 #built
             }
@@ -2039,9 +2055,10 @@ fn resource_glue(
     // the service's registration gives the way to reach.
     let state_of = stated.then(|| {
         quote! {
-            , __tembra_state_of: fn(&E) -> ::#facade::State<::#facade::serde_json::Value>
+            , __tembra_state_of: fn(&E) -> ::#facade::State<S>
         }
     });
+    let state_type = stated.then(|| quote! { , S: 'static });
     // The object of a service whose objects own resources holds their table, which the service's
     // registration gives the way to reach too.
     let resources_of = object_table.as_ref().map(|table| {
@@ -2070,7 +2087,7 @@ fn resource_glue(
         }
 
         #[doc = #doc]
-        pub(crate) fn #glue<E: 'static>(
+        pub(crate) fn #glue<E: 'static #state_type>(
             service: ::#facade::Service<E>
             #state_of
             #resources_of

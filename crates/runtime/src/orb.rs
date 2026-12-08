@@ -27,6 +27,8 @@ pub(crate) struct Implementation {
     #[cfg(feature = "rpc")]
     pub contract: Option<Result<(String, tembra_contracts::PreparedContract, String)>>,
     pub access: Option<Access>,
+    /// The WIT state that each object of the service declares.
+    pub state: Option<crate::wit_state::ServiceState>,
 }
 
 /// A typed service. Methods execute once; only the portable entrypoint invokes serde.
@@ -63,6 +65,7 @@ impl<E: 'static> Service<E> {
                 #[cfg(feature = "rpc")]
                 contract: None,
                 access: None,
+                state: None,
             },
             marker: std::marker::PhantomData,
         }
@@ -111,6 +114,14 @@ impl<E: 'static> Service<E> {
             let _ = (binding, prepared);
             self
         }
+    }
+
+    /// Make `T` the WIT state of this service. Each object's factory must declare it with
+    /// [`Declaration::state`], or the object fails with `invalid/state`. The service keeps one
+    /// contract for all its objects.
+    pub fn state<T: crate::WitState>(mut self, contract: crate::StateContract) -> Self {
+        self.implementation.state = Some(crate::wit_state::ServiceState::new::<T>(contract));
+        self
     }
 
     /// Set the ownership policy and optional idle retention period.

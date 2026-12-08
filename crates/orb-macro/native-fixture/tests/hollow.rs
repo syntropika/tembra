@@ -2,7 +2,7 @@
 //! below it and whose WIT resource sits in another, reached through the client and the handle the
 //! Orb re-exports.
 use futures::{FutureExt, executor::LocalPool};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::rc::Rc;
 use tembra::Host;
 use tembra_orb_native_fixture::hollow::{self, TokenHandle, TokensClient};
@@ -18,7 +18,6 @@ fn a_service_reaches_its_state_and_resource_in_modules_below_it() {
     let host = Host::new(pool.spawner());
     host.install(vec![hollow::orb().unwrap()]).unwrap();
     let reference = Rc::new(host.get(TOKENS, vec!["main".into()], "host").unwrap());
-    let state = reference.state::<Value>().unwrap();
     let client = TokensClient::new(reference.clone());
     let numbers = pool
         .run_until(host.root("host", move |context| {
@@ -37,7 +36,7 @@ fn a_service_reaches_its_state_and_resource_in_modules_below_it() {
         }))
         .unwrap();
     assert_eq!(numbers, [3, 20, 4, 3]);
-    assert_eq!(*state.value().unwrap(), json!({"count": 3}));
+    assert_eq!(reference.state_snapshot().unwrap().1, json!({"count": 3}));
     reference.release().unwrap();
     pool.run_until(host.close()).unwrap();
     assert!(host.errors().is_empty(), "{:?}", host.errors());

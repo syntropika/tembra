@@ -117,7 +117,11 @@ mod tests {
             .run_until(hearth.ready())
             .expect_err("the activation fails");
         assert_eq!(
-            (refused.code, refused.reason.as_str(), refused.message.as_str()),
+            (
+                refused.code,
+                refused.reason.as_str(),
+                refused.message.as_str()
+            ),
             (
                 Code::Unavailable,
                 "resource",

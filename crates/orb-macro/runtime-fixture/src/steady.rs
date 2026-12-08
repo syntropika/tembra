@@ -86,7 +86,8 @@ pub mod steady {
 mod tests {
     use super::steady;
     use crate::native::{call, hosting, ready};
-    use serde_json::{Value, json};
+    use serde_json::json;
+    use tembra::WitState;
 
     /// Natively too, each object keeps its count through the local state schema while methods
     /// use the consumed contract and context refuses `mallory`.
@@ -110,7 +111,13 @@ mod tests {
             json!({"total": 5, "steps": 2})
         );
         assert_eq!(
-            *counter.state::<Value>().unwrap().value().unwrap(),
+            counter
+                .state::<steady::counting::Kept>()
+                .unwrap()
+                .value()
+                .unwrap()
+                .encode()
+                .unwrap(),
             json!({"count": {"total": 5, "steps": 2}})
         );
         counter.release().unwrap();

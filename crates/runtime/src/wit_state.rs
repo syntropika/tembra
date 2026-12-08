@@ -1,18 +1,101 @@
-//! One checked state contract shared by native declarations and component adapters.
+//! WIT state: the checked contract of one service's state role and the Rust values that are
+//! that state. Native declarations and component adapters share this one path.
 use crate::{Error, Result, core};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::{
+    any::{Any, TypeId},
+    collections::BTreeMap,
+    rc::Rc,
+};
 use tembra_contracts::{
     CheckedStatePatch, PreparedContract, StateBinding, StateFieldChange, StateRole,
 };
 
+/// The checked state role of one service: the prepared contract and its state binding.
 #[derive(Clone)]
-pub struct TypedStateContract {
+pub struct StateContract {
     contract: PreparedContract,
     binding: StateBinding,
 }
 
-impl TypedStateContract {
+/// A Rust value that is the WIT state of one service. `#[state]` implements it.
+///
+/// The runtime stores the value itself. It encodes the value only for portable reads and for
+/// readers of another Rust type.
+pub trait WitState: Sized + 'static {
+    /// Write the canonical WIT value that the contract checks: exact integers, WIT field names.
+    fn encode(&self) -> Result<Value>;
+
+    /// Read a canonical WIT value. Refuse every other shape with `invalid/state`.
+    fn decode(value: Value) -> Result<Self>;
+
+    /// Copy the value for one change. Author types need no `Clone`.
+    fn duplicate(&self) -> Self;
+
+    /// Apply the WIT value rules in place: refuse a non-finite float with `invalid/state`, and
+    /// store negative zero as zero.
+    fn normalize(&mut self, contract: &StateContract) -> Result<()>;
+
+    /// Apply the owner's rule. Refuse with `invalid/state_validation`.
+    fn validate(&self, contract: &StateContract) -> Result<()>;
+}
+
+/// How a retained WIT state value writes its canonical and portable forms.
+#[derive(Clone)]
+pub(crate) struct WitCodec {
+    pub encode: fn(&dyn Any) -> Result<Value>,
+    pub contract: Rc<StateContract>,
+}
+
+impl WitCodec {
+    /// The codec of values of type `T` under `contract`.
+    pub fn of<T: WitState>(contract: Rc<StateContract>) -> Self {
+        Self {
+            encode: encode_any::<T>,
+            contract,
+        }
+    }
+}
+
+/// The WIT state of one service: the Rust type its objects store and the contract that checks it.
+#[derive(Clone)]
+pub(crate) struct ServiceState {
+    type_id: TypeId,
+    contract: Rc<StateContract>,
+}
+
+impl ServiceState {
+    /// Bind values of type `T` to `contract`.
+    pub fn new<T: WitState>(contract: StateContract) -> Self {
+        Self {
+            type_id: TypeId::of::<T>(),
+            contract: Rc::new(contract),
+        }
+    }
+
+    /// The contract, when `T` is the service's state type. Refuse another type with
+    /// `invalid/state_type`.
+    pub fn contract<T: WitState>(&self) -> Result<&Rc<StateContract>> {
+        if self.type_id == TypeId::of::<T>() {
+            Ok(&self.contract)
+        } else {
+            Err(Error::invalid(
+                core::Reason::StateType,
+                "the service declares another WIT state type",
+            ))
+        }
+    }
+}
+
+/// Encode a retained value whose type the codec names.
+fn encode_any<T: WitState>(value: &dyn Any) -> Result<Value> {
+    value
+        .downcast_ref::<T>()
+        .ok_or_else(crate::orb::type_error)?
+        .encode()
+}
+
+impl StateContract {
     /// Resolve generated roles from prepared bytes and check their actual WIT shapes.
     pub fn new(
         bytes: &[u8],
@@ -96,8 +179,8 @@ impl TypedStateContract {
             .map_err(invalid)
     }
 
-    /// Prepare a wire patch for an already admitted state update; the state validates its candidate.
-    pub(crate) fn patch_candidate(&self, value: &Value, patch: Value) -> Result<Value> {
+    /// Apply a wire patch to a canonical value. The state handle checks the candidate.
+    pub fn patch_candidate(&self, value: &Value, patch: Value) -> Result<Value> {
         let patch = self
             .contract
             .state_patch_from_wire(&self.binding, patch)

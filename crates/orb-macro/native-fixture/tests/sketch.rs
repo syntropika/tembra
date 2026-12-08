@@ -2,7 +2,7 @@
 use futures::{FutureExt, executor::LocalPool};
 use serde_json::{Value, json};
 use std::rc::Rc;
-use tembra::Host;
+use tembra::{Host, WitState};
 use tembra_orb_native_fixture::sketch;
 
 const PAD: &str = "calculator::example:sketch/pad@1.0.0";
@@ -28,7 +28,12 @@ fn serde_attributes_do_not_change_typed_state_shape() {
         .unwrap();
     assert_eq!(answer, json!([1.5, 0.25]));
     assert_eq!(
-        *pad.state::<Value>().unwrap().value().unwrap(),
+        pad.state::<sketch::pad::Sketch>()
+            .unwrap()
+            .value()
+            .unwrap()
+            .encode()
+            .unwrap(),
         json!({ "shape": { "tag": "circle", "val": { "radius": 1.5 } }, "size": { "scale": 0.25 } })
     );
 }

@@ -88,13 +88,11 @@ impl Declaration {
                             .transpose()?
                             .unwrap_or(0);
                         let payload = retained.kernel().allocate_handle()?;
-                        retained.0.values.borrow_mut().insert(
-                            payload,
-                            ValueRecord {
-                                value,
-                                portable: None,
-                            },
-                        );
+                        retained
+                            .0
+                            .values
+                            .borrow_mut()
+                            .insert(payload, ValueRecord { value, codec: None });
                         if let Err(error) = retained
                             .kernel()
                             .enqueue(subscription, core::Delivery { payload, bytes })

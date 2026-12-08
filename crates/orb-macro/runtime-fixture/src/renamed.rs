@@ -49,7 +49,8 @@ pub mod tally {
 mod tests {
     use super::tally;
     use crate::native::{call, hosting, ready};
-    use serde_json::{Value, json};
+    use sdk::WitState;
+    use serde_json::json;
 
     /// Natively too, each copy of the module reaches the facade as `sdk`, the crate's only name for
     /// it: `orb()` serves the counter of the build's features, which keeps its state and reads the
@@ -58,17 +59,23 @@ mod tests {
     fn a_renamed_facade_serves_the_copies_natively() {
         let (mut pool, host) = hosting(tally::orb().unwrap());
         let counter = ready(&mut pool, &host, "example:renamed/counter@1.0.0");
-        let state = counter.state::<Value>().unwrap();
+        let state = counter.state::<tally::counter::Count>().unwrap();
         let mut answer = |method: &'static str, arguments| {
             call(&mut pool, &host, &counter, "alice", method, arguments)
         };
         assert_eq!(answer("add", json!([2])), json!("alice counts 2"));
         assert_eq!(answer("add", json!([3])), json!("alice counts 5"));
-        assert_eq!(*state.value().unwrap(), json!({"total": 5}));
+        assert_eq!(
+            state.value().unwrap().encode().unwrap(),
+            json!({"total": 5})
+        );
         #[cfg(feature = "archive")]
         {
             assert_eq!(answer("reset", json!([])), json!(5));
-            assert_eq!(*state.value().unwrap(), json!({"total": 0}));
+            assert_eq!(
+                state.value().unwrap().encode().unwrap(),
+                json!({"total": 0})
+            );
         }
         counter.release().unwrap();
         pool.run_until(host.close()).unwrap();

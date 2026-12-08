@@ -1,6 +1,6 @@
 //! Install interpreter-backed callbacks through the existing native Orb facade.
 use crate::{
-    bindings::{BoundMethod, Environment, EnvironmentService, Import, Roles},
+    bindings::{BoundMethod, Environment, EnvironmentService, Import, Roles, WireState},
     failure,
     worker::Session,
 };
@@ -185,6 +185,12 @@ pub(crate) fn orb(
             let session = gate_session.clone();
             async move { session.reserve_factory().await }
         });
+        // Each object of a service with a checked state role declares that state.
+        if contract.states().contains_key(&service.interface) {
+            implementation = implementation.state::<WireState>(
+                tembra::StateContract::from_prepared(contract.clone(), &service.interface)?,
+            );
+        }
         // The guest selects each method by its export slot through the Load table.
         for method in service.methods.into_keys() {
             let slot = contract

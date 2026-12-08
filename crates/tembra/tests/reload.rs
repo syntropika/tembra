@@ -10,7 +10,7 @@ fn counter(offset: u32) -> Orb {
             self_.internal_state(0_u32, 1, |_| Ok(()))
         })
         .method("read", move |state, _, (): ()| async move {
-            Ok(*state.value()? + offset)
+            Ok(*state.read()? + offset)
         })
         .method("set", |state, context, value: u32| async move {
             state.update(&context, |_| Ok(value))?;
@@ -107,21 +107,18 @@ fn aborted_replacement_cannot_add_state_to_a_live_object() {
     .unwrap();
     let reference = Rc::new(host.get("counter", vec!["main".into()], "alice").unwrap());
     pool.run_until(reference.ready()).unwrap();
-    assert!(reference.state::<u32>().is_err());
+    assert!(reference.state_snapshot().is_err());
     let candidate = Orb::new("counter", 1).service(
         Service::new("counter", |self_| {
             self_.internal_state(99_u32, 1, |_| Ok(()))
         })
-        .method(
-            "read",
-            |state, _, (): ()| async move { Ok(*state.value()?) },
-        ),
+        .method("read", |state, _, (): ()| async move { Ok(*state.read()?) }),
     );
     let error = pool
         .run_until(host.reload(vec![candidate], 5000))
         .unwrap_err();
     assert_eq!(error.reason, "state_migration");
-    assert!(reference.state::<u32>().is_err());
+    assert!(reference.state_snapshot().is_err());
     let called = reference.clone();
     assert_eq!(
         pool.run_until(host.root("alice", move |context| {

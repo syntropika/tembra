@@ -1,5 +1,7 @@
-//! A small parser-free WIT model for guarded runtime patch tests.
-use crate::TypedStateContract;
+//! A small parser-free WIT model and two Rust types of its state, for runtime state tests.
+use crate::{Error, Result, StateContract, WitState, core};
+use serde_json::{Value, json};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use tembra_contracts::{
     Case, Entry, Field, Function, FunctionKind, Interface, Item, Kind, Model, PreparedContract,
@@ -11,7 +13,7 @@ const BINDING: &str = "test:patch/state-counter@1.0.0";
 const INIT: &str = "test:patch/state-counter-init@1.0.0";
 
 /// Construct a parser-free state contract with one scalar and one indexed list.
-pub(super) fn contract(count: Ty, version: u32) -> TypedStateContract {
+pub(crate) fn contract(count: Ty, version: u32) -> StateContract {
     let fields = |fields: &[(&str, Ty)]| {
         fields
             .iter()
@@ -117,5 +119,89 @@ pub(super) fn contract(count: Ty, version: u32) -> TypedStateContract {
             .into(),
         )
         .unwrap();
-    TypedStateContract::from_prepared(prepared, SERVICE).unwrap()
+    StateContract::from_prepared(prepared, SERVICE).unwrap()
+}
+
+thread_local! {
+    static CHECKS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How many times this thread ran the owner's rule of a fixture state.
+pub(crate) fn checks() -> usize {
+    CHECKS.with(Cell::get)
+}
+
+/// Forget the rule runs of this thread.
+pub(crate) fn reset_checks() {
+    CHECKS.with(|checks| checks.set(0));
+}
+
+/// The owner's rule of both fixture types: it refuses a count of nine.
+fn rule(count: u64) -> Result<()> {
+    CHECKS.with(|checks| checks.set(checks.get() + 1));
+    if count == 9 {
+        return Err(Error::invalid(
+            core::Reason::StateValidation,
+            "count was refused",
+        ));
+    }
+    Ok(())
+}
+
+/// The state of [`contract`] with a `u32` count, as a Rust record.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Counter {
+    pub count: u32,
+    pub items: Vec<u32>,
+}
+
+impl WitState for Counter {
+    fn encode(&self) -> Result<Value> {
+        Ok(json!({"count": self.count, "items": self.items}))
+    }
+
+    fn decode(value: Value) -> Result<Self> {
+        serde_json::from_value::<(u32, Vec<u32>)>(json!([value["count"], value["items"]]))
+            .map(|(count, items)| Self { count, items })
+            .map_err(|error| Error::invalid(core::Reason::State, error.to_string()))
+    }
+
+    fn duplicate(&self) -> Self {
+        self.clone()
+    }
+
+    fn normalize(&mut self, _: &StateContract) -> Result<()> {
+        Ok(())
+    }
+
+    fn validate(&self, _: &StateContract) -> Result<()> {
+        rule(self.count.into())
+    }
+}
+
+/// The state of [`contract`] as its canonical WIT value, as a component adapter keeps it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Wire(pub Value);
+
+impl WitState for Wire {
+    fn encode(&self) -> Result<Value> {
+        Ok(self.0.clone())
+    }
+
+    fn decode(value: Value) -> Result<Self> {
+        Ok(Self(value))
+    }
+
+    fn duplicate(&self) -> Self {
+        self.clone()
+    }
+
+    fn normalize(&mut self, _: &StateContract) -> Result<()> {
+        Ok(())
+    }
+
+    fn validate(&self, contract: &StateContract) -> Result<()> {
+        contract.validate(&self.0)?;
+        rule(self.0["count"].as_u64().unwrap_or_default())
+    }
 }

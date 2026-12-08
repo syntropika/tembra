@@ -124,7 +124,14 @@ fn each_object_is_built_once_by_its_create() {
     );
     pool.run_until_stalled();
     for object in &objects {
-        assert_eq!(object.state::<String>().err().unwrap().reason, "state");
+        assert_eq!(
+            object
+                .state::<tembra_orb_native_fixture::calculator::walker::Position>()
+                .err()
+                .unwrap()
+                .reason,
+            "state"
+        );
     }
     assert_eq!(
         reported(&events, "open "),

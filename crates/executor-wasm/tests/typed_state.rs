@@ -1,4 +1,7 @@
 //! The same typed mutations run natively and in the real generated component.
+#[path = "support/canonical.rs"]
+mod canonical;
+use canonical::Canonical;
 use futures::{FutureExt, executor::LocalPool};
 use serde_json::{Value, json};
 use std::rc::Rc;
@@ -68,12 +71,12 @@ fn native_and_compiled_typed_state_keep_exact_values_for_the_same_operations() {
     let native = reference(&mut pool, &host, "calculator", "main");
     let compiled = reference(&mut pool, &host, "compiled", "main");
     let other = reference(&mut pool, &host, "compiled", "other");
-    let native_state = native.state::<Value>().unwrap();
-    let compiled_state = compiled.state::<Value>().unwrap();
-    let initial = (*compiled_state.value().unwrap()).clone();
+    let native_state = native.state::<Canonical>().unwrap();
+    let compiled_state = compiled.state::<Canonical>().unwrap();
+    let initial = compiled_state.value().unwrap().0.clone();
     assert_eq!(initial["amount"], json!(9_007_199_254_740_993_u64));
     assert_eq!(initial["label"], "18446744073709551615");
-    assert_eq!(*native_state.value().unwrap(), initial);
+    assert_eq!(native_state.value().unwrap().0, initial);
     let mut other_expected = initial.clone();
     other_expected["items"][0]["serial"] = json!(77);
     other_expected["mutations"] = json!(1);
@@ -111,8 +114,8 @@ fn native_and_compiled_typed_state_keep_exact_values_for_the_same_operations() {
         let compiled_answer = call(&mut pool, &host, &compiled, method, arguments);
         assert_eq!(compiled_answer, native_answer, "{method}");
         assert_eq!(
-            *compiled_state.value().unwrap(),
-            *native_state.value().unwrap(),
+            compiled_state.value().unwrap().0,
+            native_state.value().unwrap().0,
             "{method}"
         );
         // Alternating objects must not reuse a cache for another owner with the same revision.
@@ -123,11 +126,11 @@ fn native_and_compiled_typed_state_keep_exact_values_for_the_same_operations() {
         );
         assert_eq!(
             call(&mut pool, &host, &compiled, "read", json!([])),
-            *compiled_state.value().unwrap(),
+            compiled_state.value().unwrap().0,
             "{method}: original owner"
         );
     }
-    let retained = compiled_state.value().unwrap();
+    let retained = compiled_state.value().unwrap().0.clone();
     assert_eq!(retained["amount"], json!(u64::MAX));
     assert_eq!(retained["debt"], json!(i64::MIN));
     assert_eq!(retained["optional"], Value::Null);
@@ -143,12 +146,9 @@ fn native_and_compiled_typed_state_keep_exact_values_for_the_same_operations() {
     pool.run_until(host.settled());
     assert_eq!(
         call(&mut pool, &host, &compiled, "read", json!([])),
-        *retained
+        retained
     );
-    assert_eq!(
-        call(&mut pool, &host, &native, "read", json!([])),
-        *retained
-    );
+    assert_eq!(call(&mut pool, &host, &native, "read", json!([])), retained);
     native.release().unwrap();
     compiled.release().unwrap();
     other.release().unwrap();

@@ -8,7 +8,7 @@ The default build contains the native host only; it does not compile Wasmtime, T
 tembra = "0.10.1"
 ```
 
-The facade has eight public features:
+The facade has seven public features:
 
 | Feature                | Purpose                                                                                   |
 | ---------------------- | ----------------------------------------------------------------------------------------- |
@@ -16,15 +16,12 @@ The facade has eight public features:
 | `macros`               | Rust Orb declarations and generated WIT bindings                                          |
 | `contracts`            | Prepared contract model through `tembra::contracts`                                       |
 | `authoring`            | WIT parsing, component verification and artifact packaging                                |
-| `typed-state`          | Native WIT state declarations for the host                                                |
 | `wasm`                 | Isolated native Wasmtime execution through `tembra::wasm`; enables `host` and `contracts` |
 | `embedded-interpreter` | Bundled TypeScript interpreter for native hosts; enables `wasm`                           |
 | `rpc`                  | Native RPC transport; enables `host`                                                      |
 
-Hooks, managed subscriptions and method access policies are standard host capabilities.
+Hooks, managed subscriptions, method access policies and WIT state are standard host capabilities.
 Telemetry is available in the SDK but records only when `HostOptions.telemetry` is set.
-The runtime enables `typed-state` automatically through `macros` and `wasm`.
-Native hosts can select `typed-state` directly to declare WIT state.
 The browser target keeps the native host lean even when workspace features are enabled;
 browser applications execute isolated Orbs through the TypeScript SDK.
 

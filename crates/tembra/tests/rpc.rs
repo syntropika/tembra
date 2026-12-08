@@ -7,7 +7,7 @@ use std::{
     rc::Rc,
 };
 use tembra::{
-    Code, Error, Host, Orb, Service,
+    Code, Error, Host, Orb, Service, WitState,
     rpc::{Connection, Options, serve},
 };
 
@@ -24,7 +24,7 @@ type Frames = Rc<RefCell<Vec<Value>>>;
 
 /// The RPC state frame retains the exact 64-bit value in its portable envelope.
 fn observed(count: i32, text: &str) -> Value {
-    let mut snapshot = fixtures::snapshot(count, text);
+    let mut snapshot = WitState::encode(&fixtures::Counter::new(count, text)).unwrap();
     snapshot["ownerId"] = json!({"$tembra":["bigint",u64::MAX.to_string()]});
     snapshot
 }
@@ -123,8 +123,9 @@ fn get_call_state_and_release_share_one_native_object() {
             Service::new("counter", |declaration| {
                 fixtures::state(&declaration, 0, "")
             })
+            .state::<fixtures::Counter>(fixtures::contract())
             .method("set", |state, ctx, (value,): (i32,)| async move {
-                state.update(&ctx, |_| Ok(fixtures::snapshot(value, "")))?;
+                state.update(&ctx, |next| *next = fixtures::Counter::new(value, ""))?;
                 Ok(value)
             }),
         ),
@@ -178,8 +179,9 @@ fn reentrant_sender_mutation_publishes_the_latest_state_after_the_get_reply() {
                     Ok(state)
                 }
             })
+            .state::<fixtures::Counter>(fixtures::contract())
             .method("set", |state, ctx, (value,): (i32,)| async move {
-                state.update(&ctx, |_| Ok(fixtures::snapshot(value, "")))?;
+                state.update(&ctx, |next| *next = fixtures::Counter::new(value, ""))?;
                 Ok(())
             }),
         ),
@@ -198,8 +200,8 @@ fn reentrant_sender_mutation_publishes_the_latest_state_after_the_get_reply() {
         sent.borrow_mut().push(frame);
         if acquired {
             let state = state.borrow().as_ref().unwrap().clone();
-            state.update(&context, |_| Ok(fixtures::snapshot(7, "")))?;
-            state.update(&context, |_| Ok(fixtures::snapshot(8, "")))?;
+            state.update(&context, |next| *next = fixtures::Counter::new(7, ""))?;
+            state.update(&context, |next| *next = fixtures::Counter::new(8, ""))?;
         }
         Ok(())
     });
@@ -481,9 +483,12 @@ fn oversized_initial_state_returns_a_bounded_error_without_retaining_a_claim() {
     let host = Host::new(pool.spawner());
     host.install(vec![
         Orb::new("state", 1)
-            .service(Service::new("large", |declaration| {
-                fixtures::state(&declaration, 0, &"x".repeat(1024))
-            }))
+            .service(
+                Service::new("large", |declaration| {
+                    fixtures::state(&declaration, 0, &"x".repeat(1024))
+                })
+                .state::<fixtures::Counter>(fixtures::contract()),
+            )
             .service(Service::new("small", |_| Ok(()))),
     ])
     .unwrap();
@@ -515,15 +520,18 @@ fn oversized_initial_state_returns_a_bounded_error_without_retaining_a_claim() {
 fn oversized_live_state_closes_with_the_frame_limit_cause() {
     let mut pool = LocalPool::new();
     let host = Host::new(pool.spawner());
-    host.install(vec![Orb::new("state", 1).service(
-        Service::new("state", |declaration| fixtures::state(&declaration, 0, "")).method(
-            "grow",
-            |state, ctx, (): ()| async move {
-                state.update(&ctx, |_| Ok(fixtures::snapshot(0, &"x".repeat(1024))))?;
-                Ok(())
-            },
+    host.install(vec![
+        Orb::new("state", 1).service(
+            Service::new("state", |declaration| fixtures::state(&declaration, 0, ""))
+                .state::<fixtures::Counter>(fixtures::contract())
+                .method("grow", |state, ctx, (): ()| async move {
+                    state.update(&ctx, |next| {
+                        *next = fixtures::Counter::new(0, &"x".repeat(1024))
+                    })?;
+                    Ok(())
+                }),
         ),
-    )])
+    ])
     .unwrap();
     let mut limits = options();
     limits.max_frame = 256;
@@ -891,9 +899,10 @@ fn assert_shared_state_failure_isolated(failure: SharedStateFailure) {
                 Service::new("shared", |declaration| {
                     fixtures::state(&declaration, 0, "initial")
                 })
+                .state::<fixtures::Counter>(fixtures::contract())
                 .method("set", |state, ctx, (value,): (String,)| async move {
                     let length = value.len();
-                    state.update(&ctx, |_| Ok(fixtures::snapshot(0, &value)))?;
+                    state.update(&ctx, |next| *next = fixtures::Counter::new(0, &value))?;
                     Ok(length)
                 }),
             )

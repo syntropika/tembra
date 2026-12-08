@@ -8,7 +8,7 @@ use futures::executor::LocalPool;
 use serde_json::{Value, json};
 use std::rc::Rc;
 use tembra::wasm::{Engine, Install, Limits};
-use tembra::{Host, Reference};
+use tembra::{Error, Host, Reference, StateContract, WitState};
 
 /// The service of the Orb `counter`, named after its exported interface.
 const COUNTER: &str = "counter::example:counter/counter@1.0.0";
@@ -30,9 +30,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 2. The host observes the object's state like any native state, with no method involved:
     //    the current value now, and every change the kernel adopts from here on.
-    let state = counter.state::<Value>()?;
+    let state = counter.state::<Count>()?;
     let _watch = state.subscribe(|value| {
-        println!("observed state      {value}");
+        println!("observed state      {}", value.encode()?);
         Ok(())
     })?;
 
@@ -80,6 +80,48 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(format!("host errors: {errors:?}").into());
     }
     Ok(())
+}
+
+/// The counter's state record as the host reads it: the component keeps its WIT value, and the
+/// host decodes it into this type once per revision.
+struct Count {
+    total: i64,
+    steps: u32,
+}
+
+impl WitState for Count {
+    fn encode(&self) -> tembra::Result<Value> {
+        Ok(json!({"total": self.total, "steps": self.steps}))
+    }
+
+    fn decode(value: Value) -> tembra::Result<Self> {
+        let total = value["total"].as_i64();
+        let steps = value["steps"]
+            .as_u64()
+            .and_then(|steps| u32::try_from(steps).ok());
+        match (total, steps) {
+            (Some(total), Some(steps)) => Ok(Self { total, steps }),
+            _ => Err(Error::invalid(
+                "state",
+                "expected the counter's state record",
+            )),
+        }
+    }
+
+    fn duplicate(&self) -> Self {
+        Self {
+            total: self.total,
+            steps: self.steps,
+        }
+    }
+
+    fn normalize(&mut self, _: &StateContract) -> tembra::Result<()> {
+        Ok(())
+    }
+
+    fn validate(&self, _: &StateContract) -> tembra::Result<()> {
+        Ok(())
+    }
 }
 
 /// Print a WIT `result<count, string>` as the boundary carries it: `{"tag":"ok","val":...}` or

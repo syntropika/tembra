@@ -152,9 +152,29 @@ pub(super) fn code(codec: &Codec<'_>, ident: &Ident, kind: &NodeKind, scope: usi
     };
     let write_name = &codec.encode;
     let read_name = &codec.decode;
+    let copy_name = &codec.duplicate;
+    let (copy, normalize) = codec.node_copy(kind);
+    let normalize = normalize.map(|body| {
+        let normalize_name = &codec.normalize;
+        quote! {
+            /// Refuse a non-finite float and store negative zero as zero, in place.
+            pub(crate) fn #normalize_name(&mut self)
+                -> ::core::result::Result<(), ::std::string::String>
+            {
+                #body
+            }
+        }
+    });
     quote! {
         ::#facade::__host! {
             impl #ident {
+                /// Copy this value field by field.
+                pub(crate) fn #copy_name(&self) -> Self {
+                    #copy
+                }
+
+                #normalize
+
                 /// Encode this value with the structural state schema.
                 pub(crate) fn #write_name(&self)
                     -> ::core::result::Result<::#facade::serde_json::Value, ::std::string::String>

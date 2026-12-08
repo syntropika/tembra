@@ -73,7 +73,8 @@ impl Host {
             .and_then(|services| services.get(service))
             .cloned()
             .ok_or_else(|| Error::invalid(Reason::NativeService, service))?;
-        let declaration = self.declaration(core::Owner::Object(object), orb);
+        let mut declaration = self.declaration(core::Owner::Object(object), orb);
+        declaration.wit = implementation.state.clone();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             (implementation.factory)(declaration.clone())
         }))
@@ -83,6 +84,16 @@ impl Host {
                 "callback",
                 "service factory panicked",
             ))
+        })
+        .and_then(|environment| {
+            if declaration.wit.is_some() && !declaration.has_state() {
+                Err(Error::invalid(
+                    Reason::State,
+                    "the factory declared no WIT state",
+                ))
+            } else {
+                Ok(environment)
+            }
         });
         let parents = self
             .0

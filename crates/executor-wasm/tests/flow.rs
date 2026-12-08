@@ -1,4 +1,6 @@
 //! Run with an explicitly built interpreter and prepared source, never a mocked VM.
+#[path = "support/canonical.rs"]
+mod canonical;
 mod support;
 use futures::{FutureExt, executor::LocalPool};
 use serde_json::{Value, json};
@@ -77,7 +79,14 @@ fn real_interpreter_flow() {
         .boxed_local()
     }))
     .unwrap();
-    assert_eq!(reference.state::<Value>().err().unwrap().reason, "state");
+    assert_eq!(
+        reference
+            .state::<canonical::Canonical>()
+            .err()
+            .unwrap()
+            .reason,
+        "state"
+    );
     reference.release().unwrap();
     pool.run_until(host.close()).unwrap();
     assert_eq!(engine.instances(), 0);

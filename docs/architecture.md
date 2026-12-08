@@ -106,7 +106,7 @@ Swift and Kotlin can send metadata requests from different threads.
 Every standard kernel includes hooks, managed subscriptions, method access policies and
 telemetry support. The SDK records telemetry only when `HostOptions.telemetry` is set.
 `host.features` reports backend capabilities, including for custom kernels; it does not
-select Cargo features. The [Rust facade](rust.md) keeps eight public features for optional
+select Cargo features. The [Rust facade](rust.md) keeps seven public features for optional
 dependencies and tooling.
 
 See [lifecycle programs](../crates/core/src/program/mod.rs) and [platform entrypoints](typescript.md).

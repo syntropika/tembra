@@ -1,6 +1,6 @@
 use crate::core::Reason;
 use crate::{
-    Error, Orb, Result, State, core,
+    Error, InternalState, Orb, Result, State, core,
     orb::{Data, Implementation, type_error},
 };
 use futures::{
@@ -50,10 +50,10 @@ pub use tasks::TaskScope;
 type ForeignNotifier = Rc<dyn Fn(ForeignNotification)>;
 type LogObserver = Rc<dyn Fn(&LogRecord)>;
 type ForeignDispatcher = Rc<dyn Fn(Value) -> LocalBoxFuture<'static, Result<Value>>>;
-type Encoder = Rc<dyn Fn() -> Result<Value>>;
+/// A retained value. A WIT state value keeps the codec that encodes it for other readers.
 struct ValueRecord {
     value: Data,
-    portable: Option<Encoder>,
+    codec: Option<crate::wit_state::WitCodec>,
 }
 
 struct Environment {

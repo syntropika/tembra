@@ -9,12 +9,12 @@ extern crate alloc;
 #[path = "../../native-fixture/src/typed_state.rs"]
 mod typed_state;
 
-#[cfg(feature = "rpc-provider")]
-#[path = "../../native-fixture/src/rpc_provider.rs"]
-mod rpc_provider;
 #[cfg(feature = "rpc-consumer")]
 #[path = "../../native-fixture/src/rpc_consumer.rs"]
 mod rpc_consumer;
+#[cfg(feature = "rpc-provider")]
+#[path = "../../native-fixture/src/rpc_provider.rs"]
+mod rpc_provider;
 
 #[cfg(feature = "hook-gate")]
 #[path = "../../native-fixture/src/hook_gate.rs"]
@@ -30,9 +30,6 @@ mod cellar;
 #[cfg(feature = "codec-consumer")]
 #[path = "../../native-fixture/src/codec/consumer.rs"]
 mod codec_consumer;
-#[cfg(feature = "packet-reader")]
-#[path = "../../native-fixture/src/codec/packets.rs"]
-mod packet_reader;
 #[cfg(feature = "codec-provider")]
 #[path = "../../native-fixture/src/codec/provider.rs"]
 mod codec_provider;
@@ -54,10 +51,13 @@ mod keywords;
 mod kiln;
 #[cfg(feature = "lamps")]
 mod lamps;
-#[cfg(feature = "quay")]
-mod quay;
 #[cfg(all(test, any(feature = "native", feature = "native-sdk")))]
 mod native;
+#[cfg(feature = "packet-reader")]
+#[path = "../../native-fixture/src/codec/packets.rs"]
+mod packet_reader;
+#[cfg(feature = "quay")]
+mod quay;
 #[cfg(feature = "renamed")]
 mod renamed;
 #[cfg(feature = "steady")]
@@ -123,16 +123,38 @@ mod guest {
         use alloc::{format, string::String, vec::Vec};
 
         /// A point on a grid.
-        #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-        #[derive(serde::Serialize, serde::Deserialize)]
+        #[derive(
+            Debug,
+            Clone,
+            Copy,
+            Default,
+            PartialEq,
+            Eq,
+            Hash,
+            PartialOrd,
+            Ord,
+            serde::Serialize,
+            serde::Deserialize,
+        )]
         pub struct Point {
             pub x: i32,
             pub y: i32,
         }
 
         /// Where a walker faces; a fresh walker faces north.
-        #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-        #[derive(serde::Serialize, serde::Deserialize)]
+        #[derive(
+            Debug,
+            Clone,
+            Copy,
+            Default,
+            PartialEq,
+            Eq,
+            Hash,
+            PartialOrd,
+            Ord,
+            serde::Serialize,
+            serde::Deserialize,
+        )]
         pub enum Heading {
             #[default]
             North,
@@ -258,7 +280,11 @@ mod guest {
                 let first = counter_ref::get(vec![key.clone()]).await?;
                 let again = counter_ref::get(vec![key]).await?;
                 let second = counter_ref::get(vec![other]).await?;
-                let added = [first.add(amount).await, again.add(amount).await, second.add(amount).await];
+                let added = [
+                    first.add(amount).await,
+                    again.add(amount).await,
+                    second.add(amount).await,
+                ];
                 let (one, two) = (first.read().await, second.read().await);
                 Ok(format!("{added:?} {} {}", tally(&one), tally(&two)))
             }

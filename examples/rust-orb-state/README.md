@@ -101,7 +101,7 @@ observed state      {"steps":3,"total":4999999999}
 add(1)           -> ok {"steps":3,"total":4999999999}
 ```
 
-The `observed state` lines come from `reference.state::<Value>()?.subscribe(..)` in the host: the
+The `observed state` lines come from `reference.state::<Count>()?.subscribe(..)` in the host: the
 first with the initial value, then one per update the kernel adopts, before the method returns. The
 refused addition reaches no observer: the validator stopped it in the component, before the kernel
 saw a new value, and `add` reports it as the `err` case of its WIT `result`. The reload installs a

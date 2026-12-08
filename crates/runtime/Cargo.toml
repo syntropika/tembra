@@ -9,13 +9,11 @@ description = "Shared Rust host implementation for Tembra"
 
 [features]
 default = []
-# Internal dependency gate selected by facade macros and Wasm execution.
-typed-state = ["dep:tembra-contracts"]
-rpc = ["dep:tembra-contracts", "dep:getrandom"]
+rpc = ["dep:getrandom"]
 
 [dependencies]
 tembra-core.workspace = true
-tembra-contracts = { workspace = true, default-features = false, optional = true }
+tembra-contracts = { workspace = true, default-features = false }
 getrandom = { version = "0.4.3", features = ["wasm_js"], optional = true }
 futures.workspace = true
 serde.workspace = true

@@ -3,10 +3,10 @@ use futures::{FutureExt, executor::LocalPool};
 use serde_json::{Value, json};
 use std::{cell::RefCell, rc::Rc};
 use tembra::{
-    Host, Reference,
+    Host, Reference, WitState,
     rpc::{Options, serve},
 };
-use tembra_orb_native_fixture::typed;
+use tembra_orb_native_fixture::typed::{self, ledger::Book};
 
 const LEDGER: &str = "calculator::example:typed-state/ledger@1.0.0";
 
@@ -61,16 +61,16 @@ fn exact_nested_state_without_serde_survives_sparse_and_structural_updates() {
     host.install(vec![typed::orb().unwrap()]).unwrap();
     let main = ledger(&mut pool, &host, "main");
     let other = ledger(&mut pool, &host, "other");
-    let state = main.state::<Value>().unwrap();
+    let state = main.state::<Book>().unwrap();
     let observed = Rc::new(RefCell::new(Vec::new()));
     let seen = observed.clone();
     let observation = state
         .subscribe(move |value| {
-            seen.borrow_mut().push((*value).clone());
+            seen.borrow_mut().push(value.encode().unwrap());
             Ok(())
         })
         .unwrap();
-    assert_eq!(*state.value().unwrap(), initial());
+    assert_eq!(state.value().unwrap().encode().unwrap(), initial());
     assert_eq!(call(&mut pool, &host, &main, "read", json!([])), initial());
 
     let mut expected = initial();
@@ -115,10 +115,19 @@ fn exact_nested_state_without_serde_survives_sparse_and_structural_updates() {
         call(&mut pool, &host, &main, "clear-optional", json!([]))["val"],
         expected
     );
-    assert_eq!(*state.value().unwrap(), expected);
+    assert_eq!(state.value().unwrap().encode().unwrap(), expected);
     assert_eq!(observed.borrow().last(), Some(&expected));
     assert_eq!(observed.borrow().len(), 6);
-    assert_eq!(*other.state::<Value>().unwrap().value().unwrap(), initial());
+    assert_eq!(
+        other
+            .state::<Book>()
+            .unwrap()
+            .value()
+            .unwrap()
+            .encode()
+            .unwrap(),
+        initial()
+    );
 
     pool.run_until(host.reload(vec![typed::orb().unwrap()], 5_000))
         .unwrap();
@@ -139,17 +148,17 @@ fn refusals_cancellation_and_stale_candidates_keep_authoritative_state_without_r
     let host = Host::new(pool.spawner());
     host.install(vec![typed::orb().unwrap()]).unwrap();
     let main = ledger(&mut pool, &host, "main");
-    let state = main.state::<Value>().unwrap();
+    let state = main.state::<Book>().unwrap();
     assert_eq!(
         call(&mut pool, &host, &main, "refuse", json!([])),
         json!({"tag": "err", "val": "the label was refused"})
     );
-    assert_eq!(*state.value().unwrap(), initial());
+    assert_eq!(state.value().unwrap().encode().unwrap(), initial());
     assert_eq!(
         call(&mut pool, &host, &main, "cancel", json!([])),
         json!({"tag": "ok", "val": [1, initial()]})
     );
-    assert_eq!(*state.value().unwrap(), initial());
+    assert_eq!(state.value().unwrap().encode().unwrap(), initial());
     assert_eq!(
         call(&mut pool, &host, &main, "cancel-calls", json!([])),
         json!(1)
@@ -162,7 +171,7 @@ fn refusals_cancellation_and_stale_candidates_keep_authoritative_state_without_r
         call(&mut pool, &host, &main, "cancel-calls", json!([])),
         json!(1)
     );
-    assert_eq!(*state.value().unwrap(), initial());
+    assert_eq!(state.value().unwrap().encode().unwrap(), initial());
     let mut inner = initial();
     inner["amount"] = json!(u64::MAX);
     inner["mutations"] = json!(1);
@@ -170,13 +179,13 @@ fn refusals_cancellation_and_stale_candidates_keep_authoritative_state_without_r
         call(&mut pool, &host, &main, "nested", json!([])),
         json!({"tag": "ok", "val": [1, inner]})
     );
-    assert_eq!(*state.value().unwrap(), inner);
+    assert_eq!(state.value().unwrap().encode().unwrap(), inner);
     assert_eq!(
         call(&mut pool, &host, &main, "nested-refused", json!([])),
         json!({"tag": "err", "val": "the label was refused"})
     );
     inner["mutations"] = json!(2);
-    assert_eq!(*state.value().unwrap(), inner);
+    assert_eq!(state.value().unwrap().encode().unwrap(), inner);
     main.release().unwrap();
     pool.run_until(host.close()).unwrap();
     assert!(host.errors().is_empty(), "{:?}", host.errors());
@@ -188,15 +197,12 @@ fn stored_floats_normalize_negative_zero_and_refuse_nonfinite_values() {
     let host = Host::new(pool.spawner());
     host.install(vec![typed::orb().unwrap()]).unwrap();
     let main = ledger(&mut pool, &host, "main");
-    let state = main.state::<Value>().unwrap();
+    let state = main.state::<Book>().unwrap();
     assert_eq!(
         call(&mut pool, &host, &main, "negative-zero", json!([]))["tag"],
         "ok"
     );
-    assert_eq!(
-        state.value().unwrap()["ratio"].as_f64().unwrap().to_bits(),
-        0.0_f64.to_bits()
-    );
+    assert_eq!(state.value().unwrap().ratio.to_bits(), 0.0_f64.to_bits());
     assert_eq!(
         call(&mut pool, &host, &main, "large-finite", json!([]))["val"]["ratio"],
         json!(1e20)
@@ -210,7 +216,7 @@ fn stored_floats_normalize_negative_zero_and_refuse_nonfinite_values() {
         call(&mut pool, &host, &main, "nonfinite", json!([]))["tag"],
         "err"
     );
-    assert_eq!(*state.value().unwrap(), *retained);
+    assert!(Rc::ptr_eq(&state.value().unwrap(), &retained));
     main.release().unwrap();
     pool.run_until(host.close()).unwrap();
 }
@@ -349,7 +355,13 @@ fn reload_refuses_changed_types_names_and_legacy_state_without_reinterpretation(
             "42:stable"
         );
         assert_eq!(
-            *reference.state::<Value>().unwrap().value().unwrap(),
+            reference
+                .state::<original::ledger::Balance>()
+                .unwrap()
+                .value()
+                .unwrap()
+                .encode()
+                .unwrap(),
             json!({"amount": 42, "label": "stable"})
         );
     }

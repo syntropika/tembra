@@ -9,6 +9,9 @@
 //! of each object of the provider the step's calls reached, its service, key and principal. The
 //! steps name a service by its interface: a new scenario is a module of the fixture, or a function
 //! of one, and a row of the list.
+#[path = "support/canonical.rs"]
+mod canonical;
+use canonical::Canonical;
 use futures::{FutureExt, executor::LocalPool};
 use serde_json::{Value, json};
 use std::{
@@ -758,9 +761,9 @@ impl Build {
                             }
                             Step::State(wanted) => match service(wanted) {
                                 Ok(reference) => reference
-                                    .state::<Value>()
+                                    .state::<Canonical>()
                                     .and_then(|state| state.value())
-                                    .map(|value| (*value).clone())
+                                    .map(|value| value.0.clone())
                                     .into(),
                                 Err(missing) => missing,
                             },

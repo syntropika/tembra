@@ -1,4 +1,7 @@
 //! Real macro guests link either std or the explicitly selected freestanding runtime.
+#[path = "support/canonical.rs"]
+mod canonical;
+use canonical::Canonical;
 use futures::{FutureExt, executor::LocalPool};
 use serde_json::{Value, json};
 use std::{
@@ -433,9 +436,9 @@ fn walk(pool: &mut LocalPool, host: &Host, name: &str) {
         .unwrap(),
     );
     pool.run_until(walker.ready()).unwrap();
-    let state = walker.state::<Value>().unwrap();
+    let state = walker.state::<Canonical>().unwrap();
     assert_eq!(
-        *state.value().unwrap(),
+        state.value().unwrap().0,
         json!({"at": {"x": 0, "y": 0}, "facing": "north", "moves": 0}),
         "{name}"
     );
@@ -477,7 +480,7 @@ fn walk(pool: &mut LocalPool, host: &Host, name: &str) {
         "{name}"
     );
     assert_eq!(
-        *state.value().unwrap(),
+        state.value().unwrap().0,
         json!({"at": {"x": 0, "y": 0}, "facing": "north", "moves": 6}),
         "{name}"
     );
@@ -517,12 +520,12 @@ fn native_and_component_state_keep_values_with_their_own_wit_types() {
     let compiled = walker("standard::example:runtime/walker@1.0.0");
     let native = walker("calculator::example:calculator/walker@1.0.0");
     let (compiled_state, native_state) = (
-        compiled.state::<Value>().unwrap(),
-        native.state::<Value>().unwrap(),
+        compiled.state::<Canonical>().unwrap(),
+        native.state::<Canonical>().unwrap(),
     );
     assert_eq!(
-        *native_state.value().unwrap(),
-        *compiled_state.value().unwrap()
+        native_state.value().unwrap().0,
+        compiled_state.value().unwrap().0
     );
     counting_call(
         &mut pool,
@@ -551,8 +554,8 @@ fn native_and_component_state_keep_values_with_their_own_wit_types() {
         ]]),
     );
     let walked = json!({"at": {"x": -1, "y": 2}, "facing": "east", "moves": 4});
-    assert_eq!(*compiled_state.value().unwrap(), walked);
-    assert_eq!(*native_state.value().unwrap(), walked);
+    assert_eq!(compiled_state.value().unwrap().0, walked);
+    assert_eq!(native_state.value().unwrap().0, walked);
     assert_eq!(compiled.state_snapshot().unwrap().1, walked);
     // The native walker's coordinates are s64; the component walker's are s32.
     assert_eq!(
@@ -1002,13 +1005,13 @@ fn permit(pool: &mut LocalPool, host: &Host, name: &str) {
         .unwrap(),
     );
     pool.run_until(permits.ready()).unwrap();
-    let state = permits.state::<Value>().unwrap();
+    let state = permits.state::<Canonical>().unwrap();
     let call = |pool: &mut LocalPool, method: &'static str, arguments: Value| {
         counting_call(pool, host, &permits, "alice", method, arguments)
     };
     let access = |read: bool, write: bool, share: bool| json!({"read": read, "write": write, "share": share});
     assert_eq!(
-        *state.value().unwrap(),
+        state.value().unwrap().0,
         json!({"last": access(false, false, false), "grants": 0}),
         "{name}"
     );
@@ -1023,7 +1026,7 @@ fn permit(pool: &mut LocalPool, host: &Host, name: &str) {
         "{name}"
     );
     assert_eq!(
-        *state.value().unwrap(),
+        state.value().unwrap().0,
         json!({"last": access(false, true, true), "grants": 1}),
         "{name}"
     );
@@ -1064,13 +1067,13 @@ fn read(pool: &mut LocalPool, host: &Host, name: &str, counted: u32) {
         .unwrap(),
     );
     pool.run_until(readings.ready()).unwrap();
-    let state = readings.state::<Value>().unwrap();
+    let state = readings.state::<Canonical>().unwrap();
     let call = |pool: &mut LocalPool, method: &'static str, arguments: Value| {
         counting_call(pool, host, &readings, "alice", method, arguments)
     };
     let tally = |count: u32| json!({"key": ["main"], "principal": "host", "count": count});
     assert_eq!(
-        *state.value().unwrap(),
+        state.value().unwrap().0,
         json!({"last": null, "readings": 0}),
         "{name}"
     );
@@ -1082,7 +1085,7 @@ fn read(pool: &mut LocalPool, host: &Host, name: &str, counted: u32) {
         "{name}"
     );
     assert_eq!(
-        *state.value().unwrap(),
+        state.value().unwrap().0,
         json!({"last": after_first, "readings": 1}),
         "{name}"
     );
@@ -1094,7 +1097,7 @@ fn read(pool: &mut LocalPool, host: &Host, name: &str, counted: u32) {
         "{name}"
     );
     assert_eq!(
-        *state.value().unwrap(),
+        state.value().unwrap().0,
         json!({"last": after_second, "readings": 2}),
         "{name}"
     );
@@ -2133,7 +2136,7 @@ fn a_renamed_facade_serves_the_copies_both_ways() {
         let host = Host::new(pool.spawner());
         host.install(vec![orb]).unwrap();
         let counter = ready(&mut pool, &host, "renamed::example:renamed/counter@1.0.0");
-        let state = counter.state::<Value>().unwrap();
+        let state = counter.state::<Canonical>().unwrap();
         let mut call = |method: &'static str, arguments: Value| {
             counting_call(&mut pool, &host, &counter, "alice", method, arguments)
         };
@@ -2147,10 +2150,10 @@ fn a_renamed_facade_serves_the_copies_both_ways() {
             json!("alice counts 5"),
             "{features}"
         );
-        assert_eq!(*state.value().unwrap(), json!({"total": 5}), "{features}");
+        assert_eq!(state.value().unwrap().0, json!({"total": 5}), "{features}");
         if archive {
             assert_eq!(call("reset", json!([])), json!(5), "{features}");
-            assert_eq!(*state.value().unwrap(), json!({"total": 0}), "{features}");
+            assert_eq!(state.value().unwrap().0, json!({"total": 0}), "{features}");
         }
         counter.release().unwrap();
         pool.run_until(host.close()).unwrap();
@@ -2513,15 +2516,15 @@ fn a_state_schema_change_requires_migration_across_versions() {
         pool.run_until(host.settled());
         assert_eq!(reload(&mut pool, &next), Ok(()), "{runtime}");
         let counter = ready(&mut pool, &host, COUNTER);
-        let state = counter.state::<Value>().unwrap();
+        let state = counter.state::<Canonical>().unwrap();
         assert_eq!(
-            *state.value().unwrap(),
+            state.value().unwrap().0,
             json!({"total": 0, "additions": 0}),
             "{runtime}"
         );
         assert_eq!(add(&mut pool, &counter, 2), json!(2), "{runtime}");
         assert_eq!(
-            *state.value().unwrap(),
+            state.value().unwrap().0,
             json!({"total": 2, "additions": 1}),
             "{runtime}"
         );
@@ -3183,7 +3186,7 @@ fn a_typed_state_contract_is_consumed_both_ways() {
             "{features}"
         );
         assert_eq!(
-            *counter.state::<Value>().unwrap().value().unwrap(),
+            counter.state::<Canonical>().unwrap().value().unwrap().0,
             json!({"count": {"total": 5, "steps": 2}}),
             "{features}"
         );

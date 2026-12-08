@@ -2,7 +2,6 @@
 mod fixtures;
 
 use futures::{FutureExt, executor::LocalPool};
-use serde_json::Value;
 use std::{cell::RefCell, rc::Rc};
 use tembra::{Host, Orb, Service};
 
@@ -10,22 +9,23 @@ use tembra::{Host, Orb, Service};
 fn selections_cache_equal_values_and_reference_release_detaches_observers() {
     let mut pool = LocalPool::new();
     let host = Host::new(pool.spawner());
-    host.install(vec![Orb::new("state", 1).service(
-        Service::new("state", |self_| fixtures::state(&self_, 0, "")).method(
-            "set",
-            |state, ctx, value: i32| async move {
-                state.update(&ctx, |_| Ok(fixtures::snapshot(value, "")))?;
-                Ok(())
-            },
+    host.install(vec![
+        Orb::new("state", 1).service(
+            Service::new("state", |self_| fixtures::state(&self_, 0, ""))
+                .state::<fixtures::Counter>(fixtures::contract())
+                .method("set", |state, ctx, value: i32| async move {
+                    state.update(&ctx, |next| *next = fixtures::Counter::new(value, ""))?;
+                    Ok(())
+                }),
         ),
-    )])
+    ])
     .unwrap();
     let reference = Rc::new(host.get("state", vec!["main".into()], "alice").unwrap());
     pool.run_until(reference.ready()).unwrap();
     let selected = reference
-        .state::<Value>()
+        .state::<fixtures::Counter>()
         .unwrap()
-        .select(|value| Ok(value["count"].as_i64().unwrap() % 2));
+        .select(|value| Ok(value.count % 2));
     let seen = Rc::new(RefCell::new(Vec::new()));
     let captured = seen.clone();
     let observation = selected
@@ -58,22 +58,23 @@ fn selections_cache_equal_values_and_reference_release_detaches_observers() {
 fn observer_errors_never_revert_adopted_state() {
     let mut pool = LocalPool::new();
     let host = Host::new(pool.spawner());
-    host.install(vec![Orb::new("state", 1).service(
-        Service::new("state", |self_| fixtures::state(&self_, 0, "")).method(
-            "set",
-            |state, ctx, value: i32| async move {
-                state.update(&ctx, |_| Ok(fixtures::snapshot(value, "")))?;
-                Ok(())
-            },
+    host.install(vec![
+        Orb::new("state", 1).service(
+            Service::new("state", |self_| fixtures::state(&self_, 0, ""))
+                .state::<fixtures::Counter>(fixtures::contract())
+                .method("set", |state, ctx, value: i32| async move {
+                    state.update(&ctx, |next| *next = fixtures::Counter::new(value, ""))?;
+                    Ok(())
+                }),
         ),
-    )])
+    ])
     .unwrap();
     let reference = Rc::new(host.get("state", vec!["main".into()], "alice").unwrap());
     pool.run_until(reference.ready()).unwrap();
-    let state = reference.state::<Value>().unwrap();
+    let state = reference.state::<fixtures::Counter>().unwrap();
     let _observation = state
         .subscribe(|value| {
-            if value["count"] == 0 {
+            if value.count == 0 {
                 Ok(())
             } else {
                 Err(tembra::Error::invalid("observer", "failed"))
@@ -85,7 +86,7 @@ fn observer_errors_never_revert_adopted_state() {
         move |ctx| async move { reference.call::<_, ()>(&ctx, "set", 7_i32).await }.boxed_local()
     }))
     .unwrap();
-    assert_eq!(state.value().unwrap()["count"], 7);
+    assert_eq!(state.value().unwrap().count, 7);
     assert_eq!(host.errors()[0].reason, "observer");
     reference.release().unwrap();
     pool.run_until(host.close()).unwrap();

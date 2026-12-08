@@ -63,8 +63,12 @@ mod tests {
         let host = Host::new(pool.spawner());
         host.install(vec![gate, orb(providers()).unwrap()]).unwrap();
         let admissions = std::rc::Rc::new(
-            host.get("gate::example:gate/admissions@1.0.0", vec!["main".into()], "alice")
-                .unwrap(),
+            host.get(
+                "gate::example:gate/admissions@1.0.0",
+                vec!["main".into()],
+                "alice",
+            )
+            .unwrap(),
         );
         pool.run_until(admissions.ready()).unwrap();
         let called = admissions.clone();

@@ -5,7 +5,7 @@ use futures::{
     channel::{mpsc, oneshot},
     executor::{LocalPool, block_on},
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     cell::Cell,
     io::{self, BufRead, Read, Write},
@@ -17,7 +17,8 @@ use std::{
     },
 };
 use tembra::{
-    Context, Error, Host, Orb, Result, Service, State, TypedStateContract, contracts::Contract, rpc,
+    Context, Error, Host, Orb, Result, Service, State, StateContract, WitState,
+    contracts::Contract, rpc,
 };
 
 const COUNTER: &str = "example.counter";
@@ -37,19 +38,48 @@ const METHODS: [&str; 7] = [
     "oversize",
 ];
 
+/// The WIT state record `value` of `example:rpc/state-counter`. Serde writes its canonical form:
+/// exact integers and the WIT field names in lower camel case.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Counter {
+    count: i32,
+    started: bool,
+    blob: String,
+    owner_id: u64,
+}
+
+impl WitState for Counter {
+    fn encode(&self) -> Result<Value> {
+        serde_json::to_value(self).map_err(|error| Error::invalid("state", error.to_string()))
+    }
+
+    fn decode(value: Value) -> Result<Self> {
+        serde_json::from_value(value).map_err(|error| Error::invalid("state", error.to_string()))
+    }
+
+    fn duplicate(&self) -> Self {
+        self.clone()
+    }
+
+    fn normalize(&mut self, _: &StateContract) -> Result<()> {
+        Ok(())
+    }
+
+    fn validate(&self, _: &StateContract) -> Result<()> {
+        Ok(())
+    }
+}
+
 /// Update the WIT state record under the admitted call.
-async fn set(state: Rc<State<Value>>, context: Context, (count,): (i32,)) -> Result<i32> {
-    state.update(&context, |previous| {
-        let mut next = previous.clone();
-        next["count"] = json!(count);
-        Ok(next)
-    })?;
+async fn set(state: Rc<State<Counter>>, context: Context, (count,): (i32,)) -> Result<i32> {
+    state.update(&context, |next| next.count = count)?;
     Ok(count)
 }
 
-/// Return the count represented by the checked state field.
-async fn read(state: Rc<State<Value>>, _: Context, _: Value) -> Result<i64> {
-    Ok(state.value()?["count"].as_i64().expect("checked count"))
+/// Return the count of the state record.
+async fn read(state: Rc<State<Counter>>, _: Context, _: Value) -> Result<i64> {
+    Ok(state.read()?.count.into())
 }
 
 /// Declare the methods and state served by this example's connection.
@@ -62,25 +92,28 @@ fn counter() -> Orb {
         None,
     )
     .expect("valid example WIT");
-    let schema = TypedStateContract::from_prepared(contract.prepared().clone(), COUNTER_CONTRACT)
+    let schema = StateContract::from_prepared(contract.prepared().clone(), COUNTER_CONTRACT)
         .expect("checked state role");
     let signature = contract
         .service_signatures()
         .expect("valid service signatures")
         .remove(COUNTER_CONTRACT);
-    let create = move |declaration: tembra::Declaration| {
-        declaration.typed_state(
-            json!({"count": 0, "started": false, "blob": "", "ownerId": u64::MAX}),
-            schema.clone(),
-            |_| Ok(()),
-        )
+    let create = |declaration: tembra::Declaration| {
+        declaration.state(Counter {
+            count: 0,
+            started: false,
+            blob: String::new(),
+            owner_id: u64::MAX,
+        })
     };
-    let typed = Service::new(TYPED_COUNTER, create.clone())
+    let typed = Service::new(TYPED_COUNTER, create)
+        .state::<Counter>(schema.clone())
         .signature(signature)
         .contract(COUNTER_CONTRACT, &contract.prepared().encode())
         .method("set", set)
         .method("read", read);
     let service = Service::new(COUNTER, create)
+        .state::<Counter>(schema)
         .method("set", set)
         .method("read", read)
         .method("echo", |_, _, (value,): (Value,)| async move { Ok(value) })
@@ -91,11 +124,7 @@ fn counter() -> Orb {
             let cancellations = waiting.clone();
             async move {
                 let signal = context.signal();
-                state.update(&context, |previous| {
-                    let mut next = previous.clone();
-                    next["started"] = json!(true);
-                    Ok(next)
-                })?;
+                state.update(&context, |next| next.started = true)?;
                 signal.cancelled().await;
                 cancellations.set(cancellations.get() + 1);
                 // Cancellation does not permit another state write with the expired context.
@@ -108,11 +137,7 @@ fn counter() -> Orb {
             async move { Ok(cancellations.get()) }
         })
         .method("oversize", |state, context, _: ()| async move {
-            state.update(&context, |previous| {
-                let mut next = previous.clone();
-                next["blob"] = json!("x".repeat(MAX_FRAME));
-                Ok(next)
-            })?;
+            state.update(&context, |next| next.blob = "x".repeat(MAX_FRAME))?;
             Ok(())
         })
         .method("hidden", |_, _, _: ()| async move { Ok("private") });

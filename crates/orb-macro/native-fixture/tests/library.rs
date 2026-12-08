@@ -1,10 +1,10 @@
 //! `library::orb(..)` in a native host: the Orb's `#[root]` creates the catalogue once, when the
 //! host installs the Orb, and every shelf reads that one value, in its create and in its methods.
 use futures::{FutureExt, executor::LocalPool};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::{cell::RefCell, rc::Rc};
 use tembra::{
-    Host, Reference,
+    Host, Reference, WitState,
     contracts::{Binding, Contract},
 };
 use tembra_orb_native_fixture::library;
@@ -80,7 +80,13 @@ fn the_root_runs_once_and_every_object_reads_its_value() {
     );
     for shelf in first.iter().chain([&third]) {
         assert_eq!(
-            *shelf.state::<Value>().unwrap().value().unwrap(),
+            shelf
+                .state::<library::shelf::Shelved>()
+                .unwrap()
+                .value()
+                .unwrap()
+                .encode()
+                .unwrap(),
             json!({ "books": 1 })
         );
         shelf.release().unwrap();

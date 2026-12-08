@@ -35,6 +35,7 @@ impl Host {
                 _ => 0,
             },
             draft: Rc::new(Draft::default()),
+            wit: None,
         }
     }
 

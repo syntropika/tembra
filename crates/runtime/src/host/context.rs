@@ -232,6 +232,46 @@ impl Context {
             .clone()
             .ok_or_else(|| Error::invalid(Reason::Context, "an entered invocation is required"))
     }
+
+    /// The entered invocation, without a copy.
+    pub(crate) fn call(&self) -> Option<&core::Invocation> {
+        self.call.as_ref()
+    }
+
+    /// The WIT state handle of the object that runs this context's invocation.
+    ///
+    /// Refuse a context without an object's invocation with `forbidden/state_owner`, an object
+    /// whose service declares no WIT state with `invalid/state`, and another type than the
+    /// service's with `invalid/state_type`.
+    pub fn state<T: crate::WitState>(&self) -> Result<crate::State<T>> {
+        let call = self
+            .call
+            .as_ref()
+            .filter(|call| call.object != 0)
+            .ok_or_else(|| {
+                Error::new(
+                    core::Code::Forbidden,
+                    Reason::StateOwner,
+                    "no object's invocation runs this context",
+                )
+            })?;
+        let contract = self
+            .host
+            .0
+            .objects
+            .borrow()
+            .get(&call.object)
+            .and_then(|object| object.versions.get(&call.orb))
+            .and_then(|environment| environment.implementation.state.as_ref())
+            .ok_or_else(|| Error::invalid(Reason::State, "the service declares no WIT state"))?
+            .contract::<T>()?
+            .clone();
+        Ok(crate::State::bound(
+            self.host.clone(),
+            call.object,
+            contract,
+        ))
+    }
 }
 
 impl Context {

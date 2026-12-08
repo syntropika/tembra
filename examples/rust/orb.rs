@@ -24,7 +24,7 @@ pub fn counter() -> Orb {
         Ok(*state.update(&context, |_| Ok(value))?)
     })
     // 4. Expose a read method without granting write access.
-    .method(READ, |state, _, (): ()| async move { Ok(*state.value()?) });
+    .method(READ, |state, _, (): ()| async move { Ok(*state.read()?) });
 
     // 5. Package the service in a named, versioned orb.
     Orb::new(COUNTER, 1).service(service)

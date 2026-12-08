@@ -1,6 +1,7 @@
 //! Build native state and resources during synchronous declaration.
 
 use super::*;
+use crate::WitState;
 
 #[derive(Clone)]
 pub struct Declaration {
@@ -9,6 +10,8 @@ pub struct Declaration {
     pub(super) owner: core::Owner,
     pub(super) orb: core::Id,
     pub(super) draft: Rc<super::scopes::Draft>,
+    /// The WIT state of the object's service, if it declares one.
+    pub(super) wit: Option<crate::wit_state::ServiceState>,
 }
 
 impl Declaration {
@@ -26,65 +29,90 @@ impl Declaration {
         self.host.kernel().object_address(self.object)
     }
 
-    /// Declare object state readable only through the owner's returned handle.
+    /// Declare the WIT state of this object from `initial`, and return its handle.
+    ///
+    /// On a new object the state starts as `initial`, after its normalization and the owner's
+    /// rule. On reload the object keeps its retained value: the declaration checks it against
+    /// the contract and the owner's rule, and drops `initial`. The kernel checks the retained
+    /// value again when it prepares a later replacement.
+    ///
+    /// Refuse a declaration after the factory returned with `invalid/scope_closed`, a second
+    /// state, a declaration outside an object or of a service without [`Service::state`] with
+    /// `invalid/state`, and another type than the service's with `invalid/state_type`.
+    ///
+    /// [`Service::state`]: crate::Service::state
+    pub fn state<T: WitState>(&self, initial: T) -> Result<State<T>> {
+        self.check_declaration()?;
+        self.check_single_state()?;
+        if !matches!(self.owner, core::Owner::Object(_)) {
+            return Err(Error::invalid(
+                Reason::State,
+                "only an object declares WIT state",
+            ));
+        }
+        let contract = self
+            .wit
+            .as_ref()
+            .ok_or_else(|| Error::invalid(Reason::State, "the service declares no WIT state"))?
+            .contract::<T>()?
+            .clone();
+        self.check_state_migration()?;
+        let version = contract.version();
+        let state = State::declare(self.host.clone(), self.object, initial, contract)?;
+        self.draft.state_version.set(Some(version));
+        let check = state.clone();
+        self.draft
+            .state_checks
+            .borrow_mut()
+            .push(Rc::new(move || check.validate_current()));
+        Ok(state)
+    }
+
+    /// Whether this declaration already declared its state.
+    pub fn has_state(&self) -> bool {
+        self.draft.state_version.get().is_some()
+    }
+
+    /// Declare object state readable only through the owner's returned handle. Refuse it with
+    /// `invalid/state_type` on a service with WIT state.
     pub fn internal_state<T: 'static>(
         &self,
         initial: T,
         version: u32,
         validate: impl Fn(&T) -> Result<()> + 'static,
-    ) -> Result<State<T>> {
-        self.check_state_declaration()?;
-        let state = State::new(self.host.clone(), self.object, initial, version, validate)?;
-        self.draft.state_version.set(Some(version));
-        let check = state.clone();
-        self.draft
-            .state_checks
-            .borrow_mut()
-            .push(Rc::new(move || check.validate_current()));
-        Ok(state)
-    }
-
-    /// Declare state whose values and portable observations share one checked WIT schema.
-    #[cfg(feature = "typed-state")]
-    pub fn typed_state(
-        &self,
-        initial: Value,
-        contract: crate::TypedStateContract,
-        validate: impl Fn(&Value) -> Result<()> + 'static,
-    ) -> Result<State<Value>> {
-        self.check_state_declaration()?;
-        let version = contract.version();
-        let schema = contract.schema().to_owned();
-        let encoder = contract.clone();
-        let state = State::new_encoded(
-            self.host.clone(),
-            self.object,
-            initial,
-            version,
-            Some(schema),
-            move |value| {
-                contract.validate(value)?;
-                validate(value)
-            },
-            Some(Rc::new(move |value| encoder.portable(value))),
-        )?;
-        self.draft.state_version.set(Some(version));
-        let check = state.clone();
-        self.draft
-            .state_checks
-            .borrow_mut()
-            .push(Rc::new(move || check.validate_current()));
-        Ok(state)
-    }
-
-    fn check_state_declaration(&self) -> Result<()> {
+    ) -> Result<InternalState<T>> {
         self.check_declaration()?;
-        if self.draft.state_version.get().is_some() {
+        self.check_single_state()?;
+        if self.wit.is_some() {
+            return Err(Error::invalid(
+                Reason::StateType,
+                "the service declares WIT state",
+            ));
+        }
+        self.check_state_migration()?;
+        let state = InternalState::new(self.host.clone(), self.object, initial, version, validate)?;
+        self.draft.state_version.set(Some(version));
+        let check = state.clone();
+        self.draft
+            .state_checks
+            .borrow_mut()
+            .push(Rc::new(move || check.validate_current()));
+        Ok(state)
+    }
+
+    /// Refuse a second state of the same object.
+    fn check_single_state(&self) -> Result<()> {
+        if self.has_state() {
             return Err(Error::invalid(
                 Reason::State,
                 "an object declares exactly one state",
             ));
         }
+        Ok(())
+    }
+
+    /// Refuse state that a replacement adds to an object that had none.
+    fn check_state_migration(&self) -> Result<()> {
         if self.host.0.pending_orbs.borrow().contains_key(&self.orb)
             && self.host.kernel().snapshot(self.object).is_err()
         {
@@ -232,7 +260,7 @@ impl Declaration {
                         id,
                         ValueRecord {
                             value: value.clone(),
-                            portable: None,
+                            codec: None,
                         },
                     );
                     host.0.closers.borrow_mut().insert(

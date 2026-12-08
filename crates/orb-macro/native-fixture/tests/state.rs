@@ -5,7 +5,7 @@
 use futures::{FutureExt, executor::LocalPool};
 use serde_json::{Value, json};
 use std::rc::Rc;
-use tembra::{Code, Host, Reference};
+use tembra::{Code, Host, Reference, WitState};
 use tembra_orb_native_fixture::{
     calculator::{self, Heading, Move, Point, walker::Position},
     set_grid,
@@ -71,9 +71,9 @@ fn a_method_reads_and_updates_the_state_of_its_object() {
     host.install(vec![calculator::orb().unwrap()]).unwrap();
     let main = walker(&mut pool, &host, "main");
     let other = walker(&mut pool, &host, "other");
-    let state = main.state::<Value>().unwrap();
+    let state = main.state::<Position>().unwrap();
     let start = json!({ "at": { "x": 0, "y": 0 }, "facing": "north", "moves": 0 });
-    assert_eq!(*state.value().unwrap(), start);
+    assert_eq!(state.value().unwrap().encode().unwrap(), start);
     let path = vec![
         Move::Step(2),
         Move::Turn(Heading::West),
@@ -87,7 +87,7 @@ fn a_method_reads_and_updates_the_state_of_its_object() {
     };
     assert_eq!(walk(&mut pool, &host, &main, "walk", path), Ok(ended));
     assert_eq!(
-        *state.value().unwrap(),
+        state.value().unwrap().encode().unwrap(),
         json!({ "at": { "x": -1, "y": 2 }, "facing": "east", "moves": 4 })
     );
     assert_eq!(
@@ -105,10 +105,19 @@ fn a_method_reads_and_updates_the_state_of_its_object() {
         json!({ "tag": "ok", "val": { "at": { "x": -1, "y": -1 }, "facing": "south", "moves": 6 } })
     );
     assert_eq!(
-        *state.value().unwrap(),
+        state.value().unwrap().encode().unwrap(),
         json!({ "at": { "x": -1, "y": -1 }, "facing": "south", "moves": 6 })
     );
-    assert_eq!(*other.state::<Value>().unwrap().value().unwrap(), start);
+    assert_eq!(
+        other
+            .state::<Position>()
+            .unwrap()
+            .value()
+            .unwrap()
+            .encode()
+            .unwrap(),
+        start
+    );
     assert_eq!(
         portable(&mut pool, &host, &other, "here", json!([])),
         json!({ "at": { "x": 0, "y": 0 }, "facing": "north", "moves": 0 })
@@ -128,7 +137,7 @@ fn a_refused_update_leaves_the_state_as_it_was() {
     let host = Host::new(pool.spawner());
     host.install(vec![calculator::orb().unwrap()]).unwrap();
     let main = walker(&mut pool, &host, "main");
-    let state = main.state::<Value>().unwrap();
+    let state = main.state::<Position>().unwrap();
     assert_eq!(
         walk(&mut pool, &host, &main, "walk", vec![Move::Step(1)]),
         Ok(Position {
@@ -138,7 +147,7 @@ fn a_refused_update_leaves_the_state_as_it_was() {
         })
     );
     let kept = json!({ "at": { "x": 0, "y": 1 }, "facing": "north", "moves": 1 });
-    assert_eq!(*state.value().unwrap(), kept);
+    assert_eq!(state.value().unwrap().encode().unwrap(), kept);
     assert_eq!(
         walk(
             &mut pool,
@@ -159,7 +168,7 @@ fn a_refused_update_leaves_the_state_as_it_was() {
         ),
         json!({ "tag": "err", "val": "(0, 1001) is off the grid" })
     );
-    assert_eq!(*state.value().unwrap(), kept);
+    assert_eq!(state.value().unwrap().encode().unwrap(), kept);
     assert_eq!(
         portable(&mut pool, &host, &main, "here", json!([])),
         json!({ "at": { "x": 0, "y": 1 }, "facing": "north", "moves": 1 })
@@ -178,7 +187,7 @@ fn a_cancelled_call_keeps_the_state() {
     let host = Host::new(pool.spawner());
     host.install(vec![calculator::orb().unwrap()]).unwrap();
     let main = walker(&mut pool, &host, "main");
-    let state = main.state::<Value>().unwrap();
+    let state = main.state::<Position>().unwrap();
     let stood = Position {
         at: Point { x: 0, y: 2 },
         facing: Heading::North,
@@ -193,7 +202,7 @@ fn a_cancelled_call_keeps_the_state() {
         Ok(stood)
     );
     assert_eq!(
-        *state.value().unwrap(),
+        state.value().unwrap().encode().unwrap(),
         json!({ "at": { "x": 0, "y": 2 }, "facing": "north", "moves": 1 })
     );
     main.release().unwrap();
@@ -225,7 +234,12 @@ fn a_reload_keeps_the_state() {
         json!({ "at": { "x": -7, "y": 0 }, "facing": "west", "moves": 2 })
     );
     assert_eq!(
-        *main.state::<Value>().unwrap().value().unwrap(),
+        main.state::<Position>()
+            .unwrap()
+            .value()
+            .unwrap()
+            .encode()
+            .unwrap(),
         json!({ "at": { "x": -7, "y": 0 }, "facing": "west", "moves": 2 })
     );
     main.release().unwrap();
@@ -269,7 +283,12 @@ fn a_reload_refuses_a_state_the_rule_of_the_new_code_refuses() {
         json!({ "at": { "x": 0, "y": 5 }, "facing": "north", "moves": 1 })
     );
     assert_eq!(
-        *main.state::<Value>().unwrap().value().unwrap(),
+        main.state::<Position>()
+            .unwrap()
+            .value()
+            .unwrap()
+            .encode()
+            .unwrap(),
         json!({ "at": { "x": 0, "y": 5 }, "facing": "north", "moves": 1 })
     );
     main.release().unwrap();
