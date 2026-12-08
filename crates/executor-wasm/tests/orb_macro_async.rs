@@ -57,6 +57,10 @@ fn fixed_wit_async_functions_and_resource_methods_suspend_and_resume() {
     let path = std::env::var_os("TEMBRA_WASM_ORB_MACRO_ASYNC")
         .expect("TEMBRA_WASM_ORB_MACRO_ASYNC must name the compiled async fixture");
     let bytes = std::fs::read(path).unwrap();
+    let consumed = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../orb-macro/test-wit");
+    let module = tembra_contracts::ModuleContract::from_component(&bytes, Some(&consumed))
+        .unwrap()
+        .unwrap();
     for interpreted in [false, true] {
         let limits = Limits::default();
         let engine = if interpreted {
@@ -65,7 +69,8 @@ fn fixed_wit_async_functions_and_resource_methods_suspend_and_resume() {
             Engine::new(limits)
         }
         .unwrap();
-        let artifact = contract("example:events/events@1.0.0")
+        let artifact = module
+            .contract()
             .component_artifact(&bytes, "fixture", 1, &Default::default())
             .unwrap();
         let component = engine

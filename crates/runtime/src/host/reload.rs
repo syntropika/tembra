@@ -135,7 +135,7 @@ impl Host {
                 hooks.push((info.id, orb.hooks, orb.contributions));
             }
         }
-        let capture = (|| {
+        let capture = async {
             for id in &ids {
                 self.ensure_orb(*id)?;
             }
@@ -148,12 +148,13 @@ impl Host {
                     continue;
                 };
                 if ids.contains(orb) {
-                    self.activate(*object, *orb, &address.service)?;
+                    self.activate_async(*object, *orb, &address.service).await?;
                 }
             }
             self.kernel()
                 .reload_registered_scopes(reload.id, deadline_ms)
-        })();
+        }
+        .await;
         for id in &ids {
             self.0.pending_orbs.borrow_mut().remove(id);
         }

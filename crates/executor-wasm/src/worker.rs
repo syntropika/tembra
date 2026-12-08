@@ -145,6 +145,8 @@ pub(crate) enum Event {
         id: u64,
         packet: String,
         asynchronous: bool,
+        /// Send structured refusals for guest imports whose ABI carries them.
+        coded: bool,
         reply: oneshot::Sender<std::result::Result<String, String>>,
     },
     /// Owned arguments consumed by the compiled import's canonical ABI, never serialized.
@@ -712,6 +714,7 @@ impl Session {
                     id,
                     packet,
                     asynchronous,
+                    coded,
                     reply,
                 } => {
                     let result = if asynchronous {
@@ -724,9 +727,10 @@ impl Session {
                     if let Err(error) = &result {
                         refused.insert(id, error.clone());
                     }
-                    let _ = reply.send(encode(
+                    let _ = reply.send(encode_reply(
                         result.map(|value| value.to_string()),
                         self.0.packet_bytes,
+                        coded,
                     ));
                 }
                 Event::Stream { reply, .. } => {
@@ -768,13 +772,14 @@ impl Session {
     pub(crate) async fn dispatch(
         &self,
         _admission: futures::lock::OwnedMutexGuard<()>,
+        operation: Operation,
         cancellation: Option<&tembra::Cancellation>,
         packet: impl serde::Serialize,
         carrier: Carrier,
         host: impl AsyncFn(&str, Carried, &Issued) -> Result<Reply>,
     ) -> Result<Value> {
         let events = self.begin_with(
-            Operation::Start,
+            operation,
             serde_json::to_string(&packet).map_err(failure)?,
             carrier,
         )?;
@@ -857,6 +862,7 @@ impl Session {
                     id,
                     packet,
                     asynchronous,
+                    coded,
                     reply,
                 } => pending.push(self.answer(
                     &host,
@@ -869,7 +875,7 @@ impl Session {
                     reply,
                     None,
                     &release,
-                    Some((id, &refused)),
+                    Some((id, &refused, coded)),
                 )),
                 Event::Arguments {
                     packet,
@@ -1004,7 +1010,7 @@ impl Session {
         mut reply: oneshot::Sender<std::result::Result<String, String>>,
         stream: Option<(Arc<Mutex<Pipe>>, StreamSlot<'a>)>,
         release: &'a Release,
-        refused: Option<(u64, &'a RefCell<Refused>)>,
+        refused: Option<(u64, &'a RefCell<Refused>, bool)>,
     ) -> futures::future::LocalBoxFuture<'a, ()> {
         async move {
             let issued = Issued::default();
@@ -1038,10 +1044,14 @@ impl Session {
                 (Some(_), Some(_), text) | (None, None, text) | (_, _, text @ Err(_)) => text,
                 _ => Err(failure("the import's stream result differs from its call")),
             };
-            if let (Some((request, refused)), Err(error)) = (refused, &text) {
+            if let (Some((request, refused, _)), Err(error)) = (refused, &text) {
                 refused.borrow_mut().insert(request, error.clone());
             }
-            let text = encode(text, self.0.packet_bytes);
+            let text = encode_reply(
+                text,
+                self.0.packet_bytes,
+                refused.is_some_and(|(_, _, coded)| coded),
+            );
             let accepted = text.is_ok();
             if reply.send(text).is_err() || !accepted {
                 return;
@@ -1159,6 +1169,20 @@ pub(crate) fn encode(result: Result<String>, limit: usize) -> std::result::Resul
         return Err("host result exceeds the configured packet limit".into());
     }
     Ok(value)
+}
+
+/// Preserve both fields of a structured host refusal when the import can return them.
+pub(crate) fn encode_reply(
+    result: Result<String>,
+    limit: usize,
+    coded: bool,
+) -> std::result::Result<String, String> {
+    match result {
+        Err(error) if coded => {
+            Err(serde_json::json!([error.code.as_str(), error.reason, error.message,]).to_string())
+        }
+        result => encode(result, limit),
+    }
 }
 
 #[cfg(test)]
@@ -1335,6 +1359,7 @@ mod tests {
         let (reply, mut answer) = oneshot::channel();
         queued
             .try_send(Event::Host {
+                coded: false,
                 id: request_id(),
                 packet: r#"{"operation":"reference.release","id":1}"#.into(),
                 asynchronous: false,

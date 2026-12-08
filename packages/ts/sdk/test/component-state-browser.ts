@@ -1,4 +1,4 @@
-/** Real typed-state components exercising the JavaScript host in Chrome. */
+/** Real wit-state components exercising the JavaScript host in Chrome. */
 import { createHost, type PreparedComponent } from "../src/browser.ts";
 import type { Readable } from "../src/state.ts";
 import { verifyStateObservationScenario } from "./component-state-observation-scenario.ts";
@@ -50,30 +50,27 @@ function equal(actual: unknown, expected: unknown, label: string): void {
 
 /** Unwrap the component's public WIT result. */
 function stored<T>(answer: { tag: string; val: T }): T {
-  if (answer.tag !== "ok") throw new Error(`Typed state operation refused: ${String(answer.val)}`);
+  if (answer.tag !== "ok") throw new Error(`WIT state operation refused: ${String(answer.val)}`);
   return answer.val;
 }
 
 /** Qualify exact reads, sparse/structural patches, observers, reload and refused updates. */
-export async function verifyBrowserTypedState(
+export async function verifyBrowserWitState(
   base: object,
   component: PreparedComponent,
 ): Promise<void> {
-  const response = await fetch("/typed-state.wasm");
-  if (!response.ok) throw new Error("Missing typed-state fixture");
+  const response = await fetch("/wit-state.wasm");
+  if (!response.ok) throw new Error("Missing wit-state fixture");
   const bytes = new Uint8Array(await response.arrayBuffer());
   const host = await createHost({ isolated: { ...base, components: [component] } });
   const references: { release(): void }[] = [];
   try {
     await host.install({ artifact: bytes });
     const reference = await host.get(
-      `${component.orb.name}::example:typed-state/ledger@1.0.0`,
+      `${component.orb.name}::example:wit-state/ledger@1.0.0`,
       "main",
     );
-    const other = await host.get(
-      `${component.orb.name}::example:typed-state/ledger@1.0.0`,
-      "other",
-    );
+    const other = await host.get(`${component.orb.name}::example:wit-state/ledger@1.0.0`, "other");
     references.push(reference, other);
     const read = () => reference.read() as Promise<Book>;
     const initial = await read();

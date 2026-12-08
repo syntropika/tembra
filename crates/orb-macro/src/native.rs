@@ -568,17 +568,22 @@ fn context_module(facade: &Ident) -> TokenStream {
                 }
             }
 
-            /// The call of the method running, which only a method of this Orb has.
-            fn current() -> ::std::rc::Rc<Call> {
-                CALL.with(|current| current.borrow().clone())
-                    .expect("the kernel's context is read inside a method of the Orb")
+            /// Run the synchronous factory under the declaration's context.
+            pub(crate) fn __entered<T>(context: ::#facade::Context, run: impl FnOnce() -> T) -> T {
+                let principal = context.principal().unwrap_or_default();
+                let _entered = Entered::enter(::std::rc::Rc::new(Call { context, principal }));
+                run()
             }
 
-            /// The address of the object running the current call, or an empty key and the
-            /// principal `host` in a hook contribution, which runs in the Orb's root, as in a
-            /// component.
-            pub fn object() -> Address {
-                match current().context.address() {
+            /// The current callback's context, which only exists while that callback runs.
+            fn current() -> ::core::result::Result<::std::rc::Rc<Call>, ::#facade::ContextError> {
+                CALL.try_with(|current| current.borrow().clone()).ok().flatten()
+                    .ok_or(::#facade::ContextError::Outside)
+            }
+
+            /// Read the address of the object or Orb root running the callback.
+            pub fn object() -> ::core::result::Result<Address, ::#facade::ContextError> {
+                ::core::result::Result::Ok(match current()?.context.address() {
                     ::core::result::Result::Ok(address) => Address {
                         key: address.key,
                         principal: address.principal,
@@ -587,35 +592,30 @@ fn context_module(facade: &Ident) -> TokenStream {
                         key: ::std::vec::Vec::new(),
                         principal: ::std::string::String::from("host"),
                     },
-                }
+                })
             }
 
-            /// The principal of the current call, the one it was admitted with, also once
-            /// cancelled.
-            pub fn principal() -> ::std::string::String {
-                current().principal.clone()
+            /// Read the principal the callback was admitted with, even after cancellation.
+            pub fn principal() -> ::core::result::Result<::std::string::String, ::#facade::ContextError> {
+                ::core::result::Result::Ok(current()?.principal.clone())
             }
 
-            /// Whether the current call was cancelled.
-            pub fn cancelled() -> bool {
-                current().context.signal().is_cancelled()
+            /// Tell whether the current callback was cancelled.
+            pub fn cancelled() -> ::core::result::Result<bool, ::#facade::ContextError> {
+                ::core::result::Result::Ok(current()?.context.signal().is_cancelled())
             }
 
-            /// Cancel the current call: the caller and this Orb both observe it cancelled.
-            /// Cancelling a cancelled call changes nothing, as in a component: its caller may
-            /// have cancelled it alone, and its root goes on.
-            pub fn cancel() {
-                let call = current();
+            /// Cancel the current callback, or return its context error.
+            pub fn cancel() -> ::core::result::Result<(), ::#facade::ContextError> {
+                let call = current()?;
                 if call.context.signal().is_cancelled() {
-                    return;
+                    return ::core::result::Result::Ok(());
                 }
-                call.context
-                    .cancel()
-                    .expect("the root of a running call is retained");
+                call.context.cancel().map_err(|_| ::#facade::ContextError::Unavailable)
             }
 
-            /// Write a diagnostic record attributed to this Orb, for the host's log observer.
-            pub fn log(level: Level, message: &str) {
+            /// Write an attributed record to the host's log observer.
+            pub fn log(level: Level, message: &str) -> ::core::result::Result<(), ::#facade::ContextError> {
                 let level = match level {
                     Level::Log => "log",
                     Level::Debug => "debug",
@@ -623,10 +623,8 @@ fn context_module(facade: &Ident) -> TokenStream {
                     Level::Warn => "warn",
                     Level::Error => "error",
                 };
-                current()
-                    .context
-                    .log(level, message)
-                    .expect("a running call writes for its Orb");
+                current()?.context.log(level, message)
+                    .map_err(|_| ::#facade::ContextError::Unavailable)
             }
         }
     }
@@ -718,20 +716,11 @@ pub(crate) fn state_access(facade: &Ident) -> TokenStream {
 
         /// The accessor error of a refused read or update.
         fn refused(error: ::#facade::Error) -> ::#facade::StateError {
-            if error.code == ::#facade::core::Code::Cancelled {
-                ::#facade::StateError::Cancelled
-            } else if error.code == ::#facade::core::Code::Forbidden
-                && error.reason == ::#facade::core::Reason::StateOwner.as_str()
-            {
-                ::#facade::StateError::Outside
-            } else if error.code == ::#facade::core::Code::Invalid
-                && (error.reason == ::#facade::core::Reason::State.as_str()
-                    || error.reason == ::#facade::core::Reason::StateValidation.as_str())
-            {
-                ::#facade::StateError::Refused(error.message)
-            } else {
-                ::#facade::StateError::Unavailable(::std::string::ToString::to_string(&error))
-            }
+            ::#facade::StateError::from_parts(
+                ::std::string::String::from(error.code.as_str()),
+                error.reason,
+                error.message,
+            )
         }
 
         /// Copy the state of the object that runs the current call.
@@ -741,13 +730,12 @@ pub(crate) fn state_access(facade: &Ident) -> TokenStream {
             ::core::result::Result::Ok(::#facade::WitState::duplicate(value.as_ref()))
         }
 
-        /// Update the state under the current call's authority and copy the retained value.
+        /// Update the state under the current call's authority.
         pub fn update<T: ::#facade::WitState>(
             change: impl ::core::ops::FnOnce(&mut T),
-        ) -> ::core::result::Result<T, ::#facade::StateError> {
+        ) -> ::core::result::Result<(), ::#facade::StateError> {
             let (context, state) = current::<T>()?;
-            let value = state.update(&context, change).map_err(refused)?;
-            ::core::result::Result::Ok(::#facade::WitState::duplicate(value.as_ref()))
+            state.update(&context, change).map(|_| ()).map_err(refused)
         }
     };
     wrapped(facade, items)
@@ -761,9 +749,9 @@ pub(crate) fn state_access(facade: &Ident) -> TokenStream {
 /// of the Orb whose method is running, or whose resource is opening or closing. The host opens each
 /// resource once the create returns, once for the Orb, and closes it when it removes the Orb; the
 /// value lives in a `Slot`, as in a component, filled by the `#[open]` function and emptied,
-/// through the `#[close]` one, if any, as the host closes it. Before the host
-/// opens it and once it has closed it, or outside a method of the Orb, `with` panics, as it traps a
-/// component. After a reload to another module whose resource keeps its name and version, the host
+/// through the `#[close]` one, if any, as the host closes it. `with` returns `Closed` before the
+/// resource opens and after it closes, and `Outside` outside the Orb's resource scope. After a
+/// reload to another module whose resource keeps its name and version, the host
 /// keeps the old code's value, of another Rust type, which `with` could not reach: the scope
 /// answers each call with the runtime's refusal of it, `invalid/rust_type`, before the method runs.
 /// The resources of a service's objects have a table of their own per object, `<Service>Resources`,
@@ -1368,28 +1356,16 @@ fn registration(
     let function = service_ident(service);
     let target = &service.ident;
     let stateful = !analysis.states.is_empty();
-    let (parameter, environment, shared, build) = match (&service.create, &analysis.inputs) {
-        (Some(create), Some(inputs)) => {
+    let (parameter, environment, shared) = match (&service.create, &analysis.inputs) {
+        (Some(_), Some(inputs)) => {
             let inputs = crate::relative(depth, &analysis.modules[inputs.scope], &inputs.ident);
-            // A create has no invocation: the state accessors answer `Outside` in it.
-            let build = if stateful {
-                quote! { self::#root __tembra_state::outside(|| #target::#create(&inputs, &declaration)) }
-            } else {
-                quote! { #target::#create(&inputs, &declaration) }
-            };
             (
                 quote! { , inputs: &::std::rc::Rc<#inputs> },
                 quote! { #target },
                 quote! { let inputs = ::std::rc::Rc::clone(inputs); },
-                build,
             )
         }
-        _ => (
-            quote! {},
-            quote! { () },
-            quote! {},
-            quote! { ::core::result::Result::Ok(()) },
-        ),
+        _ => (quote! {}, quote! { () }, quote! {}),
     };
     let guard = guard(service, &identity, facade);
     let state = analysis
@@ -1453,79 +1429,179 @@ fn registration(
             }
         }
     });
-    let (environment, factory) = match (state, &object_table) {
-        (None, None) => (
-            environment,
-            match (&service.create, guard) {
-                (Some(_), None) => quote! { move |declaration| #build },
-                (Some(_), Some(guard)) => quote! { move |declaration| { #guard #build } },
-                (None, None) => quote! { |_| { #build } },
-                (None, Some(guard)) => quote! { |declaration| { #guard #build } },
-            },
-        ),
-        (state, object_table) => {
-            let shared_table = object_table
-                .as_ref()
-                .map(|_| quote! { let __tembra_root_resources = ::std::rc::Rc::clone(resources); });
-            let declared_table = object_table.as_ref().map(|table| {
-                quote! {
-                    let __tembra_object_resources = ::std::rc::Rc::new(
-                        <#table as ::core::default::Default>::default(),
-                    );
-                    __tembra_object_resources.declare(&__tembra_root_resources, &declaration)?;
-                }
-            });
-            let (environment, kept) = match &object_table {
-                Some(table) => (
-                    quote! { (#environment, ::std::rc::Rc<#table>) },
-                    quote! { (__tembra_built, __tembra_object_resources) },
-                ),
-                None => (environment, quote! { __tembra_built }),
-            };
-            // The factory moves what it captures: the inputs of a create, the root's table, the
-            // refusal of the state contract.
-            let capture = (service.create.is_some() || object_table.is_some() || state.is_some())
-                .then(|| quote! { move });
-            let built = match &service.create {
-                Some(_) => quote! { #build? },
-                None => quote! { () },
-            };
-            (
-                environment,
-                quote! {
-                    {
-                        #shared_table
-                        #capture |declaration: ::#facade::Declaration| {
-                            #guard
-                            #declared_state
-                            let __tembra_built = #built;
-                            #default_state
-                            #declared_table
-                            ::core::result::Result::Ok(#kept)
-                        }
-                    }
-                },
-            )
+    let hooked = !analysis.declared.is_empty();
+    let contextual = analysis.options.context;
+    let creates = service.create.is_some();
+    let with_imports = creates && imported;
+
+    // The factory owns the tables its tasks inherit. An asynchronous create uses the same
+    // import scope, under a root that ends as soon as the declaration finishes.
+    let scope = |future: TokenStream| {
+        let hooks = hooked.then(
+            || quote! { ::core::option::Option::Some(::std::rc::Rc::clone(&__tembra_hooks)), },
+        );
+        let future = if imported {
+            quote! {
+                self::#root __tembra_import::scoped(
+                    context.clone(), ::std::rc::Rc::clone(&__tembra_imports), #hooks #future,
+                )
+            }
+        } else {
+            future
+        };
+        if contextual {
+            quote! { self::#root context::__scoped(context.clone(), #future) }
+        } else {
+            future
         }
     };
-    let hooked = !analysis.declared.is_empty();
-    let (environment, factory) = if hooked {
+    let create = match &service.create {
+        Some(create) if service.create_async || imported => {
+            let future = if service.create_async {
+                quote! { #target::#create(&inputs, &declaration) }
+            } else {
+                quote! { async { #target::#create(&inputs, &declaration) } }
+            };
+            let future = if stateful {
+                quote! { self::#root __tembra_state::scoped(::core::option::Option::None, #future) }
+            } else {
+                future
+            };
+            if contextual || imported {
+                let scoped = scope(future);
+                quote! { declaration.with_context_async(|context| #scoped).await? }
+            } else {
+                quote! { #future.await? }
+            }
+        }
+        Some(create) => {
+            let call = quote! { #target::#create(&inputs, &declaration) };
+            let call = if contextual {
+                quote! { declaration.with_context(|context| {
+                    self::#root context::__entered(context, || #call)
+                }) }
+            } else {
+                call
+            };
+            if stateful {
+                quote! { self::#root __tembra_state::outside(|| #call)? }
+            } else {
+                quote! { #call? }
+            }
+        }
+        None => quote! { () },
+    };
+    let task_scope = (creates && (contextual || imported)).then(|| {
+        let future = scope(quote! { future });
+        let imports = imported.then(|| {
+            quote! {
+                let __tembra_imports = ::std::rc::Rc::clone(&__tembra_imports);
+            }
+        });
+        let hooks = hooked.then(|| {
+            quote! {
+                let __tembra_hooks = ::std::rc::Rc::clone(&__tembra_hooks);
+            }
+        });
+        quote! {{
+            #imports
+            #hooks
+            declaration.wrap_task_operations(move |context, future| {
+                ::std::boxed::Box::pin(#future)
+            });
+        }}
+    });
+    let shared_table = object_table.as_ref().map(|_| {
+        quote! {
+            let __tembra_root_resources = ::std::rc::Rc::clone(resources);
+        }
+    });
+    let shared_imports = with_imports.then(|| {
+        quote! {
+            let __tembra_imports = ::std::rc::Rc::clone(imports);
+        }
+    });
+    let declared_table = object_table.as_ref().map(|table| {
+        quote! {
+            let __tembra_object_resources = ::std::rc::Rc::new(
+                <#table as ::core::default::Default>::default(),
+            );
+            __tembra_object_resources.declare(&__tembra_root_resources, &declaration)?;
+        }
+    });
+    let declared_hooks = hooked.then(|| quote! {
+        let __tembra_hooks = ::std::rc::Rc::new(self::#root __tembra_hooks::Hooks::declare(&declaration)?);
+    });
+    let (environment, kept) = match &object_table {
+        Some(table) => (
+            quote! { (#environment, ::std::rc::Rc<#table>) },
+            quote! { (__tembra_built, __tembra_object_resources) },
+        ),
+        None => (environment, quote! { __tembra_built }),
+    };
+    let (environment, kept) = if hooked {
         (
             quote! { (#environment, ::std::rc::Rc<self::#root __tembra_hooks::Hooks>) },
+            quote! { (#kept, __tembra_hooks) },
+        )
+    } else {
+        (environment, kept)
+    };
+    let body = quote! {
+        #guard
+        #declared_state
+        #declared_hooks
+        let __tembra_built = #create;
+        #default_state
+        #declared_table
+        #task_scope
+        ::core::result::Result::Ok(#kept)
+    };
+    let (factory_method, factory) = if service.create_async || with_imports {
+        let imports = with_imports.then(|| {
             quote! {
-                {
-                    let factory = #factory;
-                    move |declaration: ::#facade::Declaration| {
-                        let hooks = ::std::rc::Rc::new(self::#root __tembra_hooks::Hooks::declare(&declaration)?);
-                        let environment: ::#facade::Result<#environment> = factory(declaration);
-                        ::core::result::Result::Ok((environment?, hooks))
-                    }
+                let __tembra_imports = ::std::rc::Rc::clone(&__tembra_imports);
+            }
+        });
+        let resources = object_table.as_ref().map(|_| {
+            quote! {
+                let __tembra_root_resources = ::std::rc::Rc::clone(&__tembra_root_resources);
+            }
+        });
+        let state_refusal = state_path.as_ref().map(|_| {
+            quote! {
+                let __tembra_state_refusal = __tembra_state_refusal.clone();
+            }
+        });
+        (
+            format_ident!("new_async"),
+            quote! {
+                move |declaration: ::#facade::Declaration| {
+                    let inputs = ::std::rc::Rc::clone(&inputs);
+                    #imports
+                    #resources
+                    #state_refusal
+                    async move { #body }
                 }
             },
         )
     } else {
-        (environment, factory)
+        let declaration =
+            if creates || state.is_some() || object_table.is_some() || hooked || guard.is_some() {
+                quote! { declaration }
+            } else {
+                quote! { _ }
+            };
+        (
+            format_ident!("new"),
+            quote! { move |#declaration: ::#facade::Declaration| { #body } },
+        )
     };
+    let factory = quote! {{
+        #shared_table
+        #shared_imports
+        #factory
+    }};
     let lifetime = service.policy.as_ref().map(|policy| {
         let lifetime = if policy.host {
             quote! { Host }
@@ -1565,7 +1641,7 @@ fn registration(
         imports: imported.then(|| quote! { self::#root __tembra_import::scoped }),
         hooks: hooked.then(|| HookScope {
             object: Some(environment.clone()),
-            handles: quote! { ::std::rc::Rc::clone(&__tembra_object.1) },
+            handles: quote! { ::core::option::Option::Some(::std::rc::Rc::clone(&__tembra_object.1)) },
         }),
     };
     // With resources, the service takes the table of its Orb's root's, which each method's scope
@@ -1595,7 +1671,7 @@ fn registration(
         service.ident
     );
     let built = quote! {
-        ::#facade::Service::new(::std::format!("{}::{}", orb, #identity), #factory)
+        ::#facade::Service::#factory_method(::std::format!("{}::{}", orb, #identity), #factory)
         #signed
         #lifetime
         #(#methods)*
@@ -1944,7 +2020,7 @@ fn resource_glue(
         imports: imported.then(|| quote! { self::#root __tembra_import::scoped }),
         hooks: (!analysis.declared.is_empty()).then(|| HookScope {
             object: Some(quote! { E }),
-            handles: quote! { __tembra_hooks_of(&__tembra_object) },
+            handles: quote! { ::core::option::Option::Some(__tembra_hooks_of(&__tembra_object)) },
         }),
     };
     let (environment, _) = scopes.environment(&service.ident, false);

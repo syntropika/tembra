@@ -59,7 +59,7 @@ impl Host {
     /// contract. Refuse other values with `invalid/local_value`.
     pub fn portable_value(&self, id: core::Id) -> Result<Value> {
         let (value, codec) = self.wit_record(id)?;
-        codec.contract.portable(&(codec.encode)(value.as_ref())?)
+        codec.contract.portable((codec.encode)(value.as_ref())?)
     }
 
     /// Encode a WIT state value in its canonical form, for a reader of another Rust type.

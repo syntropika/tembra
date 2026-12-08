@@ -709,16 +709,11 @@ fn an_encoded_copy_of_the_kernel_package_is_refused_where_the_macro_brings_it() 
             file.display()
         );
         for imports in imports {
-            let generated = expanded(importing(imports, Some(&dir)), DICE)
-                .unwrap_or_else(|error| panic!("{name}, {imports:?}: {error}"));
-            let inline = inline(&generated);
-            assert!(
-                !inline.contains("package tembra:guest"),
-                "{name}, {imports:?}: {inline}"
-            );
-            let mut consumed = wit_parser::Resolve::default();
-            consumed.push_dir(&dir).unwrap();
-            super::tests::resolved_with(consumed, &inline);
+            let error = expanded(importing(imports, Some(&dir)), DICE)
+                .map(|_| ())
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(&message), "{name}, {imports:?}: {error}");
             for (what, options, module) in kernel(imports, &dir) {
                 let error = expanded(options, module)
                     .map(|_| ())

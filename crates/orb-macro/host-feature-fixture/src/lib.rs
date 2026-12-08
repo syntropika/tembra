@@ -25,7 +25,7 @@ mod probe {
         impl Caller {
             /// The principal of the call.
             pub fn principal() -> String {
-                context::principal()
+                context::principal().expect("an admitted callback has context")
             }
         }
     }

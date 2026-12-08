@@ -19,6 +19,6 @@ world native-provider {
 
 world observer {
     import provider;
-    import example:typed-state/ledger@1.0.0;
+    import example:wit-state/ledger@1.0.0;
     export reader;
 }

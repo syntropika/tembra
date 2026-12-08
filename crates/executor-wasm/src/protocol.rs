@@ -308,7 +308,7 @@ pub struct Snapshot {
     pub version: u32,
 }
 
-/// Exact kernel object identity and revision used by the typed state ABI.
+/// Exact kernel object identity and revision used by the WIT state ABI.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StateCursor {
@@ -428,7 +428,7 @@ mod tests {
     }
 
     #[test]
-    fn typed_state_requests_keep_exact_cursor_strings() {
+    fn wit_state_requests_keep_exact_cursor_strings() {
         let request = Request::decode(r#"{"operation":"state.apply","id":2,"expected":{"owner":"18446744073709551615","revision":"9007199254740993"},"change":{"total":{"tag":"set","val":"18446744073709551615"}}}"#).unwrap();
         let Request::StateApply {
             expected, change, ..

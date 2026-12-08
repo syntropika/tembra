@@ -1,3 +1,4 @@
+import { observedState } from "./state-reference.ts";
 import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -319,17 +320,31 @@ test.skipIf(!process.env.TEMBRA_NATIVE_RPC)(
       });
       const reference = await remote.get(COUNTER, "main");
       const states: unknown[] = [];
-      const detach = reference.state.subscribe((value) => states.push(value));
+      const detach = observedState<{
+        count: number;
+        started: boolean;
+        blob: string;
+        ownerId: bigint;
+      }>(reference).subscribe((value) => states.push(value));
       expect(await reference.set(42)).toBe(42);
       expect(await reference.read()).toBe(42);
-      expect(reference.state.value).toEqual({
+      expect(
+        observedState<{ count: number; started: boolean; blob: string; ownerId: bigint }>(reference)
+          .value,
+      ).toEqual({
         count: 42,
         started: false,
         blob: "",
         ownerId: OWNER,
       });
       const initialStates = states.slice();
-      expect(Object.isFrozen(reference.state.value)).toBe(true);
+      expect(
+        Object.isFrozen(
+          observedState<{ count: number; started: boolean; blob: string; ownerId: bigint }>(
+            reference,
+          ).value,
+        ),
+      ).toBe(true);
 
       const portable = {
         integer: -(1n << 100n),
@@ -364,7 +379,12 @@ test.skipIf(!process.env.TEMBRA_NATIVE_RPC)(
         ).rejects.toMatchObject({ code: "forbidden", reason: "method" });
 
       const waiting = new Promise<void>((resolve) => {
-        const detachWaiting = reference.state.subscribe((value) => {
+        const detachWaiting = observedState<{
+          count: number;
+          started: boolean;
+          blob: string;
+          ownerId: bigint;
+        }>(reference).subscribe((value) => {
           if (!value.started) return;
           detachWaiting();
           resolve();

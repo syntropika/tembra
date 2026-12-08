@@ -1,6 +1,6 @@
 //! The consumer: a compiled Orb calling another Orb. `import` on the attribute names the greeter's
 //! interface, read from the contract the greeter's build wrote; the macro re-exports its generated
-//! module as `greeting`, so `greeting::hello(name).await` uses the same Rust API in both builds and calls
+//! module as `greeting`, so `greeting::hello(name).await.expect("an admitted callback can import")` uses the same Rust API in both builds and calls
 //! through the kernel at run time. Which Orb answers is decided by the installer, not by this code.
 #![cfg_attr(target_arch = "wasm32", no_std)]
 extern crate alloc;
@@ -25,7 +25,7 @@ mod welcomer {
             pub async fn welcome(names: Vec<String>) -> Vec<String> {
                 let mut greetings = Vec::new();
                 for name in names {
-                    greetings.push(greeting::hello(name).await);
+                    greetings.push(greeting::hello(name).await.expect("an admitted callback can import"));
                 }
                 greetings
             }

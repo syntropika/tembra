@@ -16,7 +16,11 @@ mod events {
 
         impl Feed {
             pub async fn subscribe() -> Updates {
-                Updates(core::cell::Cell::new(clock::wait(7).await))
+                Updates(core::cell::Cell::new(
+                    clock::wait(7)
+                        .await
+                        .expect("an admitted callback can import"),
+                ))
             }
 
             pub fn count() -> u32 {
@@ -34,13 +38,19 @@ mod events {
             }
 
             pub async fn next(&self) -> Option<u64> {
-                let value = clock::wait(self.0.get() + 1).await;
+                let value = clock::wait(self.0.get() + 1)
+                    .await
+                    .expect("an admitted callback can import");
                 self.0.set(value);
                 Some(value)
             }
 
             pub async fn fresh() -> Updates {
-                Updates(core::cell::Cell::new(clock::wait(1).await))
+                Updates(core::cell::Cell::new(
+                    clock::wait(1)
+                        .await
+                        .expect("an admitted callback can import"),
+                ))
             }
         }
     }

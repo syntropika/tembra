@@ -17,10 +17,10 @@ pub mod composed {
         pub struct Api;
         impl Api {
             /// Preserve the canonical package identity inside a derived record.
-            pub async fn describe() -> Session {
-                Session {
-                    model: agent::describe().await,
-                }
+            pub async fn describe() -> Result<Session, String> {
+                Ok(Session {
+                    model: agent::describe().await.map_err(|error| error.to_string())?,
+                })
             }
         }
     }

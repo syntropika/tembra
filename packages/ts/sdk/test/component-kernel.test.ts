@@ -1,3 +1,4 @@
+import { observedState } from "./state-reference.ts";
 // The kernel's interfaces (`tembra:guest`) in prepared browser components, on a real host and a
 // real contract, through the components of `compiled-components.ts`.
 import { describe, expect, test } from "bun:test";
@@ -59,7 +60,7 @@ describe("kernel state of compiled service objects", () => {
       expect(await main.add(5n)).toBe(5n);
       expect(await main.add(2n)).toBe(7n);
       expect(await other.add(1n)).toBe(1n);
-      expect(main.state.value).toEqual({ total: 7 });
+      expect(observedState(main).value).toEqual({ total: 7 });
       // The replacement validates the state it inherits before the reload adopts it.
       await tally.reload([{ artifact: Uint8Array.of(0) }]);
       expect(validated.sort()).toEqual(['2: {"total":1}', '2: {"total":7}']);
@@ -100,7 +101,7 @@ describe("kernel state of compiled service objects", () => {
       await tally.install({ artifact: Uint8Array.of(0) });
       const main = await tally.get("signed::test:counter/counter@1.0.0", "main");
       await main.add(0n);
-      expect(Object.is((main.state.value as { x: number }).x, 0)).toBe(true);
+      expect(Object.is((observedState(main).value as { x: number }).x, 0)).toBe(true);
       await tally.reload([{ artifact: Uint8Array.of(0) }]);
       expect(validated).toEqual(['{"x":0}']);
       main.release();
@@ -222,19 +223,29 @@ describe("the kernel's context for compiled Orbs", () => {
     const aware: Compiled = {
       name: "aware",
       contract: await contract(AWARE, "aware"),
-      component: ({ "tembra:guest/context@1.0.0": context }) => ({
-        "test:aware/probe@1.0.0": {
-          whoami: () => {
-            context!.log("info", "whoami was asked");
-            return context!.principal();
+      component: ({ "tembra:guest/context@1.0.0": context }) => {
+        expect(context!.available()).toBe(false);
+        for (const result of [
+          context!.principal(),
+          context!.cancel(),
+          context!.log("info", "outside"),
+        ]) {
+          expect(result).toEqual({ tag: "err", val: "outside" });
+        }
+        return {
+          "test:aware/probe@1.0.0": {
+            whoami: () => {
+              context!.log("info", "whoami was asked");
+              return handed(context!.principal());
+            },
+            where: () => (handed(context!.object()) as { key: string[] }).key,
+            giveUp: () => {
+              context!.cancel();
+              return handed(context!.cancelled());
+            },
           },
-          where: () => context!.object().key,
-          giveUp: () => {
-            context!.cancel();
-            return context!.cancelled();
-          },
-        },
-      }),
+        };
+      },
     };
     const owner = host([aware], logs);
     try {
@@ -274,13 +285,17 @@ world polite {
         "tembra:guest/state@1.0.0": state,
       }) => ({
         "tembra:guest/state-init@1.0.0": {
-          declare: () => ({ initial: "0", version: 1, validated: true }),
+          declare: () => {
+            expect(handed(context!.principal())).toBe("host");
+            handed(context!.log("info", "created"));
+            return { initial: "0", version: 1, validated: true };
+          },
           validate: () => {},
         },
         "test:polite/probe@1.0.0": {
           late: (value: string) => {
             context!.cancel();
-            seen.push(context!.principal());
+            seen.push(handed(context!.principal()));
             context!.cancel();
             const retained = state!.update(value);
             seen.push(retained);

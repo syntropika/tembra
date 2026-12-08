@@ -252,7 +252,13 @@ export function check(
   value: Encoded,
 ): Encoded {
   const answer = contract.validate(slot, arguments_, value.text);
-  if (answer === ACCEPTED) return value;
+  checkAnswer(answer);
+  return value;
+}
+
+/** Decode the validation envelope only when the contract refused the value. */
+function checkAnswer(answer: string): void {
+  if (answer === ACCEPTED) return;
   let error: unknown;
   try {
     error = (JSON.parse(answer) as { error?: unknown }).error;
@@ -267,9 +273,9 @@ export function checkedResult(contract: ContractPort, slot: number, text: string
   return check(contract, slot, false, new Encoded(issued, text));
 }
 
-/** Check one captured value as the only argument of a slot, within the value's own size bound. */
+/** Check a captured WIT state record through its initializer's validation slot. */
 export function checkedArgument(contract: ContractPort, slot: number, value: Encoded): Encoded {
-  check(contract, slot, true, new Encoded(issued, `[${value.text}]`));
+  checkAnswer(contract.validate(slot, true, value.text));
   return value;
 }
 

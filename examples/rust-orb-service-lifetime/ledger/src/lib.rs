@@ -25,7 +25,8 @@ mod ledger {
             /// Add to the balance and return it.
             pub fn add(amount: i64) -> i64 {
                 Balance::update(|balance| balance.total += amount)
-                    .expect("a method of the service updates its balance")
+                    .expect("a method of the service updates its balance");
+                Balance::read().expect("a call of the owner reads it")
                     .total
             }
         }
@@ -48,7 +49,8 @@ mod ledger {
             /// Add to the balance and return it.
             pub fn add(amount: i64) -> i64 {
                 Balance::update(|balance| balance.total += amount)
-                    .expect("a method of the service updates its balance")
+                    .expect("a method of the service updates its balance");
+                Balance::read().expect("a call of the owner reads it")
                     .total
             }
         }
@@ -70,7 +72,8 @@ mod ledger {
             /// Add to the balance and return it.
             pub fn add(amount: i64) -> i64 {
                 Balance::update(|balance| balance.total += amount)
-                    .expect("a method of the service updates its balance")
+                    .expect("a method of the service updates its balance");
+                Balance::read().expect("a call of the owner reads it")
                     .total
             }
         }

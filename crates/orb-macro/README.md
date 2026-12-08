@@ -337,8 +337,10 @@ mod gate {
 
         impl Admissions {
             /// Run the hook over a fresh admission and report what the contributors decided.
-            pub async fn admit(value: i32) -> Admission {
-                Guard::run(Admission { value, blocked: false }).await
+            pub async fn admit(value: i32) -> Result<Admission, String> {
+                Guard::run(Admission { value, blocked: false })
+                    .await
+                    .map_err(|error| error.to_string())
             }
         }
     }
@@ -435,6 +437,7 @@ mod tally {
                     count.total += by;
                     count.steps += 1;
                 })
+                .and_then(|()| Count::read())
                 .map_err(|error| error.to_string())
             }
         }
@@ -442,9 +445,11 @@ mod tally {
 }
 ```
 
-Both `Count::read()` and `Count::update(|count| ...)` return `Result<Count, tembra::StateError>`.
+`Count::read()` returns `Result<Count, tembra::StateError>`.
+`Count::update(|count| ...)` returns `Result<(), tembra::StateError>`. Read separately when you
+need the committed snapshot.
 Use them during a method or WIT resource call of the owning service. `read` returns the current
-state and `update` returns the stored value. The state type supplies `Default`. The macro
+state and `update` reports whether the change was accepted. The state type supplies `Default`. The macro
 generates the structural WIT codecs, so author types need no Serde, `Clone` or `PartialEq` derives.
 Serde attributes leave the state schema and encoding unchanged. Implement `Default` by hand to
 choose a different initial value:
@@ -476,7 +481,8 @@ defining interfaces. It defines a typed snapshot, a cursor with the object and r
 typed patches. Its callbacks have these result types:
 
 ```wit
-variant refusal { outside, cancelled, unavailable(string) }
+record failure { code: string, reason: string, message: string }
+variant refusal { outside, cancelled, unavailable(failure) }
 current: func() -> result<cursor, refusal>;
 read: func() -> result<snapshot, refusal>;
 apply: func(expected: cursor, change: patch) -> result<commit, refusal>;
@@ -524,7 +530,7 @@ The generated accessors return these errors in native and component builds:
 | `Refused(String)`     | A WIT value check or the state rule refused the candidate.                                                          |
 | `Unavailable(String)` | The host refused access for another reason, such as replaced code.                                                  |
 
-A failed update keeps the stored value. A stale update returns the retained value without
+A failed update keeps the stored value. A stale update keeps the retained value without
 replaying the change. Reload checks the retained schema and version, reads the value as the new
 state type, and applies the new rule. A refusal keeps the running revision. See the
 [state example](../../examples/rust-orb-state/README.md) for a refused update and a successful reload.
@@ -730,10 +736,12 @@ mod audit {
 
         impl Auditor {
             /// Who is calling, and which object answers.
-            pub fn whoami() -> String {
-                let object = context::object();
-                context::log(context::Level::Info, "whoami was asked");
-                format!("{} calls {:?} of {}", context::principal(), object.key, object.principal)
+            pub fn whoami() -> Result<String, String> {
+                let object = context::object().map_err(|error| error.to_string())?;
+                context::log(context::Level::Info, "whoami was asked")
+                    .map_err(|error| error.to_string())?;
+                let principal = context::principal().map_err(|error| error.to_string())?;
+                Ok(format!("{principal} calls {:?} of {}", object.key, object.principal))
             }
         }
     }
@@ -746,8 +754,10 @@ it, or an empty key and the principal `host` in a hook contribution, which runs 
 `context::cancelled()` tells whether the caller cancelled the call, `context::cancel()` cancels it,
 and `context::log(level, message)` writes a record the host's log observers receive, attributed to
 this Orb by the host. The executor serves the interface itself, as it does the state: the installer
-requires and grants nothing, and the world exports nothing for it. Outside a call, in a resource's
-`open` for instance, the principal and the cancellation are not available.
+requires and grants nothing, and the world exports nothing for it. The functions return
+`Result<_, tembra::ContextError>` in both builds. A call outside any callback returns
+`ContextError::Outside`. An operation the current callback cannot perform returns
+`ContextError::Unavailable`.
 
 ## Implementing a shared interface
 
@@ -812,12 +822,12 @@ mod welcomer {
         pub struct Welcoming;
 
         impl Welcoming {
-            pub async fn welcome(names: Vec<String>) -> Vec<String> {
+            pub async fn welcome(names: Vec<String>) -> Result<Vec<String>, String> {
                 let mut greetings = Vec::new();
                 for name in names {
-                    greetings.push(greeting::hello(name).await);
+                    greetings.push(greeting::hello(name).await.map_err(|error| error.to_string())?);
                 }
-                greetings
+                Ok(greetings)
             }
         }
     }
@@ -861,8 +871,8 @@ mod router {
         impl Routing {
             /// Add one to the count of the object of `key` and return its count.
             pub async fn bump(key: String) -> Result<u32, String> {
-                let counter = counter_ref::get(vec![key]).await?;
-                Ok(counter.add(1))
+                let counter = counter_ref::get(vec![key]).await.map_err(|error| error.to_string())??;
+                counter.add(1).await.map_err(|error| error.to_string())
             }
         }
     }
@@ -887,6 +897,7 @@ interface counter-ref {
 }
 
 world router {
+  import tembra:guest/context@1.0.0;
   import counter-ref;
   export routing;
 }
@@ -899,8 +910,8 @@ returns them through the view's module, `counter_ref::Tally`, as
 [the types of a consumed interface](#the-types-of-a-consumed-interface) are. The view's generated
 module is re-exported under the view's name: `counter_ref::get(key)` acquires the object of the key, the
 `Vec<String>` of its parts, under the principal of the call, and returns a `counter_ref::Counter`
-whose methods call that object. A key the kernel refuses, one the provider does not admit for
-instance, is the `Err` of `get`, and the call goes on. One key reaches one object, through any
+whose methods call that object. `get` returns a `ContextError` if the callback has no context.
+An acquisition refused by the provider is reported in the inner result. One key reaches one object, through any
 number of handles; another key or another principal reaches another object. `get` is
 asynchronous: the function calling it is a `pub async fn`, `async` in the WIT as well, whose
 bindings use the `async` feature of `wit-bindgen`, which the facade enables. A handle
@@ -1286,6 +1297,7 @@ mod ledger {
                 super::Audit::with(|audit| audit.entries.set(audit.entries.get() + 1))
                     .map_err(|error| error.to_string())?;
                 Balance::update(|balance| balance.total += amount)
+                    .and_then(|()| Balance::read())
                     .map(|balance| balance.total)
                     .map_err(|error| error.to_string())
             }
@@ -1566,24 +1578,12 @@ flags of an interface the module implements is the bindings' type, which impleme
 in the Orb module, written from the interface's WIT, wherever the WIT defines it: in that
 interface, or in one it `use`s from, which the world imports.
 
-With `context` on the attribute, a native host gets a `context` of its own, with the functions and
-types of the component's: `principal()`, `cancelled()`, `cancel()`, `object()` and `log(..)` read
-the call whose method is running, which the native side sets around each poll of the method's
-future, so they answer after an `.await` and for each of several calls at once. The principal is
-the one the call was admitted with, also once cancelled, and a record written with `log(..)` goes to
-the observer of `Host::on_log`, attributed to the Orb by the host. A component build keeps the
-bindings' `context`, through `tembra::__guest!`, the facade's counterpart of `tembra::__host!`.
-
-These functions serve a method's body and the futures it awaits, nothing else. In a `#[create]`,
-a `#[root]`, a task or a resource's closure, or a future spawned off the call, there is no call to
-read: they panic there. Except in a spawned future, the runtime catches the panic, as it catches a
-method's, and fails what panicked with the code `unavailable` and the reason `callback`:
-`Host::get` answers that error for a `#[create]`, `Host::install` for a `#[root]`, and an object's
-`ready()` for a resource the object declares that fails to open; `Host::errors` holds it for one
-that fails to close, and a task ends. A root resource that fails to open closes the Orb's root
-instead: its objects' `ready()` answers `cancelled`. A spawned future panics in the executor that
-polls it. A create reads its object's address with `declaration.address()` instead, and a method
-reads what a future it spawns needs before handing it over.
+With `context` on the attribute, both builds expose the principal, address, cancellation and
+diagnostics of the current callback. In a native service, the method, the `#[create]` and an
+object task's `scope.root` future each run under their own context. A component initializer reads
+its object's context. The principal belongs to the admitted root and remains available after
+cancellation. `log` attributes each record to the Orb. A future polled outside a callback of its
+Orb receives `ContextError::Outside`.
 
 A `#[wit_resource]` struct is natively a value the Orb issues as a capability of its resource type,
 as `tembra::portable::Issuable` names it: the resource's constructor and static functions, and a
@@ -1719,16 +1719,14 @@ an import its callback abandons. A plain import reaches the provider's `main` ob
 principal `host`, through a reference the Orb's create declares, as a component's root does; the
 view of an import by key acquires the object of a key under the principal of the call, whose root
 holds the claim: a view dropped releases it when the call settles, and a `get` that fails releases
-it at once, as in a component. A call that fails, or whose arguments or result the codec refuses,
-ends the method that made it with that error, where it traps a component. As the `context`
-functions, the imported functions serve the methods and the contributions of the Orb and the
-futures they await, and panic elsewhere. Synchronous WIT providers keep their synchronous
-signatures and implementations. Authors always await imported Orb calls, including constructors,
-statics and resource methods, and use owned strings and lists in both builds. The component's raw
-bindings stay private. A component wrapper for `func` directly calls its synchronous binding when
-polled; it does not yield. An `async func` import uses the actual asynchronous binding and retains
-its suspension and cancellation. Native reference admission can suspend even for a synchronous
-provider, so matching Rust syntax does not promise matching interleaving.
+it at once, as in a component. A call that fails, or whose arguments or result the codec refuses, ends its importing callback
+with that error. A component traps when the provider fails. A generated import returns
+`Result<T, ContextError>`, where `T` is the declared WIT return type. A keyed `get` preserves
+its own WIT result inside this context result. The context error is `Outside` when no callback
+can issue the operation. Native methods, `async #[create]` factories, and futures inside an
+object task's `scope.root` can await imports. Components can issue imports from an admitted
+initializer or method. A component's `func` wrapper calls the synchronous binding when polled.
+An `async func` import can suspend. Native admission can suspend for either calling convention.
 
 An importing method is `async fn`, deriving an `async func` export in both builds. A fixed-WIT
 export must explicitly declare `async func` when its implementation awaits an import. The macro
@@ -1756,7 +1754,8 @@ and the object's earlier ones it depends on, so the host opens them with the obj
 when the object goes. `with` on such a resource gives the value of the object running the call in
 the service's methods and in the functions of its WIT resources, and in the `#[open]` and `#[close]`
 functions of the object's later resources; elsewhere, in a contribution, a method of another service
-or a root resource's functions, it panics, as it traps a component. An `#[open]` that answers `Err`
+or a root resource's functions, it returns `ResourceError::Outside` in both builds. An `#[open]`
+that answers `Err`
 fails the creation of that object alone, with `unavailable/resource` and the error's text, as a
 component's does. With the `context` option, an `#[open]` or `#[close]` function reads the
 `context` natively as a component's does: the host runs it outside any call, in a context of the
@@ -1923,9 +1922,10 @@ mod tally {
 
     impl Counter {
         pub fn add(by: i64) -> Result<String, String> {
-            let count = Count::update(|count| count.total += by)
-                .map_err(|error| error.to_string())?;
-            Ok(format!("{} counts {}", context::principal(), count.total))
+            Count::update(|count| count.total += by).map_err(|error| error.to_string())?;
+            let count = Count::read().map_err(|error| error.to_string())?;
+            let principal = context::principal().map_err(|error| error.to_string())?;
+            Ok(format!("{principal} counts {}", count.total))
         }
     }
 }
@@ -1945,9 +1945,10 @@ mod tally {
 
         impl Counter {
             pub fn add(by: i64) -> Result<String, String> {
-                let count = Count::update(|count| count.total += by)
-                    .map_err(|error| error.to_string())?;
-                Ok(format!("{} counts {}", context::principal(), count.total))
+                Count::update(|count| count.total += by).map_err(|error| error.to_string())?;
+                let count = Count::read().map_err(|error| error.to_string())?;
+                let principal = context::principal().map_err(|error| error.to_string())?;
+                Ok(format!("{principal} counts {}", count.total))
             }
         }
     }
@@ -1960,7 +1961,7 @@ compile-fail cases `service_in_the_orb_module`, `two_services_in_one_module`,
 `wit_resource_outside_every_service`, `state_naming_its_service`, `root_in_a_service_module`,
 `inputs_in_a_service_module` and `hook_in_a_service_module` show each error.
 
-Tests cover author-owned derives and `Default`, typed state without Serde, scoped state names,
+Tests cover author-owned derives and `Default`, WIT state without Serde, scoped state names,
 unsupported state shapes, and the unchanged public contract naming and conversion rules.
 
 ## Moving a hand-written service to the macro
@@ -2206,7 +2207,7 @@ The macro rewrites the module, or each copy of it under `#[cfg]`, see
 6. the author's items, unchanged;
 7. a private struct implementing the `Guest` trait of every interface, derived or implemented,
    but that of a service its `#[create]` builds, by forwarding to the author's functions, hook
-   callbacks and each typed state's initializer and
+   callbacks and each WIT state's initializer and
    `resources-init` callbacks included, with a trapping callback for each declared hook, and
    `export!` under `#[cfg(target_arch = "wasm32")]`, so that a native build defines none of the
    component's export symbols; the resource trait of each `#[wit_resource]` struct on the struct
@@ -2236,7 +2237,7 @@ The macro rewrites the module, or each copy of it under `#[cfg]`, see
     future runs for, see [using the Orb natively](#using-the-orb-natively).
 
 The crate must list `dlmalloc` (feature `global`) among its dependencies only with `no_std`.
-Typed state needs no direct `serde` or `serde_json` dependency: generated native codecs reach the
+WIT state needs no direct `serde` or `serde_json` dependency: generated native codecs reach the
 facade's value representation. `wit-bindgen` it does not list: the facade's `macros` feature brings
 the version whose rules the macro follows, and the generated code reaches it there.
 
@@ -2302,7 +2303,7 @@ the version whose rules the macro follows, and the generated code reaches it the
   error naming it. A case with named fields, `Refused { reason: String }`, enters the WIT as a
   record of its own, `<enum>-<case>`, `outcome-refused`, which the bindings give the case as a
   tuple payload and the conversions fill field by field; another type or a function of the
-  interface whose WIT name is the record's is a compile error. Typed state independently copies
+  interface whose WIT name is the record's is a compile error. WIT state independently copies
   the local data types it reaches. A resource a public method's type holds is wrapped into the
   bindings' handle type and taken back from it. A derived hook's input may reach it: the bindings
   hold a hook's types twice, in its export and in its import, and the author's type converts to and

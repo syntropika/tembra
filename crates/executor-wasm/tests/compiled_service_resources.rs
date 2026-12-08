@@ -82,7 +82,7 @@ fn module(root: bool, down: bool, service: &[String]) -> String {
     };
     format!(
         r#"(module
-  (import "tembra:guest/context@1.0.0" "log" (func $log (param i32 i32 i32)))
+  (import "tembra:guest/context@1.0.0" "log" (func $log (param i32 i32 i32 i32)))
   (import "tembra:guest/resources@1.0.0" "read" (func $read (param i32 i32 i32)))
   (memory (export "memory") 1)
   (global $heap (mut i32) (i32.const 1024))
@@ -109,7 +109,7 @@ fn module(root: bool, down: bool, service: &[String]) -> String {
       (i32.store (i32.const 516) (i32.const 72))
       (i32.store (i32.const 520) (i32.const 4))
     else
-      i32.const 2 local.get $name local.get $len call $log
+      i32.const 2 local.get $name local.get $len i32.const 512 call $log
       global.get $last i32.const 1 i32.add
       global.set $last
       (i32.store8 (i32.const 512) (i32.const 0))
@@ -118,7 +118,7 @@ fn module(root: bool, down: bool, service: &[String]) -> String {
     i32.const 512)
   ;; close: log the name at level warn (3).
   (func $close (param $name i32) (param $len i32)
-    i32.const 3 local.get $name local.get $len call $log)
+    i32.const 3 local.get $name local.get $len i32.const 512 call $log)
 {root_callbacks}
   ;; declare(service) -> list<declaration>: the same two for the only service.
   (func (export "tembra:guest/service-resources-init@1.0.0#declare") (param i32 i32) (result i32)

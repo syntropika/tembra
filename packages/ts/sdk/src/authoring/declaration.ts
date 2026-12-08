@@ -73,7 +73,7 @@ export class Declaration {
             code: "unsupported",
             reason: "state_migration",
             message:
-              "Adding typed state during replacement requires a transactional migration adapter",
+              "Adding WIT state during replacement requires a transactional migration adapter",
           });
       }
     }

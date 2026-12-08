@@ -29,6 +29,50 @@ impl Declaration {
         self.host.kernel().object_address(self.object)
     }
 
+    /// Run the synchronous factory with a context attributed to its own declaration.
+    #[doc(hidden)]
+    pub fn with_context<T>(&self, run: impl FnOnce(Context) -> Result<T>) -> Result<T> {
+        let (_guard, context) = self.context()?;
+        let signal = context.signal();
+        let result = run(context);
+        signal.check()?;
+        result
+    }
+
+    /// Retain the declaration's root until the factory's dependency work settles.
+    #[doc(hidden)]
+    pub async fn with_context_async<T, Fut: Future<Output = Result<T>>>(
+        &self,
+        run: impl FnOnce(Context) -> Fut,
+    ) -> Result<T> {
+        let (_guard, context) = self.context()?;
+        let signal = context.signal();
+        let result = run(context).await;
+        signal.check()?;
+        result
+    }
+
+    /// Bind one bounded root to the declaration's principal and Orb identity.
+    fn context(&self) -> Result<(super::context::RootGuard, Context)> {
+        self.check_declaration()?;
+        let (principal, object) = match self.owner {
+            core::Owner::Object(object) => (self.address()?.principal, Some(object)),
+            _ => ("host".to_owned(), None),
+        };
+        let orb = self.host.orb_info(self.orb)?.declaration.name;
+        let root = self.host.kernel().begin_root(principal)?;
+        let guard = super::context::RootGuard {
+            host: self.host.clone(),
+            root,
+        };
+        let owner = super::context::Owner {
+            orb: Some(orb),
+            object,
+        };
+        let context = self.host.context(root, None)?.owned(owner, None);
+        Ok((guard, context))
+    }
+
     /// Declare the WIT state of this object from `initial`, and return its handle.
     ///
     /// On a new object the state starts as `initial`, after its normalization and the owner's

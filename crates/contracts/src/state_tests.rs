@@ -1,15 +1,15 @@
-//! Typed state roles, exact values, patch atomicity and compact artifact compatibility.
+//! WIT state roles, exact values, patch atomicity and compact artifact compatibility.
 use crate::{
     Artifact, Binding, ComponentRoles, Contract, PreparedComponent, PreparedContract, StateRole,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-const SERVICE: &str = "test:typed/counter@1.0.0";
-const BINDING: &str = "test:typed/state-counter@1.0.0";
-const INIT: &str = "test:typed/state-counter-init@1.0.0";
+const SERVICE: &str = "test:wire/counter@1.0.0";
+const BINDING: &str = "test:wire/state-counter@1.0.0";
+const INIT: &str = "test:wire/state-counter-init@1.0.0";
 const WIT: &str = r#"
-package test:typed@1.0.0;
+package test:wire@1.0.0;
 interface state-counter {
   record value { total: u64, debt: s64, title: option<string>, entries: list<u64>, ratio: f64 }
   record cursor { owner: u64, revision: u64 }
@@ -22,7 +22,8 @@ interface state-counter {
   variant ratio-change { keep, set(f64) }
   record patch { total: total-change, debt: debt-change, title: title-change, entries: entries-change, ratio: ratio-change }
   variant commit { stored(cursor), retained(snapshot) }
-  variant refusal { outside, cancelled, unavailable(string) }
+  record failure { code: string, reason: string, message: string }
+  variant refusal { outside, cancelled, unavailable(failure) }
   current: func() -> result<cursor, refusal>;
   read: func() -> result<snapshot, refusal>;
   apply: func(expected: cursor, change: patch) -> result<commit, refusal>;
@@ -95,7 +96,7 @@ fn the_selected_wit_world_carries_checked_state_roles() {
             .0
             .contains("duplicate")
     );
-    let invalid = role.replace(BINDING, "test:typed/missing@1.0.0");
+    let invalid = role.replace(BINDING, "test:wire/missing@1.0.0");
     assert!(parse(&invalid).err().unwrap().0.contains(SERVICE));
 }
 
@@ -149,7 +150,7 @@ fn state_codecs_preserve_exact_integers_and_numeric_strings() {
         contract.state_from_wire(state, wire.clone()).unwrap(),
         native
     );
-    let portable = contract.state_to_portable(state, &native).unwrap();
+    let portable = contract.state_to_portable(state, native.clone()).unwrap();
     assert_eq!(
         portable["total"],
         json!({"$tembra":["bigint",u64::MAX.to_string()]})
@@ -258,8 +259,9 @@ fn malformed_roles_and_callback_shapes_are_refused() {
             "initial: func() -> result<value, initial-refusal>",
             "initial: func() -> result<value, string>",
         ),
-        WIT.replace("cancelled, unavailable(string)", "unavailable(string)"),
-        WIT.replace("unavailable(string) }", "unavailable }"),
+        WIT.replace("cancelled, unavailable(failure)", "unavailable(failure)"),
+        WIT.replace("unavailable(failure) }", "unavailable }"),
+        WIT.replace("unavailable(failure) }", "unavailable(string) }"),
         WIT.replace("value(string), rule(string)", "value(string), rule(u32)"),
     ] {
         let contract = Contract::from_source("invalid.wit", &source, Some("orb")).unwrap();
@@ -274,7 +276,7 @@ fn malformed_roles_and_callback_shapes_are_refused() {
     assert!(contract.check_roles(&roles_map).is_err());
     let mut forged = contract.states()[SERVICE].clone();
     forged.initial = u32::MAX;
-    assert!(contract.state_to_portable(&forged, &value()).is_err());
+    assert!(contract.state_to_portable(&forged, value()).is_err());
 }
 
 #[test]
@@ -315,7 +317,7 @@ fn independently_copied_state_shapes_and_package_names_share_a_fingerprint() {
     let local = WIT.replace("use state-counter.{value};", "record value { total: u64, debt: s64, title: option<string>, entries: list<u64>, ratio: f64 }");
     let two = prepared(&local);
     assert_eq!(one.states()[SERVICE].schema, two.states()[SERVICE].schema);
-    let renamed = WIT.replace("test:typed", "other:renamed");
+    let renamed = WIT.replace("test:wire", "other:renamed");
     let renamed = Contract::from_source("other.wit", &renamed, Some("orb")).unwrap();
     assert_eq!(
         one.states()[SERVICE].schema,
@@ -326,7 +328,7 @@ fn independently_copied_state_shapes_and_package_names_share_a_fingerprint() {
 }
 
 #[test]
-fn typed_state_keeps_the_finite_float_profile() {
+fn wit_state_keeps_the_finite_float_profile() {
     let contract = prepared(WIT);
     let state = &contract.states()[SERVICE];
     for number in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.0] {
@@ -381,7 +383,7 @@ fn state_roles_cannot_share_interfaces_or_overlap_reference_views() {
     let contract = Contract::from_source("state.wit", &source, Some("orb")).unwrap();
     let mut shared = roles();
     shared.states.insert(
-        "test:typed/another@1.0.0".into(),
+        "test:wire/another@1.0.0".into(),
         shared.states[SERVICE].clone(),
     );
     assert!(contract.check_roles(&shared).is_err());
@@ -403,7 +405,7 @@ fn portable_state_marks_unsafe_integral_floats_even_without_wide_integer_fields(
     let contract = prepared(&source);
     let state = &contract.states()[SERVICE];
     let native = json!({"total":1,"debt":-1,"title":null,"entries":[],"ratio":1e20});
-    let portable = contract.state_to_portable(state, &native).unwrap();
+    let portable = contract.state_to_portable(state, native.clone()).unwrap();
     assert_eq!(portable["ratio"]["$tembra"][0], "float");
     assert_eq!(
         contract.state_from_portable(state, &portable).unwrap(),
@@ -425,7 +427,7 @@ fn portable_state_marks_unsafe_integral_floats_even_without_wide_integer_fields(
     let mut safe = native.clone();
     safe["ratio"] = json!(1.5);
     assert_eq!(
-        contract.state_to_portable(state, &safe).unwrap()["ratio"],
+        contract.state_to_portable(state, safe).unwrap()["ratio"],
         json!(1.5)
     );
 }

@@ -465,3 +465,100 @@ fn a_value_of_another_rust_type_reads_through_its_canonical_form() {
     reference.release().unwrap();
     pool.run_until(host.close()).unwrap();
 }
+
+#[test]
+fn a_handle_refuses_another_orbs_invocation_on_the_same_host() {
+    let mut pool = LocalPool::new();
+    let host = Host::new(pool.spawner());
+    let kept = Kept::default();
+    let target = kept.clone();
+    host.install(vec![
+        Orb::new("owner", 1).service(service(1, &kept, None)),
+        Orb::new("other", 1).service(Service::new("other", |_| Ok(())).method(
+            "change",
+            move |_, context, (): ()| {
+                let state = target.borrow()[0].clone();
+                async move {
+                    state.update(&context, |_| unreachable!("foreign change ran"))?;
+                    Ok(())
+                }
+            },
+        )),
+    ])
+    .unwrap();
+    let owner = acquire(&mut pool, &host, "main");
+    let other = acquire_named(&mut pool, &host, "other", "main");
+    let called = other.clone();
+    let error = pool
+        .run_until(host.root("host", move |context| {
+            async move { called.call::<_, ()>(&context, "change", ()).await }.boxed_local()
+        }))
+        .unwrap_err();
+    assert_eq!(
+        (error.code, error.reason.as_str()),
+        (Code::Forbidden, "state_owner")
+    );
+    assert_eq!(owner.state_snapshot().unwrap().0.revision, 0);
+    other.release().unwrap();
+    owner.release().unwrap();
+    pool.run_until(host.close()).unwrap();
+}
+
+#[test]
+fn a_hand_written_codec_cannot_declare_or_publish_a_wrong_field() {
+    let mut pool = LocalPool::new();
+    let host = Host::new(pool.spawner());
+    let service = Service::new("counter", |declaration| {
+        let initial = if declaration.address()?.key == ["invalid"] {
+            Counter::WRONG_FIELD
+        } else {
+            1
+        };
+        declaration.state(counter(initial))
+    })
+    .state::<Counter>(contract(Ty::U32, 1))
+    .method("malformed", |state, context, (): ()| async move {
+        state.update(&context, |value| value.count = Counter::WRONG_FIELD)?;
+        Ok(())
+    });
+    host.install(vec![Orb::new("counter", 1).service(service)])
+        .unwrap();
+    let error = host
+        .get("counter", vec!["invalid".into()], "host")
+        .err()
+        .unwrap();
+    assert_eq!(
+        (error.code, error.reason.as_str()),
+        (Code::Invalid, "state")
+    );
+
+    let reference = acquire(&mut pool, &host, "main");
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let observation = reference
+        .state::<Counter>()
+        .unwrap()
+        .subscribe({
+            let seen = seen.clone();
+            move |value| {
+                seen.borrow_mut().push(value.count);
+                Ok(())
+            }
+        })
+        .unwrap();
+    let called = reference.clone();
+    let error = pool
+        .run_until(host.root("host", move |context| {
+            async move { called.call::<_, ()>(&context, "malformed", ()).await }.boxed_local()
+        }))
+        .unwrap_err();
+    assert_eq!(
+        (error.code, error.reason.as_str()),
+        (Code::Invalid, "state")
+    );
+    assert_eq!(*seen.borrow(), [1]);
+    assert_eq!(reference.state_snapshot().unwrap().0.revision, 0);
+
+    drop(observation);
+    reference.release().unwrap();
+    pool.run_until(host.close()).unwrap();
+}

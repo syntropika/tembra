@@ -1,3 +1,4 @@
+import { observedState } from "./state-reference.ts";
 import { expect, test } from "bun:test";
 import { jsonCodec } from "../src/codec.ts";
 import { Channel, type Wire } from "../src/infrastructure/rpc/channel.ts";
@@ -112,10 +113,10 @@ test("remote observer errors report without closing the transport", async () => 
   const reference = await acquiring;
   const cause = new Error("observer failed");
   const seen: number[] = [];
-  reference.state.subscribe((value) => {
+  observedState<{ value: number }>(reference).subscribe((value) => {
     if (value.value > 0) throw cause;
   });
-  reference.state.subscribe((value) => seen.push(value.value));
+  observedState<{ value: number }>(reference).subscribe((value) => seen.push(value.value));
 
   connection.receive({ event: "state", payload: { reference: 1, value: { value: 1 } } });
   connection.receive({ event: "state", payload: { reference: 1, value: { value: 2 } } });
@@ -139,12 +140,14 @@ test("remote acquisition retains state events delivered immediately after its re
   connection.receive({ event: "state", payload: { reference: 1, value: { value: 2 } } });
   const reference = await acquiring;
   const seen: number[] = [];
-  const detach = reference.state.subscribe((value) => seen.push(value.value));
+  const detach = observedState<{ value: number }>(reference).subscribe((value) =>
+    seen.push(value.value),
+  );
 
-  expect(reference.state.value).toEqual({ value: 2 });
+  expect(observedState<{ value: number }>(reference).value).toEqual({ value: 2 });
   expect(seen).toEqual([2]);
   detach();
-  const state = reference.state;
+  const state = observedState<{ value: number }>(reference);
   reference.release();
   connection.receive({ event: "state", payload: { reference: 1, value: { value: 3 } } });
   expect(reference.status).toBe("released");
@@ -174,7 +177,7 @@ test("cancelled acquisition releases a late claim without attaching its state", 
   connection.receive({ event: "state", payload: { reference: 2, value: { value: 3 } } });
   const reference = await next;
   expect(reference.status).toBe("live");
-  expect(reference.state.value).toEqual({ value: 3 });
+  expect(observedState<{ value: number }>(reference).value).toEqual({ value: 3 });
   remote.close();
   expect(reference.status).toBe("gone");
 });
@@ -197,7 +200,7 @@ test("throwing transport close and error reporter still revoke mirrors and pendi
   const acquiring = remote.get("counter", "main");
   connection.receive({ id: 1, ok: { reference: 1, methods: [], state: { value: 0 } } });
   const reference = await acquiring;
-  const state = reference.state;
+  const state = observedState<{ value: number }>(reference);
   const pending = remote.installedOrbs();
   const cause = new Error("connection lost");
 
@@ -282,7 +285,7 @@ test("aborted acquisitions and their cleanup retain a bounded pending budget", a
     error: { code: "cancelled", reason: "request", message: "Cancelled" },
   });
   connection.receive({ id: 5, ok: { reference: 4, methods: [], state: { value: 4 } } });
-  expect((await recovered).state.value).toEqual({ value: 4 });
+  expect(observedState<{ value: number }>(await recovered).value).toEqual({ value: 4 });
   connection.receive({ id: 4, ok: null });
   expect(connection.sent.filter((message) => message.op === "release")).toEqual([
     { id: 4, op: "release", payload: { reference: 1 } },
@@ -297,7 +300,7 @@ test("aborting after a response cannot install a pending tombstone", async () =>
   const acquiring = remote.get("counter", "main", { signal: controller.signal });
   connection.receive({ id: 1, ok: { reference: 1, methods: [], state: { value: 0 } } });
   controller.abort();
-  expect((await acquiring).state.value).toEqual({ value: 0 });
+  expect(observedState<{ value: number }>(await acquiring).value).toEqual({ value: 0 });
 
   const describing = remote.installedOrbs();
   connection.receive({ id: 2, ok: [] });

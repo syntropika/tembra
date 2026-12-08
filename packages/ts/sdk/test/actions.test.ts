@@ -1,3 +1,4 @@
+import { observedState } from "./state-reference.ts";
 import { expect, test } from "bun:test";
 import { createHost } from "../src/node.ts";
 import { Code, Reason } from "../src/identifiers.ts";
@@ -107,7 +108,7 @@ for (const fused of [false, true])
           expect(reported).toBe(1);
           const next = await host.get("native", "main");
           expect(host.session.handles.reference(next).object).not.toBe(object);
-          expect(next.state.value).toEqual({ count: 0 });
+          expect(observedState(next).value).toEqual({ count: 0 });
           next.release();
         } finally {
           finish.resolve();

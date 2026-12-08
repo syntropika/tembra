@@ -36,7 +36,7 @@ provider too.
 The fixture also imports `example:ledger/book@1.0.0`, from `consumed/deps/`, and uses none of it,
 so the component does not import it; the generated contract still imports the complete interface.
 Every installation binds it to a keeper of the ledger, a native one in the test, which answers no
-method. The ledger's `tally` holds resource handles and remains outside the local typed state
+method. The ledger's `tally` holds resource handles and remains outside the local WIT state
 schema, even though its name matches the counter provider's data record.
 
 Its `speller` service, in the `spelling` module, imports `example:texts/texts@1.0.0` plainly, from
@@ -75,12 +75,12 @@ runs the module's native tests, in the module's file: the crate built for the ho
 the facade's `host`, or `native-sdk` for `renamed`, whose tests install the module's `orb()` in a
 native host:
 
-- `typed-state` selects `typed_state`, shared with `native-fixture/src/typed_state.rs`. Its state
+- `wit-state` selects `wit_state`, shared with `native-fixture/src/wit_state.rs`. Its state
   has exact 64-bit limits, numeric strings, nested records, lists, options and variants without
-  author Serde, Clone or PartialEq implementations. The native `typed_state` tests and the
-  executor's `typed_state` parity test exercise the same mutations, sparse and structural list
+  author Serde, Clone or PartialEq implementations. The native `wit_state` tests and the
+  executor's `wit_state` parity test exercise the same mutations, sparse and structural list
   updates, optional clearing, cancellation, stale candidates, owner changes and reloads. The
-  parity test takes the raw compiled fixture path from `TEMBRA_WASM_ORB_TYPED_STATE`;
+  parity test takes the raw compiled fixture path from `TEMBRA_WASM_ORB_WIT_STATE`;
 - `keywords` selects the module `list`, whose names are keywords of WIT, which the WIT writes with
   its `%` escape: the world `%list`, whose contract is `contract/%list.wit`, the method `%record`
   and the field `%type`, written `type_`;
@@ -128,7 +128,7 @@ native host:
   sockets' `types` is the one it imports, and the test grants a filesystem, a network destination
   and an HTTP origin; natively, `orb()` refuses the imports;
 - `steady` selects the module `steady`, with a state, a root resource and the `context`, which
-  implements the interface of the typed state example's generated contract. Its local
+  implements the interface of the WIT state example's generated contract. Its local
   `SavedCount` stores the consumed counter's fields.
 
 Run `just test-orb-macro` from the repository root to build both real components and execute

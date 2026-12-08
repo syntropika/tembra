@@ -1,7 +1,7 @@
 //! Each state node receives an inherent structural codec beside its author type.
 use super::Codec;
-use crate::typed_state::{Case, NodeKind};
 use crate::wit;
+use crate::wit_state::{Case, NodeKind};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::Ident;

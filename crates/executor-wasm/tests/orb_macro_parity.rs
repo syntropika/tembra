@@ -5,7 +5,7 @@
 //! same native provider of the dials the Orb imports, and compares the services each build
 //! declares, by their identities. It runs every scenario of `scenarios()` on both, each in a root
 //! of its own, and compares what each step answers: a call's value, or its error's code and reason,
-//! the claims the kernel holds, typed state values, or what the provider's `hold` saw; and the address
+//! the claims the kernel holds, WIT state values, or what the provider's `hold` saw; and the address
 //! of each object of the provider the step's calls reached, its service, key and principal. The
 //! steps name a service by its interface: a new scenario is a module of the fixture, or a function
 //! of one, and a row of the list.
@@ -46,7 +46,7 @@ enum Feature {
     /// A call of an import that the method stops awaiting, or that its caller cancels.
     Cancellation,
     /// The typed values the kernel keeps for a state.
-    TypedState,
+    WitState,
     /// The WIT resources the Orb issues to its callers.
     WitResources,
     /// The code and reason of a call that fails.
@@ -246,7 +246,7 @@ fn scenarios() -> Vec<Scenario> {
             vec![Cancel("glancing", "wait", json!([])), Seen, Claims],
         ),
         row(
-            TypedState,
+            WitState,
             "a state starts from its default and keeps the typed WIT shape of each value",
             vec![
                 State("ledger"),
@@ -270,7 +270,7 @@ fn scenarios() -> Vec<Scenario> {
             ],
         ),
         row(
-            TypedState,
+            WitState,
             "a state holding an enum with an unrelated Serde tag reads back its typed WIT shape",
             vec![
                 State("sketching"),
@@ -538,6 +538,7 @@ impl Watch {
 /// One dial of the provider: where it stands.
 struct Dial {
     position: Cell<u64>,
+    sample: Cell<u64>,
 }
 
 /// The native provider of the dials, from the package the fixture consumes: each object is a dial
@@ -573,6 +574,7 @@ fn dials(watch: Watch) -> Orb {
             }
             Ok(Dial {
                 position: Cell::new(0),
+                sample: Cell::new(0),
             })
         })
         .signature(service.signature)
@@ -590,6 +592,11 @@ fn dials(watch: Watch) -> Orb {
                 reached?;
                 Ok(dial.position.get())
             }
+        })
+        .method("sample", |dial, _, _: [Value; 0]| async move {
+            let value = dial.sample.get() + 41;
+            dial.sample.set(dial.sample.get() + 1);
+            Ok(value)
         })
         .method("hold", move |dial, context: Context, _: [Value; 0]| {
             let reached = watch.reach("hold", &context);
@@ -1003,7 +1010,7 @@ fn create_and_task_updates_publish_the_same_state_as_the_component() {
 /// A state holding an enum with `#[serde(tag = "kind")]` keeps its typed WIT shape:
 /// natively here, and as a component in the parity scenario, which answers alike.
 #[test]
-fn serde_enum_tagging_does_not_change_the_typed_state_shape() {
+fn serde_enum_tagging_does_not_change_the_wit_state_shape() {
     let providers = parity::Providers {
         dial: Provider::new(DIALS, 1),
         dial_ref: Provider::new(DIALS, 1),
@@ -1034,4 +1041,101 @@ fn serde_enum_tagging_does_not_change_the_typed_state_shape() {
         ]
     );
     native.close();
+}
+
+#[test]
+#[ignore = "requires TEMBRA_WASM_ORB_PARITY"]
+fn context_and_imports_work_in_creates_and_object_task_roots() {
+    use tembra_orb_parity_fixture::construction_native;
+    use tembra_orb_parity_fixture::construction_native::ContextError;
+
+    let mut outside = LocalPool::new();
+    assert_eq!(
+        construction_native::context::principal(),
+        Err(ContextError::Outside)
+    );
+    assert_eq!(
+        construction_native::context::log(construction_native::context::Level::Info, "outside"),
+        Err(ContextError::Outside)
+    );
+    assert_eq!(
+        construction_native::context::cancel(),
+        Err(ContextError::Outside)
+    );
+    assert_eq!(
+        outside.run_until(construction_native::dial::sample()),
+        Err(ContextError::Outside)
+    );
+
+    let (release, gate) = oneshot::channel();
+    let inputs = construction_native::Gate {
+        wait: RefCell::new(Some(Box::pin(async move { gate.await.unwrap() }))),
+    };
+    let provider = construction_native::Providers {
+        dial: Provider::new(DIALS, 1),
+    };
+    let native_orb = construction_native::orb_named("construction", 1, inputs, provider).unwrap();
+    let compiled_logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = compiled_logs.clone();
+    let engine = Engine::new(Limits::default())
+        .unwrap()
+        .on_log(move |record| {
+            log.lock().unwrap().push(record.message.clone());
+        });
+    let install = Install::default()
+        .requires(DIAL, DIALS, 1)
+        .requires(DIAL_VIEW, DIALS, 1);
+    let compiled_orb = engine.load(&component(), install).unwrap();
+
+    let mut pool = LocalPool::new();
+    let mut run = |orb: Orb, name: &str, native: bool| {
+        let host = Host::new(pool.spawner());
+        let logs = Rc::new(RefCell::new(Vec::new()));
+        host.on_log({
+            let logs = logs.clone();
+            move |entry| logs.borrow_mut().push(entry.message.clone())
+        });
+        host.install(vec![dials(Watch::default()), orb]).unwrap();
+        let readout = Rc::new(host.get(name, vec!["main".into()], "alice").unwrap());
+        pool.run_until(readout.ready()).unwrap();
+        let (snapshot, initial) = readout.state_snapshot().unwrap();
+        assert_eq!(snapshot.revision, 0);
+        assert_eq!(
+            initial,
+            json!({"initial":"alice", "sample":{"$tembra":["bigint","41"]}})
+        );
+        if !native {
+            let called = readout.clone();
+            let checked = pool
+                .run_until(host.root("alice", move |context| {
+                    async move {
+                        called
+                            .call_portable::<_, Value>(&context, "check", json!([]))
+                            .await
+                    }
+                    .boxed_local()
+                }))
+                .unwrap();
+            assert_eq!(checked, json!({"tag":"ok", "val":["alice",42]}));
+        }
+        (host, readout, logs)
+    };
+    let (native, reference, native_logs) = run(
+        native_orb,
+        "construction::example:construction/readout@1.0.0",
+        true,
+    );
+    let (compiled, component, _) = run(compiled_orb, "parity::example:parity/readout@1.0.0", false);
+    release.send(()).unwrap();
+    pool.run_until_stalled();
+    assert_eq!(
+        reference.state_snapshot().unwrap().1,
+        json!({"initial":"alice", "sample":{"$tembra":["bigint","42"]}})
+    );
+    assert_eq!(*native_logs.borrow(), ["created", "checked"]);
+    assert_eq!(*compiled_logs.lock().unwrap(), *native_logs.borrow());
+    reference.release().unwrap();
+    component.release().unwrap();
+    pool.run_until(native.close()).unwrap();
+    pool.run_until(compiled.close()).unwrap();
 }

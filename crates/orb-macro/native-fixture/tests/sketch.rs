@@ -9,7 +9,7 @@ const PAD: &str = "calculator::example:sketch/pad@1.0.0";
 
 /// The state keeps the circle and its scale, the method reads both back, and so does the host.
 #[test]
-fn serde_attributes_do_not_change_typed_state_shape() {
+fn serde_attributes_do_not_change_wit_state_shape() {
     let mut pool = LocalPool::new();
     let host = Host::new(pool.spawner());
     host.install(vec![sketch::orb().unwrap()]).unwrap();

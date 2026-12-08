@@ -1,7 +1,7 @@
-//! Serve checked typed state through the existing invocation and declaration channels.
+//! Serve checked WIT state through the existing invocation and declaration channels.
 use super::*;
 
-/// A typed state response and the ABI shape its caller expects.
+/// A WIT state response and the ABI shape its caller expects.
 pub(super) enum Answer {
     /// The kernel answers a published request.
     Pending {
@@ -14,7 +14,7 @@ pub(super) enum Answer {
     Unavailable(String),
 }
 
-/// The typed state function a pending answer belongs to.
+/// The WIT state function a pending answer belongs to.
 #[derive(Clone, Copy)]
 pub(super) enum Operation {
     Current,
@@ -22,7 +22,7 @@ pub(super) enum Operation {
     Apply,
 }
 
-/// Capture the physical caller's authority before publishing a typed state operation. A call
+/// Capture the physical caller's authority before publishing a WIT state operation. A call
 /// that no object of the binding's service runs gets `err(outside)` and publishes nothing.
 pub(super) fn request(
     state: &State,
@@ -30,7 +30,7 @@ pub(super) fn request(
     function: &str,
     params: &[Val],
 ) -> wasmtime::Result<Answer> {
-    let Ok(authority) = issuing_authority(state, "typed state has no admitted invocation") else {
+    let Ok(authority) = issuing_authority(state, "WIT state has no admitted invocation") else {
         return Ok(Answer::Outside);
     };
     if authority.state_binding.as_deref() != Some(binding) {
@@ -53,10 +53,10 @@ pub(super) fn request(
             }),
             Operation::Apply,
         ),
-        _ => return Err(wasmtime::Error::msg("unknown typed state function")),
+        _ => return Err(wasmtime::Error::msg("unknown WIT state function")),
     };
     Ok(
-        match Channel::of(state, &authority).publish(packet.to_string()) {
+        match Channel::of(state, &authority).publish_with_refusal(packet.to_string(), true) {
             Ok(receive) => Answer::Pending { receive, operation },
             Err(error) => Answer::Unavailable(error.to_string()),
         },
@@ -76,7 +76,10 @@ pub(super) async fn settle(
         Answer::Unavailable(message) => unavailable(&message),
         Answer::Pending { receive, operation } => match receive.await {
             Err(_) => unavailable("host callback scope ended"),
-            Ok(Err(message)) => unavailable(&message),
+            Ok(Err(message)) => match serde_json::from_str::<[String; 3]>(&message) {
+                Ok([code, reason, message]) => refusal(&code, &reason, &message),
+                Err(_) => unavailable(&message),
+            },
             Ok(Ok(text)) => {
                 let value: Value = serde_json::from_str(&text)?;
                 match operation {
@@ -92,9 +95,14 @@ pub(super) async fn settle(
     store_result(results, lower_result(ty, &value)?)
 }
 
-/// The `err(unavailable(message))` result of a state import.
+/// The state refusal of a failed callback channel.
 fn unavailable(message: &str) -> Value {
-    json!({"tag":"err", "val":{"tag":"unavailable", "val":message}})
+    refusal("unavailable", "state", message)
+}
+
+/// Lower a host refusal without folding its category into channel failures.
+fn refusal(code: &str, reason: &str, message: &str) -> Value {
+    json!({"tag":"err", "val":{"tag":"unavailable", "val":{ "code":code, "reason":reason, "message":message }}})
 }
 
 /// Initialize one service's state and register its typed reload validator.
@@ -117,7 +125,7 @@ pub(super) async fn declare(
         .kernel
         .get(&(state.init.clone(), "initial".to_owned()))
         .copied()
-        .ok_or("component declares no typed state initializer")?;
+        .ok_or("component declares no WIT state initializer")?;
     let call = Call {
         function,
         roles: Resolved::default(),

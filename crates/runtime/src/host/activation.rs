@@ -1,6 +1,7 @@
 //! Execute native factories and kernel-owned activation programs.
 
 use super::*;
+use crate::orb::{BeforeCreate, ServiceFactory};
 
 impl Host {
     /// Retain delayed factory admission as part of object readiness and host shutdown.
@@ -8,16 +9,19 @@ impl Host {
         &self,
         acquired: &core::Acquisition,
         service: String,
-        before: crate::orb::BeforeCreate,
+        before: Option<BeforeCreate>,
     ) -> Result<()> {
         let object = acquired.object;
         let orb = acquired.orb;
         let host = self.clone();
         let receive = self.spawn(async move {
             let result = std::panic::AssertUnwindSafe(async {
-                let permit = before().await?;
+                let permit = match before {
+                    Some(before) => Some(before().await?),
+                    None => None,
+                };
                 host.kernel().object_address(object)?;
-                let scope = host.activate(object, orb, &service)?;
+                let scope = host.activate_async(object, orb, &service).await?;
                 drop(permit);
                 let program = host.kernel().activate_scope(scope)?;
                 host.run(program)?.await
@@ -56,36 +60,90 @@ impl Host {
 
     /// Used by a foreign language adapter after the shared kernel reserves the object.
     pub fn activate(&self, object: core::Id, orb: core::Id, service: &str) -> Result<core::Id> {
-        if let Some(environment) = self
-            .0
+        if let Some(scope) = self.activated_scope(object, orb) {
+            return Ok(scope);
+        }
+        let implementation = self.implementation(orb, service)?;
+        let ServiceFactory::Sync(factory) = &implementation.factory else {
+            return Err(Error::invalid(
+                Reason::NativeService,
+                "service activation must be awaited",
+            ));
+        };
+        let declaration = self.object_declaration(object, orb, &implementation);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            factory(declaration.clone())
+        }))
+        .unwrap_or_else(|_| Err(factory_panicked()));
+        self.finish_activation(declaration, implementation, result)
+    }
+
+    /// Await an asynchronous declaration, or activate a synchronous factory directly.
+    pub(super) async fn activate_async(
+        &self,
+        object: core::Id,
+        orb: core::Id,
+        service: &str,
+    ) -> Result<core::Id> {
+        if let Some(scope) = self.activated_scope(object, orb) {
+            return Ok(scope);
+        }
+        let implementation = self.implementation(orb, service)?;
+        let ServiceFactory::Async(factory) = &implementation.factory else {
+            return self.activate(object, orb, service);
+        };
+        let declaration = self.object_declaration(object, orb, &implementation);
+        let result = std::panic::AssertUnwindSafe(async { factory(declaration.clone()).await })
+            .catch_unwind()
+            .await
+            .unwrap_or_else(|_| Err(factory_panicked()));
+        self.finish_activation(declaration, implementation, result)
+    }
+
+    /// Read the scope of a version that has already declared its environment.
+    fn activated_scope(&self, object: core::Id, orb: core::Id) -> Option<core::Id> {
+        self.0
             .objects
             .borrow()
-            .get(&object)
-            .and_then(|object| object.versions.get(&orb))
-        {
-            return Ok(environment.scope);
-        }
-        let implementation = self
-            .0
+            .get(&object)?
+            .versions
+            .get(&orb)
+            .map(|version| version.scope)
+    }
+
+    /// Select the implementation of this exact service version.
+    pub(super) fn implementation(&self, orb: core::Id, service: &str) -> Result<Implementation> {
+        self.0
             .orbs
             .borrow()
             .get(&orb)
             .and_then(|services| services.get(service))
             .cloned()
-            .ok_or_else(|| Error::invalid(Reason::NativeService, service))?;
+            .ok_or_else(|| Error::invalid(Reason::NativeService, service))
+    }
+
+    /// Start a declaration with the WIT state contract of the selected implementation.
+    fn object_declaration(
+        &self,
+        object: core::Id,
+        orb: core::Id,
+        implementation: &Implementation,
+    ) -> Declaration {
         let mut declaration = self.declaration(core::Owner::Object(object), orb);
         declaration.wit = implementation.state.clone();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            (implementation.factory)(declaration.clone())
-        }))
-        .unwrap_or_else(|_| {
-            Err(Error::new(
-                core::Code::Unavailable,
-                "callback",
-                "service factory panicked",
-            ))
-        })
-        .and_then(|environment| {
+        declaration
+    }
+
+    /// Seal the declaration and retain its scope so activation or cleanup can settle it.
+    fn finish_activation(
+        &self,
+        declaration: Declaration,
+        implementation: Implementation,
+        result: Result<Data>,
+    ) -> Result<core::Id> {
+        let object = declaration.object;
+        let orb = declaration.orb;
+        let result = result.and_then(|environment| {
             if declaration.wit.is_some() && !declaration.has_state() {
                 Err(Error::invalid(
                     Reason::State,
@@ -142,4 +200,13 @@ impl Host {
         let program = self.kernel().cleanup_scopes(scopes, None)?;
         self.run(program)?.await
     }
+}
+
+/// Report an author factory panic as a callback failure.
+fn factory_panicked() -> Error {
+    Error::new(
+        core::Code::Unavailable,
+        "callback",
+        "service factory panicked",
+    )
 }

@@ -20,9 +20,14 @@ pub struct StateContract {
 
 /// A Rust value that is the WIT state of one service. `#[state]` implements it.
 ///
-/// The runtime stores the value itself. It encodes the value only for portable reads and for
-/// readers of another Rust type.
+/// The runtime stores the value itself. It checks hand-written encoders on admission and
+/// encodes retained values for portable reads and for readers of another Rust type.
 pub trait WitState: Sized + 'static {
+    /// Whether this codec guarantees the WIT shape after normalization. Generated codecs
+    /// derive this guarantee from the service's schema.
+    #[doc(hidden)]
+    const CHECKED_SHAPE: bool = false;
+
     /// Write the canonical WIT value that the contract checks: exact integers, WIT field names.
     fn encode(&self) -> Result<Value>;
 
@@ -166,7 +171,7 @@ impl StateContract {
     }
 
     /// Project state into the established portable bigint envelope.
-    pub fn portable(&self, value: &Value) -> Result<Value> {
+    pub fn portable(&self, value: Value) -> Result<Value> {
         self.contract
             .state_to_portable(&self.binding, value)
             .map_err(invalid)

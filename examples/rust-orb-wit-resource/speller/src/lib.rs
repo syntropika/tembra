@@ -24,14 +24,14 @@ mod speller {
             /// Spell `word` letter by letter, a dash between the letters, through one builder: as many
             /// `push` calls as letters and dashes, all on the same handle.
             pub async fn spell(word: String) -> String {
-                let builder = texts::start().await;
+                let builder = texts::start().await.expect("an admitted callback can import");
                 for (index, letter) in word.chars().enumerate() {
                     if index > 0 {
-                        builder.push('-').await;
+                        builder.push('-').await.expect("an admitted callback can import");
                     }
-                    builder.push(letter).await;
+                    builder.push(letter).await.expect("an admitted callback can import");
                 }
-                let text = builder.text().await;
+                let text = builder.text().await.expect("an admitted callback can import");
                 text
             }
         }

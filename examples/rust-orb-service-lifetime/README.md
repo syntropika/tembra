@@ -56,7 +56,10 @@ mod ledger {
         pub struct Pinned;
 
         impl Pinned {
-            pub fn add(amount: i64) -> i64 { Balance::update(|balance| balance.total += amount).total }
+            pub fn add(amount: i64) -> i64 {
+                Balance::update(|balance| balance.total += amount).expect("an admitted update");
+                Balance::read().expect("an admitted read").total
+            }
         }
     }
 
@@ -88,9 +91,9 @@ exports, the services of ledger:
   ledger::example:ledger/pinned@1.0.0  methods: add  lifetime: host, pinned until the host closes
   ledger::example:ledger/lingering@1.0.0  methods: add  linger: 2500 ms after the last reference is released
   ledger::example:ledger/passing@1.0.0  methods: add
-kernel-managed typed state: example:ledger/lingering@1.0.0, version 1 (example:ledger/state-lingering@1.0.0)
-kernel-managed typed state: example:ledger/passing@1.0.0, version 1 (example:ledger/state-passing@1.0.0)
-kernel-managed typed state: example:ledger/pinned@1.0.0, version 1 (example:ledger/state-pinned@1.0.0)
+kernel-managed WIT state: example:ledger/lingering@1.0.0, version 1 (example:ledger/state-lingering@1.0.0)
+kernel-managed WIT state: example:ledger/passing@1.0.0, version 1 (example:ledger/state-passing@1.0.0)
+kernel-managed WIT state: example:ledger/pinned@1.0.0, version 1 (example:ledger/state-pinned@1.0.0)
 imports: none; the installer grants nothing
 ```
 

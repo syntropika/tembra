@@ -345,7 +345,13 @@ impl Engine {
             &bindings,
             port.hooks,
             port.ingress,
-            port.capabilities,
+            (
+                matches!(
+                    artifact.implementation,
+                    tembra_contracts::ArtifactImplementation::Component(_)
+                ),
+                port.capabilities,
+            ),
         )
     }
 }

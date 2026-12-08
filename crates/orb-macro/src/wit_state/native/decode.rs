@@ -1,6 +1,6 @@
 //! Native JSON values decode according to the structural state schema.
 use super::Codec;
-use crate::typed_state::Ty;
+use crate::wit_state::Ty;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 

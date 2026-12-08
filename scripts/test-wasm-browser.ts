@@ -103,7 +103,7 @@ const sources = new Map([
 ]);
 // Compiled fixtures whose generated browser adapters the prepared-component page imports.
 const adapters = [
-  "typed-state",
+  "wit-state",
   "arithmetic",
   "pipeline",
   "compiled-keyed-router",
@@ -119,7 +119,7 @@ const adapters = [
   "compiled-system",
   "compiled-filesystem",
 ];
-const selectedAdapters = observationOnly ? ["typed-state"] : adapters;
+const selectedAdapters = observationOnly ? ["wit-state"] : adapters;
 for (const name of selectedAdapters)
   if (!(await Bun.file(path.join(fixtures, name, "browser/index.js")).exists()))
     throw new Error(`Fixture ${name} has no prepared browser adapter; rebuild the fixtures`);

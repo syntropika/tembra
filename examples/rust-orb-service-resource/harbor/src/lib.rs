@@ -23,7 +23,7 @@ pub mod port {
     impl Harbor {
         #[open]
         pub fn open() -> Harbor {
-            context::log(context::Level::Info, "open harbor");
+            context::log(context::Level::Info, "open harbor").expect("an admitted callback has context");
             Harbor {
                 berths: 2,
                 moored: 0,
@@ -33,7 +33,7 @@ pub mod port {
 
         #[close]
         pub fn close(self) {
-            context::log(context::Level::Info, "close harbor");
+            context::log(context::Level::Info, "close harbor").expect("an admitted callback has context");
         }
     }
 
@@ -89,11 +89,11 @@ pub mod port {
                 let Some(berth) = berth else {
                     return Err(String::from("every berth is taken"));
                 };
-                let ship = context::object().key.join("/");
+                let ship = context::object().expect("an admitted callback has context").key.join("/");
                 context::log(
                     context::Level::Info,
                     &format!("open mooring at berth {berth} for ship {ship}"),
-                );
+                ).expect("an admitted callback has context");
                 Ok(Mooring { berth, cargo: 0 })
             }
 
@@ -105,7 +105,7 @@ pub mod port {
                 context::log(
                     context::Level::Info,
                     &format!("close mooring at berth {}", self.berth),
-                );
+                ).expect("an admitted callback has context");
             }
         }
     }

@@ -17,7 +17,7 @@ mod keeper {
             pub amount: i64,
         }
 
-        /// The entries of one book object, kept by the kernel through the typed state contract.
+        /// The entries of one book object, kept by the kernel through the WIT state contract.
         #[state]
         #[derive(Default)]
         pub struct Entries {
@@ -38,7 +38,8 @@ mod keeper {
                         amount: entry.amount,
                     });
                 })
-                .expect("a method of the keeper updates its entries")
+                .expect("a method of the keeper updates its entries");
+                Entries::read().expect("a call of the owner reads it")
                 .entries
                 .len() as u32
             }

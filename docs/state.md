@@ -156,22 +156,33 @@ error handler. Listeners receive valid snapshots.
 
 Upgrade the Rust crates and TypeScript SDK together. Rebuild every component with the updated
 toolchain and regenerate its WIT and TypeScript clients. The generated state callbacks and the
-reserved `tembra:guest/resources.read` import have new result types.
+reserved `tembra:guest/resources` and `tembra:guest/context` imports have new result types.
 
-| Previous API or shape                                            | Replacement                                                                                                                  |
-| ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `typed-state` Cargo feature                                      | Remove the flag. WIT state is part of the standard host.                                                                     |
-| `Declaration::typed_state(...)` and `TypedStateContract`         | Use `Declaration::state(initial)` and `StateContract`. For a hand-written service, register `Service::state::<T>(contract)`. |
-| `Declaration::state(initial, version, validate)` (0.9)           | Use the same WIT declaration, or `Declaration::internal_state` for private state.                                            |
-| `State<T>` from `internal_state`                                 | Use `InternalState<T>` and `read()` in place of `value()`.                                                                   |
-| `reference.state::<Value>()` or `reference.state::<Option<X>>()` | Read a WIT record with `reference.state::<T>()` where `T: WitState`.                                                         |
-| Generated state `read` and `update` accessors                    | Handle `Result<T, StateError>`, including on a state without `#[validate]`.                                                  |
-| Generated resource `with`                                        | Handle `Result<R, ResourceError>`.                                                                                           |
-| A task calling a service method to change state                  | Clone `State<T>` into the task and call `state.update(&context, ...)` inside `scope.root`.                                   |
-| `ReferenceBase<State>` and `ReferenceBase<never>`                | Use `StatefulReference<State>` and `ReferenceBase`, respectively.                                                            |
-| Optional progress or string revision at the root                 | Put it in a one-field record, such as `Progress { latest: Option<ModelProgress> }` or `Settings { revision: String }`.       |
-| `usize` counters, UUID values and maps                           | Use `u32` or `u64` for counts, `String` for UUIDs and `Vec<(K, V)>` for maps.                                                |
+| Previous API or shape                                            | Replacement                                                                                                                              |
+| ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `typed-state` Cargo feature                                      | Remove the flag. WIT state is part of the standard host.                                                                                 |
+| `Declaration::typed_state(...)` and `TypedStateContract`         | Use `Declaration::state(initial)` and `StateContract`. For a hand-written service, register `Service::state::<T>(contract)`.             |
+| `Declaration::state(initial, version, validate)` (0.9)           | Use the same WIT declaration, or `Declaration::internal_state` for private state.                                                        |
+| `State<T>` from `internal_state`                                 | Use `InternalState<T>` and `read()` in place of `value()`.                                                                               |
+| `reference.state::<Value>()` or `reference.state::<Option<X>>()` | Read a WIT record with `reference.state::<T>()` where `T: WitState`.                                                                     |
+| Generated state `read` and `update` accessors                    | Handle `Result<T, StateError>` from `read` and `Result<(), StateError>` from `update`. Read separately when you need the retained value. |
+| Generated resource `with`                                        | Handle `Result<R, ResourceError>`.                                                                                                       |
+| A task calling a service method to change state                  | Clone `State<T>` into the task and call `state.update(&context, ...)` inside `scope.root`.                                               |
+| `ReferenceBase<State>` and `ReferenceBase<never>`                | Use `StatefulReference<State>` and `ReferenceBase`, respectively.                                                                        |
+| Optional progress or string revision at the root                 | Put it in a one-field record, such as `Progress { latest: Option<ModelProgress> }` or `Settings { revision: String }`.                   |
+| `usize` counters, UUID values and maps                           | Use `u32` or `u64` for counts, `String` for UUIDs and `Vec<(K, V)>` for maps.                                                            |
 
 Use imported data types directly for fields such as session context or agent status. Keep the
 root as a record. If the stored shape changes, convert externally persisted data before
 declaring the new state. See [reload behavior](updates.md#prepare-commit-or-abort).
+
+## Boundary behavior
+
+- A generated update returns unit on success. Use `read` for the retained value after the update.
+- State refusals carry their kernel code, reason and message across the component boundary.
+  Hand-written Rust codecs also check their encoded shape before admitting a native value.
+- A native `#[create]` may be asynchronous to await Orb imports. An object task inherits context
+  and imports during its `scope.root` operation. The component parity scenarios use the state
+  initializer and an admitted method, the compiled entry points for those operations.
+- A dynamically acquired TypeScript reference reveals its state through a `"state" in reference`
+  check. For a TypeScript service definition, state inference uses the handle its factory returns.

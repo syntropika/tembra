@@ -136,7 +136,8 @@ fn a_derived_signature_names_an_imported_interfaces_types() {
         "  price: func(item: item) -> u32;\n",
         "  cheapest: func(items: items, status: option<status>) -> option<item>;\n",
         "  choose: func(picks: tuple<pick, u32>, odd: ab) -> result<choice, string>;\n",
-        "world shopper {\n  import example:shop/catalog@1.0.0;\n  export shopping;\n}\n",
+        "world shopper {\n  import tembra:guest/context@1.0.0;
+  import example:shop/catalog@1.0.0;\n  export shopping;\n}\n",
     ] {
         assert!(text.contains(expected), "{expected}\n{text}");
     }
@@ -231,7 +232,8 @@ fn a_parameter_record_holds_an_imported_interfaces_handle() {
         "    add: func(job: job) -> u32;\n",
         "  spell-job: func(job: job) -> u32;\n",
         "  run: func(tasks: list<task>, last: option<job>) -> u32;\n",
-        "world spelling {\n  import example:texts/texts@1.0.0;\n  export speller;\n}\n",
+        "world spelling {\n  import tembra:guest/context@1.0.0;
+  import example:texts/texts@1.0.0;\n  export speller;\n}\n",
     ] {
         assert!(text.contains(expected), "{expected}\n{text}");
     }

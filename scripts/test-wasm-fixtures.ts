@@ -506,11 +506,11 @@ builds["resource-pace"] = {
 };
 // Reuse the repository build cache for the generated WIT and its real no-std component.
 const typedTarget = path.resolve(root, process.env.CARGO_TARGET_DIR ?? "target", "orb-macro");
-execFileSync("just", ["build-typed-state", typedTarget], { cwd: root, stdio: "inherit" });
-builds["typed-state"] = {
-  entry: path.join(typedTarget, "typed-state.wasm"),
-  wit: path.join(typedTarget, "typed-state-contract/typed-state.wit"),
-  world: "typed-state",
+execFileSync("just", ["build-wit-state", typedTarget], { cwd: root, stdio: "inherit" });
+builds["wit-state"] = {
+  entry: path.join(typedTarget, "wit-state.wasm"),
+  wit: path.join(typedTarget, "wit-state-contract/wit-state.wit"),
+  world: "wit-state",
   apiVersion: 1,
   browser: true,
 };
@@ -542,7 +542,7 @@ await writeFile(
 const observationArtifacts = await buildStateObservationFixture(
   root,
   directory,
-  path.join(typedTarget, "typed-state-contract/typed-state.wit"),
+  path.join(typedTarget, "wit-state-contract/wit-state.wit"),
 );
 // Every compiled target must have produced its application-owned browser adapter.
 for (const [name, target] of Object.entries(builds))

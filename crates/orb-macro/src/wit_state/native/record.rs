@@ -1,7 +1,7 @@
 //! Record fields share the structural state codec and exact member checks.
 use super::Codec;
-use crate::typed_state::Field;
 use crate::wit;
+use crate::wit_state::Field;
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::Ident;

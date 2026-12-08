@@ -1,6 +1,6 @@
 //! State values are copied and normalized field by field, without author Clone.
 use super::Codec;
-use crate::typed_state::{Case, NodeKind, Ty};
+use crate::wit_state::{Case, NodeKind, Ty};
 use proc_macro2::TokenStream;
 use quote::quote;
 
@@ -64,7 +64,7 @@ impl Codec<'_> {
                     if !number.is_finite() {
                         ::core::result::Result::<(), ::std::string::String>::Err(
                             ::std::string::String::from(
-                                "typed state cannot store NaN or infinite floats"
+                                "state cannot store NaN or infinite floats"
                             )
                         )
                     } else {

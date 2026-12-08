@@ -2,6 +2,9 @@
 use super::context::RootGuard;
 use super::*;
 
+type Operation = LocalBoxFuture<'static, Result<Box<dyn std::any::Any>>>;
+pub(super) type WrapOperation = Rc<dyn Fn(Context, Operation) -> Operation>;
+
 /// Authority for one declared in-memory background task.
 #[derive(Clone)]
 pub struct TaskScope {
@@ -12,6 +15,7 @@ pub struct TaskScope {
     operation: core::Id,
     principal: String,
     signal: Cancellation,
+    wrap_operation: Option<WrapOperation>,
 }
 
 impl TaskScope {
@@ -23,7 +27,7 @@ impl TaskScope {
     /// Run a managed operation with the owner's identity and the current published code version.
     pub async fn root<T: 'static>(
         &self,
-        operation: impl FnOnce(Context) -> LocalBoxFuture<'static, Result<T>>,
+        operation: impl FnOnce(Context) -> LocalBoxFuture<'static, Result<T>> + 'static,
     ) -> Result<T> {
         self.signal.check()?;
         let root = self.host.kernel().task_root(self.task, &self.principal)?;
@@ -36,7 +40,24 @@ impl TaskScope {
                 .kernel()
                 .begin_operation(self.orb, root, self.operation, self.object)?;
         let context = self.host.context(root, Some(call.clone()))?;
-        let future = operation(context);
+        let future = match &self.wrap_operation {
+            Some(wrap) => {
+                let authority = context.clone();
+                let operation = async move {
+                    Ok(Box::new(operation(authority).await?) as Box<dyn std::any::Any>)
+                };
+                let future = wrap(context, operation.boxed_local());
+                async move {
+                    future
+                        .await?
+                        .downcast::<T>()
+                        .map(|value| *value)
+                        .map_err(|_| type_error())
+                }
+                .boxed_local()
+            }
+            None => operation(context),
+        };
         let receive = self.host.spawn_managed(call.id, future)?;
         receive
             .await
@@ -45,6 +66,12 @@ impl TaskScope {
 }
 
 impl Declaration {
+    /// Give the generated Orb adapter a poll scope for operations of this declaration's tasks.
+    #[doc(hidden)]
+    pub fn wrap_task_operations(&self, wrap: impl Fn(Context, Operation) -> Operation + 'static) {
+        self.draft.task_operation.replace(Some(Rc::new(wrap)));
+    }
+
     /// Declare background work to start after this scope is activated.
     pub fn task(
         &self,
@@ -64,12 +91,17 @@ impl Declaration {
 
 impl Host {
     pub(super) fn start_scope(&self, scope: core::Id) -> Result<()> {
-        let (owner, orb, starts) = {
+        let (owner, orb, starts, wrap_operation) = {
             let scopes = self.0.scopes.borrow();
             let Some(scope) = scopes.get(&scope) else {
                 return Ok(());
             };
-            (scope.owner, scope.orb, scope.draft.tasks.take())
+            (
+                scope.owner,
+                scope.orb,
+                scope.draft.tasks.take(),
+                scope.draft.task_operation.borrow().clone(),
+            )
         };
         for start in starts {
             let task = self.kernel().begin_task(owner)?;
@@ -94,6 +126,7 @@ impl Host {
                 operation: self.kernel().allocate_handle()?,
                 principal,
                 signal: signal.clone(),
+                wrap_operation: wrap_operation.clone(),
             };
             self.0
                 .task_signals

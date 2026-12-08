@@ -17,7 +17,7 @@ export async function buildStateObservationFixture(
     path.join(sources, "contract.wit"),
     await readFile(path.join(fixture, "contract.wit")),
   );
-  await writeFile(path.join(sources, "deps/typed-state.wit"), await readFile(typedWit));
+  await writeFile(path.join(sources, "deps/wit-state.wit"), await readFile(typedWit));
   await writeFile(
     path.join(sources, "reader.ts"),
     (await readFile(path.join(fixture, "reader.ts"), "utf8")).replaceAll(

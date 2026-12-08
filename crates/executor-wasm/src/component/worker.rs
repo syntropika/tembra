@@ -47,7 +47,7 @@
 use super::values;
 mod arguments;
 #[path = "state.rs"]
-mod typed_state;
+mod wit_state;
 use crate::{
     Engine,
     abi::Operation,
@@ -163,7 +163,7 @@ pub(crate) struct Import {
     pub role: Role,
     /// This interface acquires root-owned references explicitly, without a default main.
     pub reference: bool,
-    /// This import is the checked typed state interface of a service.
+    /// This import is the checked WIT state interface of a service.
     pub state: bool,
 }
 
@@ -203,6 +203,8 @@ pub(crate) struct ImportFunction {
 #[derive(Clone)]
 struct Authority {
     events: Sender<Event>,
+    /// Whether this callback owns a root that can issue dependency calls.
+    imports: bool,
     /// Orb root environment whose handle table holds the dependency references and every
     /// owned imported resource of this Store.
     scope: u64,
@@ -211,7 +213,7 @@ struct Authority {
     environment: u64,
     /// The kernel state handle of that service object, once declared.
     state: Option<u32>,
-    /// The checked typed state binding that belongs to this service object.
+    /// The checked WIT state binding that belongs to this service object.
     state_binding: Option<Arc<str>>,
     /// The root's resource handles by name, for the kernel's resource reads.
     resources: Arc<BTreeMap<String, u32>>,
@@ -448,6 +450,7 @@ async fn check_context(events: &Sender<Event>) -> Result<(), String> {
     let (reply, receive) = oneshot::channel();
     events
         .try_send(Event::Host {
+            coded: false,
             id: crate::worker::request_id(),
             packet: json!({"operation": "context.check"}).to_string(),
             asynchronous: false,
@@ -898,9 +901,9 @@ fn link_imports(linker: &mut Linker<State>, layout: &Layout) -> wasmtime::Result
                             &function.name,
                             move |store, ty, params, results| {
                                 let answer =
-                                    typed_state::request(store.data(), &binding, &name, params);
+                                    wit_state::request(store.data(), &binding, &name, params);
                                 Box::new(
-                                    async move { typed_state::settle(answer?, &ty, results).await },
+                                    async move { wit_state::settle(answer?, &ty, results).await },
                                 )
                             },
                         )?;
@@ -1197,7 +1200,13 @@ fn store_result(results: &mut [Val], value: Option<Val>) -> wasmtime::Result<()>
 
 /// Capture the authority of the guest thread issuing an import, before any suspension.
 fn import_authority(state: &State) -> wasmtime::Result<Authority> {
-    issuing_authority(state, "dependency import has no admitted invocation")
+    let authority = issuing_authority(state, "dependency import has no admitted invocation")?;
+    if !authority.imports {
+        return Err(wasmtime::Error::msg(
+            "this callback cannot issue dependency calls",
+        ));
+    }
+    Ok(authority)
 }
 
 /// Acquire a kernel object using only the checked import binding and guest-chosen key.
@@ -1221,6 +1230,7 @@ fn acquire_request(
         return Ok(receive);
     }
     if let Err(error) = authority.events.try_send(Event::Host {
+        coded: false,
         id: crate::worker::request_id(),
         packet,
         asynchronous: true,
@@ -1310,6 +1320,7 @@ fn request(
                 pipe,
             },
             None => Event::Host {
+                coded: false,
                 id: crate::worker::request_id(),
                 packet,
                 asynchronous: true,
@@ -1558,12 +1569,22 @@ impl Channel {
         &self,
         packet: String,
     ) -> wasmtime::Result<oneshot::Receiver<std::result::Result<String, String>>> {
+        self.publish_with_refusal(packet, false)
+    }
+
+    /// Publish an operation whose guest signature preserves structured failures.
+    fn publish_with_refusal(
+        &self,
+        packet: String,
+        coded: bool,
+    ) -> wasmtime::Result<oneshot::Receiver<std::result::Result<String, String>>> {
         if packet.len() > self.packet_bytes {
             return Err(wasmtime::Error::msg("host packet limit exceeded"));
         }
         let (reply, receive) = oneshot::channel();
         self.events
             .try_send(Event::Host {
+                coded,
                 id: crate::worker::request_id(),
                 packet,
                 asynchronous: false,
@@ -1623,6 +1644,7 @@ fn hook_request(
     authority
         .events
         .try_send(Event::Host {
+            coded: false,
             id: crate::worker::request_id(),
             packet,
             asynchronous: true,
@@ -1645,35 +1667,44 @@ async fn hook_settle(
 
 /// How a kernel context function is answered.
 enum ContextAnswer {
-    /// Without the host: the object's declared address, the admitted call's principal, or the
-    /// log's empty answer.
+    Available(bool),
+    Outside,
     Local(Arc<Value>),
-    /// By the host, on the issuing call's channel; the reply is lowered with the import's type.
     Host(oneshot::Receiver<std::result::Result<String, String>>),
-    /// The call's cancellation. Cancelling a call that is already cancelled changes nothing,
-    /// so the kernel's refusal of it then needs no trap.
     Cancel(
         oneshot::Receiver<std::result::Result<String, String>>,
         Channel,
     ),
+    Unavailable,
 }
 
-/// Capture the issuing call's authority and answer one function of the kernel's context
-/// interface: the object's address from the authority, the log through the session's
-/// diagnostics, the call's principal and cancellation through the existing synchronous requests
-/// of the call's channel.
+/// Capture the issuing callback's authority while the context import starts.
 fn context_request(
     state: &State,
     function: &str,
     params: &[Val],
 ) -> wasmtime::Result<ContextAnswer> {
-    let authority = issuing_authority(state, "the kernel context needs an admitted invocation")?;
+    if function == "available" {
+        let groups = state
+            .groups
+            .lock()
+            .map_err(|_| wasmtime::Error::msg("task-group attribution is poisoned"))?;
+        let available = groups
+            .current
+            .and_then(|group| groups.bound.get(&group))
+            .is_some_and(|bound| bound.authority.imports);
+        return Ok(ContextAnswer::Available(available));
+    }
+    let Ok(authority) = issuing_authority(state, "the kernel context needs an admitted callback")
+    else {
+        return Ok(ContextAnswer::Outside);
+    };
     let packet = match (function, params) {
         ("object", []) => {
-            let address = authority.address.clone().ok_or_else(|| {
-                wasmtime::Error::msg("the address of this environment's object was not declared")
-            })?;
-            return Ok(ContextAnswer::Local(address));
+            return Ok(match authority.address {
+                Some(address) => ContextAnswer::Local(address),
+                None => ContextAnswer::Unavailable,
+            });
         }
         ("principal", []) => match &authority.principal {
             Some(principal) => {
@@ -1684,50 +1715,49 @@ fn context_request(
         ("cancelled", []) => json!({"operation": "signal.cancelled"}),
         ("cancel", []) => {
             let channel = Channel::of(state, &authority);
-            let receive = channel.publish(json!({"operation": "context.cancel"}).to_string())?;
-            return Ok(ContextAnswer::Cancel(receive, channel));
+            return Ok(
+                match channel.publish(json!({"operation": "context.cancel"}).to_string()) {
+                    Ok(receive) => ContextAnswer::Cancel(receive, channel),
+                    Err(_) => ContextAnswer::Unavailable,
+                },
+            );
         }
         ("log", [Val::Enum(level), Val::String(message)]) => {
-            // A diagnostic record is the host's, attributed to this revision, and never needs
-            // the call's authority: the session's diagnostics take it, as they take a source
-            // Orb's console records. Platform ports refuse `console` requests by design.
             let level = serde_json::from_value::<crate::protocol::LogLevel>(json!(level))
                 .map_err(|_| wasmtime::Error::msg(format!("unknown log level {level}")))?;
-            let answer = state
-                .diagnostics
-                .emit(level, message.clone())
-                .map_err(|error| wasmtime::Error::msg(error.to_string()))?;
-            return Ok(ContextAnswer::Local(Arc::new(answer)));
+            return Ok(match state.diagnostics.emit(level, message.clone()) {
+                Ok(answer) => ContextAnswer::Local(Arc::new(answer)),
+                Err(_) => ContextAnswer::Unavailable,
+            });
         }
         _ => return Err(wasmtime::Error::msg("unknown kernel context function")),
     }
     .to_string();
-    Ok(ContextAnswer::Host(synchronous(state, &authority, packet)?))
+    Ok(match synchronous(state, &authority, packet) {
+        Ok(receive) => ContextAnswer::Host(receive),
+        Err(_) => ContextAnswer::Unavailable,
+    })
 }
 
-/// Lower a context answer with the import's actual type; a refusal traps the caller.
+/// Lower the context result without trapping if the callback has no usable context.
 async fn settle_context(
     answer: ContextAnswer,
     ty: &ComponentFunc,
     results: &mut [Val],
 ) -> wasmtime::Result<()> {
-    let refused = |message| wasmtime::Error::msg(format!("kernel context refused: {message}"));
     let value = match answer {
-        ContextAnswer::Local(value) => Value::clone(&value),
-        ContextAnswer::Host(receive) => {
-            let text = receive
-                .await
-                .map_err(|_| wasmtime::Error::msg("host callback scope ended"))?
-                .map_err(refused)?;
-            serde_json::from_str(&text)?
-        }
-        ContextAnswer::Cancel(receive, channel) => match receive
-            .await
-            .map_err(|_| wasmtime::Error::msg("host callback scope ended"))?
-        {
-            Ok(_) => Value::Null,
-            Err(_) if channel.cancelled().await? => Value::Null,
-            Err(message) => return Err(refused(message)),
+        ContextAnswer::Available(available) => json!(available),
+        ContextAnswer::Outside => json!({"tag":"err", "val":"outside"}),
+        ContextAnswer::Unavailable => json!({"tag":"err", "val":"unavailable"}),
+        ContextAnswer::Local(value) => json!({"tag":"ok", "val":value.as_ref()}),
+        ContextAnswer::Host(receive) => match receive.await {
+            Ok(Ok(text)) => json!({"tag":"ok", "val":serde_json::from_str::<Value>(&text)?}),
+            _ => json!({"tag":"err", "val":"unavailable"}),
+        },
+        ContextAnswer::Cancel(receive, channel) => match receive.await {
+            Ok(Ok(_)) => json!({"tag":"ok"}),
+            Ok(Err(_)) if channel.cancelled().await.unwrap_or(false) => json!({"tag":"ok"}),
+            _ => json!({"tag":"err", "val":"unavailable"}),
         },
     };
     store_result(results, lower_result(ty, &value)?)
@@ -1843,6 +1873,7 @@ async fn declaration(
     let request = crate::worker::request_id();
     events
         .send(Event::Host {
+            coded: false,
             id: request,
             packet,
             asynchronous: false,
@@ -1989,10 +2020,11 @@ async fn serve(
             };
             // The validator runs under the declaration's channel, where the kernel answers only
             // reads of the retained state and the log.
-            let authority = match authority(environment, layout, environments, command) {
+            let mut authority = match authority(environment, layout, environments, command) {
                 Ok(authority) => authority,
                 Err(error) => return Ok(Err(error.into())),
             };
+            authority.imports = false;
             let call = Call {
                 function,
                 roles: Resolved::default(),
@@ -2059,6 +2091,7 @@ async fn serve(
                 Err(error) => return Ok(Err(error.into())),
             };
             authority.state = None;
+            authority.imports = false;
             // The kernel opens and closes under no admitted call: the context's principal is the
             // host's, as the native host's cleanup root answers an opener and a closer.
             authority.principal = Some(Arc::from("host"));
@@ -2204,6 +2237,7 @@ fn authority(
     };
     Ok(Authority {
         events: command.events.clone(),
+        imports: true,
         scope: root,
         handles,
         environment,
@@ -2387,6 +2421,7 @@ async fn declare(
             .ok_or("component declares no kernel resource callbacks")?;
         let authority = Authority {
             events: events.clone(),
+            imports: false,
             scope: environment,
             handles,
             environment,
@@ -2438,6 +2473,7 @@ async fn declare(
     // yet) and reach the root's resources only.
     let authority = Authority {
         events: events.clone(),
+        imports: layout.context,
         scope: root,
         handles: environments.roots.get(&root).cloned().unwrap_or_default(),
         environment,
@@ -2462,7 +2498,7 @@ async fn declare(
         arguments: None,
     };
     if let Some(state) = layout.states.get(&interface) {
-        typed_state::declare(
+        wit_state::declare(
             state,
             environment,
             authority.clone(),
@@ -3005,6 +3041,7 @@ async fn release_dropped(dropped: &Dropped, (events, scope): &(Sender<Event>, u6
         let packet = json!({"operation": "reference.release", "scope": scope, "id": slot});
         let sent = events
             .send(Event::Host {
+                coded: false,
                 id: crate::worker::request_id(),
                 packet: packet.to_string(),
                 asynchronous: false,

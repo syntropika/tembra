@@ -1,3 +1,4 @@
+import { observedState } from "./state-reference.ts";
 import { expect, test } from "bun:test";
 import { createHost } from "../src/node.ts";
 import { orb } from "../src/authoring/orb.ts";
@@ -28,14 +29,14 @@ test("state schema refusal preserves retained values and the active implementati
   try {
     await host.install(definition("record<u64>"));
     const reference = await host.get("ledger", "main");
-    const snapshot = reference.state.value;
+    const snapshot = observedState(reference).value;
     await host.reload([definition("record<u64>")]);
     for (const schema of ["record<string>", undefined]) {
       await expect(host.reload([definition(schema)])).rejects.toMatchObject({
         code: "conflict",
         reason: "state",
       });
-      expect(reference.state.value).toBe(snapshot);
+      expect(observedState(reference).value).toBe(snapshot);
       expect(await reference.read()).toBe(9007199254740993n);
     }
     reference.release();
@@ -44,8 +45,8 @@ test("state schema refusal preserves retained values and the active implementati
   }
 });
 
-/** Adding typed state needs transactional schema adoption; legacy state introduction stays supported. */
-test("adding typed state to a live stateless object refuses without publishing the candidate", async () => {
+/** Adding WIT state needs transactional schema adoption; legacy state introduction stays supported. */
+test("adding WIT state to a live stateless object refuses without publishing the candidate", async () => {
   const host = createHost();
   try {
     await host.install(
@@ -75,7 +76,7 @@ test("adding typed state to a live stateless object refuses without publishing t
       ]),
     ).rejects.toMatchObject({ code: "unsupported", reason: "state_migration" });
     expect(await reference.read()).toBe(0);
-    expect(() => reference.state.value).toThrow();
+    expect("state" in reference).toBe(false);
     reference.release();
   } finally {
     await host.close();

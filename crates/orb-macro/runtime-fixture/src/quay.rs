@@ -4,7 +4,8 @@ use alloc::string::String;
 /// serves a resource's functions; natively the note goes to the journal the native tests read.
 fn note(event: String) {
     #[cfg(target_arch = "wasm32")]
-    quay::context::log(quay::context::Level::Info, &event);
+    quay::context::log(quay::context::Level::Info, &event)
+        .expect("an admitted callback has context");
     #[cfg(not(target_arch = "wasm32"))]
     JOURNAL.with(|journal| journal.borrow_mut().push(event));
 }

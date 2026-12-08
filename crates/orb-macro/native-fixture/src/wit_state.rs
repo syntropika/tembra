@@ -1,6 +1,6 @@
 //! One data-only state shared by native and compiled acceptance tests.
-#[tembra::orb(no_std, context, package = "example:typed-state@1.0.0")]
-pub mod typed_state {
+#[tembra::orb(no_std, context, package = "example:wit-state@1.0.0")]
+pub mod wit_state {
     pub mod ledger {
         use super::context;
         use alloc::{
@@ -99,6 +99,7 @@ pub mod typed_state {
                     book.phase = Phase::Selected(entry(u64::MAX));
                     book.mutations += 1;
                 })
+                .and_then(|()| Book::read())
                 .map_err(|error| error.to_string())
             }
 
@@ -108,6 +109,7 @@ pub mod typed_state {
                     book.items[index as usize] = entry(serial);
                     book.mutations += 1;
                 })
+                .and_then(|()| Book::read())
                 .map_err(|error| error.to_string())
             }
 
@@ -117,6 +119,7 @@ pub mod typed_state {
                     book.items.push(entry(serial));
                     book.mutations += 1;
                 })
+                .and_then(|()| Book::read())
                 .map_err(|error| error.to_string())
             }
 
@@ -126,6 +129,7 @@ pub mod typed_state {
                     book.samples[index as usize] = sample;
                     book.mutations += 1;
                 })
+                .and_then(|()| Book::read())
                 .map_err(|error| error.to_string())
             }
 
@@ -135,6 +139,7 @@ pub mod typed_state {
                     book.items.remove(0);
                     book.mutations += 1;
                 })
+                .and_then(|()| Book::read())
                 .map_err(|error| error.to_string())
             }
 
@@ -144,6 +149,7 @@ pub mod typed_state {
                     book.optional = None;
                     book.mutations += 1;
                 })
+                .and_then(|()| Book::read())
                 .map_err(|error| error.to_string())
             }
 
@@ -153,27 +159,45 @@ pub mod typed_state {
                     book.amount = 0;
                     book.label = String::from("refused");
                 })
+                .and_then(|()| Book::read())
                 .map_err(|error| error.to_string())
             }
 
             /// Normalize a finite negative zero before it becomes stored state.
             pub fn negative_zero() -> Result<Book, String> {
-                Book::update(|book| book.ratio = -0.0).map_err(|error| error.to_string())
+                Book::update(|book| book.ratio = -0.0)
+                    .and_then(|()| Book::read())
+                    .map_err(|error| error.to_string())
             }
 
             /// Preserve a finite integral float outside the exact-integer range.
             pub fn large_finite() -> Result<Book, String> {
-                Book::update(|book| book.ratio = 1e20).map_err(|error| error.to_string())
+                Book::update(|book| book.ratio = 1e20)
+                    .and_then(|()| Book::read())
+                    .map_err(|error| error.to_string())
             }
 
             /// Let the author validator refuse a finite negative value.
             pub fn negative_finite() -> Result<Book, String> {
-                Book::update(|book| book.ratio = -1.0).map_err(|error| error.to_string())
+                Book::update(|book| book.ratio = -1.0)
+                    .and_then(|()| Book::read())
+                    .map_err(|error| error.to_string())
             }
 
             /// Propose a nonfinite candidate, which the typed boundary refuses.
             pub fn nonfinite() -> Result<Book, String> {
-                Book::update(|book| book.ratio = f64::INFINITY).map_err(|error| error.to_string())
+                Book::update(|book| book.ratio = f64::INFINITY)
+                    .and_then(|()| Book::read())
+                    .map_err(|error| error.to_string())
+            }
+
+            /// Preserve the kernel category of a rejected value and of an author-rule refusal.
+            pub fn update_error(nonfinite: bool) -> Option<(String, String)> {
+                Book::update(|book| {
+                    book.ratio = if nonfinite { f64::INFINITY } else { -1.0 };
+                })
+                .err()
+                .map(|error| (String::from(error.code()), String::from(error.reason())))
             }
 
             /// Retain the inner commit when an outer candidate becomes stale.
@@ -187,6 +211,7 @@ pub mod typed_state {
                     });
                     book.amount = 0;
                 })
+                .and_then(|()| Book::read())
                 .map_err(|error| error.to_string())?;
                 Ok((calls, retained))
             }
@@ -200,6 +225,7 @@ pub mod typed_state {
                     });
                     book.label = String::from("refused");
                 })
+                .and_then(|()| Book::read())
                 .map_err(|error| error.to_string())
             }
 
@@ -207,23 +233,25 @@ pub mod typed_state {
             pub fn cancel_refused() -> Result<Book, String> {
                 LAST_CANCEL_CALLS.store(0, Ordering::Relaxed);
                 Book::update(|book| {
-                    context::cancel();
+                    context::cancel().expect("an admitted callback has context");
                     LAST_CANCEL_CALLS.fetch_add(1, Ordering::Relaxed);
                     book.label = String::from("refused");
                 })
+                .and_then(|()| Book::read())
                 .map_err(|error| error.to_string())
             }
 
             /// Ask to mutate after cancelling the call. The kernel refuses before the closure runs.
             pub fn cancel() -> Result<(u32, Book), String> {
                 LAST_CANCEL_CALLS.store(0, Ordering::Relaxed);
-                context::cancel();
+                context::cancel().expect("an admitted callback has context");
                 let mut calls = 0;
                 let retained = Book::update(|book| {
                     calls += 1;
                     LAST_CANCEL_CALLS.fetch_add(1, Ordering::Relaxed);
                     book.amount = 0;
                 })
+                .and_then(|()| Book::read())
                 .map_err(|error| error.to_string())?;
                 Ok((calls, retained))
             }

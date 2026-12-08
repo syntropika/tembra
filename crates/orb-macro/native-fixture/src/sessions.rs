@@ -119,6 +119,7 @@ pub mod session {
             /// Add `by` through the accessor and return the progress.
             pub fn add(by: u32) -> Result<u32, String> {
                 Progress::update(|progress| progress.done += by)
+                    .and_then(|()| Progress::read())
                     .map(|progress| progress.done)
                     .map_err(|error| error.to_string())
             }

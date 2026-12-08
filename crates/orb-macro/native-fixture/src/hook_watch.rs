@@ -52,6 +52,7 @@ pub mod hook_watch {
             pub fn look() -> Result<u32, String> {
                 Lens::with(|lens| lens.turns += 1).map_err(|error| error.to_string())?;
                 Looks::update(|looks| looks.count += 1)
+                    .and_then(|()| Looks::read())
                     .map(|looks| looks.count)
                     .map_err(|error| error.to_string())
             }

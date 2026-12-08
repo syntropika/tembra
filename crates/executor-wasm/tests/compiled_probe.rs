@@ -256,11 +256,11 @@ world late { import tembra:guest/context@1.0.0; export answers; }"#;
 
 /// Level 2 is `info`; the message lies at offset 16.
 const LATE_MODULE: &str = r#"(module
-  (import "tembra:guest/context@1.0.0" "log" (func $log (param i32 i32 i32)))
+  (import "tembra:guest/context@1.0.0" "log" (func $log (param i32 i32 i32 i32)))
   (memory (export "memory") 1)
   (data (i32.const 16) "late")
   (func (export "example:late/answers@1.0.0#answer") (result i32)
-    i32.const 2 i32.const 16 i32.const 4 call $log
+    i32.const 2 i32.const 16 i32.const 4 i32.const 512 call $log
     i32.const 7))"#;
 
 /// A call that answers only after its deadline fails with its timeout and quarantines its Orb,

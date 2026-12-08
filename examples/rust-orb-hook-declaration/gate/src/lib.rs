@@ -30,7 +30,7 @@ mod gate {
                 Guard::run(Admission {
                     value,
                     blocked: false,
-                }).await
+                }).await.expect("an admitted callback can import")
             }
         }
     }

@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createHost, directoryFilesystem } from "../dist/node.js";
 import { signature } from "../dist/runtime/adapters.js";
-import { verifyTypedState } from "./component-state-scenario.mjs";
+import { verifyWitState } from "./component-state-scenario.mjs";
 import { dependencies } from "./component-dependencies.mjs";
 
 // The no-std probe component imports WASI 0.3 through its generated WIT bindings.
@@ -423,13 +423,13 @@ test(
 );
 
 test(
-  "typed state keeps exact values, patches, observers and reload in both executors",
-  { skip: missing("TEMBRA_WASM_TYPED_STATE"), timeout: 120000 },
+  "WIT state keeps exact values, patches, observers and reload in both executors",
+  { skip: missing("TEMBRA_WASM_WIT_STATE"), timeout: 120000 },
   () =>
     scratch(async (directory) => {
-      const bytes = new Uint8Array(await readFile(process.env.TEMBRA_WASM_TYPED_STATE));
+      const bytes = new Uint8Array(await readFile(process.env.TEMBRA_WASM_WIT_STATE));
       const identity = JSON.parse(new binding.NodeArtifact(bytes).description());
-      await verifyTypedState(createHost(), bytes, identity.name);
+      await verifyWitState(createHost(), bytes, identity.name);
       assert.deepEqual(await inAdapter(directory, bytes, "component-state-adapter.mjs"), [
         { ok: true },
       ]);
@@ -442,7 +442,7 @@ test(
   () =>
     scratch(async (directory) => {
       const fixtures = process.env.TEMBRA_WASM_FIXTURES;
-      const bytes = new Uint8Array(await readFile(path.join(fixtures, "typed-state.wasm")));
+      const bytes = new Uint8Array(await readFile(path.join(fixtures, "wit-state.wasm")));
       assert.deepEqual(
         await inAdapter(directory, bytes, "component-state-observation-adapter.mjs", fixtures),
         [{ ok: true }],

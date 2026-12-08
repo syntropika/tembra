@@ -299,16 +299,26 @@ export class Revision {
       }
       this.importMethods.set(binding, methods);
     }
+    const contextualFactories = description.imports.some(
+      (entry) => entry.binding === "tembra:guest/context@1.0.0",
+    );
     let rootScope: Scope | undefined;
     const create =
       (service: string | null, contract?: string) => async (declaration: Declaration) => {
         const scope = new Scope(this, declaration, service, contract);
         if (service === null) rootScope = scope;
         this.scopes.set(scope.id, scope);
-        await this.declare(
-          JSON.stringify({ kind: "create", environment: scope.id, service }),
-          scope.exchange({ declaration }),
-        );
+        const command = JSON.stringify({ kind: "create", environment: scope.id, service });
+        if (service !== null && contextualFactories) {
+          await declaration.session.calls.root(
+            (context) => this.declare(command, scope.exchange({ declaration, context })),
+            false,
+            undefined,
+            declaration.principal,
+          );
+        } else {
+          await this.declare(command, scope.exchange({ declaration }));
+        }
         return scope;
       };
     const services: Record<string, ServiceDefinition> = {};

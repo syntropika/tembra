@@ -23,7 +23,7 @@ pub(crate) use streams::pump;
 
 #[derive(Clone)]
 pub(crate) enum Scope {
-    Declaration(Declaration),
+    Declaration(Declaration, Option<Context>),
     Call(Context),
     Open(ResourceSignal),
     Validation,
@@ -105,6 +105,9 @@ enum StateHandle {
 pub(crate) struct WireState(Value);
 
 impl WitState for WireState {
+    // The adapter's validator checks the canonical value directly.
+    const CHECKED_SHAPE: bool = true;
+
     fn encode(&self) -> Result<Value> {
         Ok(self.0.clone())
     }
@@ -186,6 +189,85 @@ impl Environment {
         contract: tembra_contracts::PreparedContract,
         hook_bindings: Rc<BTreeMap<String, tembra_contracts::HookBinding>>,
     ) -> Result<Self> {
+        let environment = Self::prepare(
+            session,
+            id,
+            &declaration,
+            service,
+            imports,
+            contract,
+            hook_bindings,
+        )?;
+        let scope = Scope::Declaration(declaration, None);
+        environment.session.blocking(
+            crate::abi::Operation::Declare,
+            serde_json::to_string(&GuestCommand::Create {
+                environment: id,
+                service: environment.service.as_deref(),
+            })
+            .map_err(failure)?,
+            |packet, _| environment.sync(&scope, packet),
+        )?;
+        Ok(environment)
+    }
+
+    /// Declare a component object while its imports may await the Orb's dependencies.
+    pub(crate) async fn create_component(
+        session: Session,
+        id: u64,
+        declaration: Declaration,
+        service: EnvironmentService,
+        imports: Rc<BTreeMap<String, Rc<Import>>>,
+        contract: tembra_contracts::PreparedContract,
+        hook_bindings: Rc<BTreeMap<String, tembra_contracts::HookBinding>>,
+    ) -> Result<Self> {
+        let environment = Self::prepare(
+            session,
+            id,
+            &declaration,
+            Some(service),
+            imports,
+            contract,
+            hook_bindings,
+        )?;
+        let admission = environment.session.reserve_factory().await?;
+        declaration
+            .with_context_async(|context| {
+                let scope = Scope::Declaration(declaration.clone(), Some(context.clone()));
+                let environment = &environment;
+                async move {
+                    environment
+                        .session
+                        .dispatch(
+                            admission,
+                            crate::abi::Operation::Declare,
+                            Some(&context.signal()),
+                            GuestCommand::Create {
+                                environment: id,
+                                service: environment.service.as_deref(),
+                            },
+                            Carrier::None,
+                            async |packet, carried, issued| {
+                                environment.request(&scope, packet, carried, issued).await
+                            },
+                        )
+                        .await
+                }
+            })
+            .await?;
+        Ok(environment)
+    }
+
+    /// Prepare a declaration's private handles and the parent Orb's dependency table.
+    fn prepare(
+        session: Session,
+        id: u64,
+        declaration: &Declaration,
+        service: Option<EnvironmentService>,
+        imports: Rc<BTreeMap<String, Rc<Import>>>,
+        contract: tembra_contracts::PreparedContract,
+        hook_bindings: Rc<BTreeMap<String, tembra_contracts::HookBinding>>,
+    ) -> Result<Self> {
         let parent = if service.is_some() {
             Some(declaration.orb::<Environment>()?.handles.clone())
         } else {
@@ -201,7 +283,7 @@ impl Environment {
             resources: RefCell::default(),
             hooks: RefCell::default(),
         });
-        let environment = Self {
+        Ok(Self {
             session,
             id,
             handles,
@@ -213,18 +295,7 @@ impl Environment {
             parent,
             contract,
             hook_bindings,
-        };
-        let scope = Scope::Declaration(declaration);
-        environment.session.blocking(
-            crate::abi::Operation::Declare,
-            serde_json::to_string(&GuestCommand::Create {
-                environment: id,
-                service: environment.service.as_deref(),
-            })
-            .map_err(failure)?,
-            |packet, _| environment.sync(&scope, packet),
-        )?;
-        Ok(environment)
+        })
     }
 
     /// Invoke a guest callback under an actual admitted native context.
@@ -336,18 +407,11 @@ impl Environment {
             .session
             .dispatch(
                 admission,
+                crate::abi::Operation::Start,
                 cancellation.as_ref(),
                 packet,
                 carrier,
-                async |packet, carried, issued| match carried {
-                    Carried::Sync => self.sync(&scope, packet).map(Into::into),
-                    Carried::Async => self.asynchronous(&scope, packet, false, None, issued).await,
-                    Carried::Stream => self.asynchronous(&scope, packet, true, None, issued).await,
-                    Carried::Arguments { moves, stream } => {
-                        self.asynchronous(&scope, packet, stream, Some(moves), issued)
-                            .await
-                    }
-                },
+                async |packet, carried, issued| self.request(&scope, packet, carried, issued).await,
             )
             .await;
         // A terminal event is delivered only after physical shutdown. Wasmtime does not run
@@ -358,19 +422,39 @@ impl Environment {
         result
     }
 
+    /// Route an isolated callback's request using its own authority and delivery channel.
+    async fn request(
+        &self,
+        scope: &Scope,
+        packet: &str,
+        carried: Carried,
+        issued: &crate::worker::Issued,
+    ) -> Result<crate::worker::Reply> {
+        match carried {
+            Carried::Sync => self.sync(scope, packet).map(Into::into),
+            Carried::Async => self.asynchronous(scope, packet, false, None, issued).await,
+            Carried::Stream => self.asynchronous(scope, packet, true, None, issued).await,
+            Carried::Arguments { moves, stream } => {
+                self.asynchronous(scope, packet, stream, Some(moves), issued)
+                    .await
+            }
+        }
+    }
+
     /// Reject a scope whose root, invocation or opener was cancelled or has ended.
     fn authorize(scope: &Scope) -> Result<()> {
         match scope {
-            Scope::Call(context) => context.check(),
+            Scope::Call(context) | Scope::Declaration(_, Some(context)) => context.check(),
             Scope::Open(signal) => signal.check(),
-            Scope::Declaration(_) | Scope::Validation => Ok(()),
+            Scope::Declaration(_, None) | Scope::Validation => Ok(()),
         }
     }
 
     /// Require the host's live invocation rather than a guest-provided root identifier.
     fn context(scope: &Scope) -> Result<&Context> {
-        let Scope::Call(context) = scope else {
-            return Err(failure("operation requires an admitted invocation"));
+        let context = match scope {
+            Scope::Call(context) | Scope::Declaration(_, Some(context)) => context,
+            _ => return Err(failure("operation requires an active callback root")),
         };
         context.check()?;
         Ok(context)
@@ -378,7 +462,7 @@ impl Environment {
 
     /// Refuse declaration operations once the synchronous factory has returned.
     fn declaration(scope: &Scope) -> Result<&Declaration> {
-        let Scope::Declaration(declaration) = scope else {
+        let Scope::Declaration(declaration, _) = scope else {
             return Err(failure("operation requires an active declaration"));
         };
         Ok(declaration)

@@ -60,8 +60,8 @@ export interface KernelTable {
   readonly root: KernelTable;
   /** The state handle of a service object that declared state. */
   state?: number;
-  /** The verified per-service state role, when this object uses typed state. */
-  typedState?: ComponentState;
+  /** The verified per-service state role, when this object uses WIT state. */
+  witState?: ComponentState;
   /** The resources this environment declared by name: the root's, or a service object's own. */
   readonly resources: Map<string, number>;
   /** The root's hook handles by the import binding that runs each hook. */
@@ -74,6 +74,7 @@ export interface KernelTable {
 
 /** One callback's access to its environment's table, under the callback's own authority. */
 export interface KernelAccess {
+  readonly imports: boolean;
   readonly table: KernelTable;
   readonly execution: ExecutionScope;
   /**
@@ -196,10 +197,10 @@ export class ComponentKernel {
         const entry = (exported ? graph.exports : graph.imports).find(
           (entry) => entry.binding === interfaceName,
         );
-        if (!entry) throw new Error("Missing checked typed state interface");
+        if (!entry) throw new Error("Missing checked WIT state interface");
         for (const method of methods) {
           const fn = entry.functions?.[method];
-          if (!fn) throw new Error(`Missing checked typed state function ${method}`);
+          if (!fn) throw new Error(`Missing checked WIT state function ${method}`);
           owner.signatures.set(binding[method], compile(fn));
         }
       }
@@ -274,7 +275,38 @@ export class ComponentKernel {
     };
     table.root = root ?? table;
     environment.kernel = table;
-    const callback = environment.callback({ declaration });
+    if (service !== null && this.#context) {
+      return declaration.session.calls.root(
+        (context) =>
+          this.#declareWithCallback(
+            environment,
+            environment.declaring(declaration, context),
+            table,
+            service,
+            contract,
+          ),
+        false,
+        undefined,
+        declaration.principal,
+      );
+    }
+    await this.#declareWithCallback(
+      environment,
+      environment.callback({ declaration }),
+      table,
+      service,
+      contract,
+    );
+  }
+
+  /** Declare state and resources through the factory callback's selected authority. */
+  async #declareWithCallback(
+    environment: ComponentScope,
+    callback: CallbackScope,
+    table: { -readonly [Field in keyof KernelTable]: KernelTable[Field] },
+    service: string | null,
+    contract: string | undefined,
+  ): Promise<void> {
     const { execution } = callback.kernel!;
     try {
       if (this.#context) table.address = execution.sync({ operation: "address" });
@@ -296,7 +328,7 @@ export class ComponentKernel {
       // reads a resource of this object, which the object has not declared yet.
       const typed = this.#states.get(contract);
       if (typed) {
-        table.typedState = typed;
+        table.witState = typed;
         const initial = this.#stateExport(typed, "initial");
         const value = initialValue(await this.#call(environment, callback, initial, []));
         table.state = execution.sync({
@@ -464,7 +496,7 @@ export class ComponentKernel {
       );
     const typed = [...this.#states.values()].find((state) => state.binding.binding === binding);
     if (typed)
-      return serve((name, values, args) => values.toGuest(this.#typedState(typed, name, args)));
+      return serve((name, values, args) => values.toGuest(this.#witState(typed, name, args)));
     switch (entry.contract) {
       case STATE:
         return serve((name, values, args) => values.toGuest(this.#state(name, args)));
@@ -506,9 +538,9 @@ export class ComponentKernel {
    * Serve a typed import for the state of the object serving this callback. Code outside a call
    * of that object, or of an object of another service, gets `outside`.
    */
-  #typedState(state: ComponentState, name: string, args: readonly unknown[]): unknown {
+  #witState(state: ComponentState, name: string, args: readonly unknown[]): unknown {
     const access = this.#accessed();
-    if (!access || access.table.state === undefined || access.table.typedState !== state)
+    if (!access || access.table.state === undefined || access.table.witState !== state)
       return { tag: "err", val: { tag: "outside" } };
     return state.serve(name, args, access.execution, access.table.state);
   }
@@ -565,35 +597,43 @@ export class ComponentKernel {
 
   /** The call's principal and cancellation, the object's address and the Orb's log. */
   #contextual(name: string, args: readonly unknown[]): unknown {
-    const { table, execution, principal } = this.#current();
-    switch (name) {
-      case "object":
-        if (table.address === undefined)
-          throw new Error("the address of this environment's object was not declared");
-        return table.address;
-      case "principal":
-        return principal ?? execution.sync({ operation: "context.principal" });
-      case "cancelled":
-        return execution.sync({ operation: "signal.cancelled" });
-      case "cancel":
-        try {
-          execution.sync({ operation: "context.cancel" });
-        } catch (error) {
-          // Cancelling a call that is already cancelled changes nothing; the kernel refuses it.
-          if (execution.sync({ operation: "signal.cancelled" }) !== true) throw error;
+    const access = this.#accessed();
+    if (name === "available") return access?.imports ?? false;
+    if (!access) return { tag: "err", val: "outside" };
+    const { table, execution, principal } = access;
+    try {
+      switch (name) {
+        case "object":
+          if (table.address === undefined) return { tag: "err", val: "unavailable" };
+          return { tag: "ok", val: table.address };
+        case "principal":
+          return {
+            tag: "ok",
+            val: principal ?? execution.sync({ operation: "context.principal" }),
+          };
+        case "cancelled":
+          return { tag: "ok", val: execution.sync({ operation: "signal.cancelled" }) };
+        case "cancel":
+          try {
+            execution.sync({ operation: "context.cancel" });
+          } catch (error) {
+            if (execution.sync({ operation: "signal.cancelled" }) !== true) throw error;
+          }
+          return { tag: "ok" };
+        case "log": {
+          const [level, message] = args;
+          if (typeof level !== "string" || !LEVELS.includes(level))
+            throw new Error("Invalid console level");
+          try {
+            this.log?.({ orb: this.orb, level, message: String(message) });
+          } catch {
+            /* Logging observers do not control the guest. */
+          }
+          return { tag: "ok" };
         }
-        return null;
-      case "log": {
-        const [level, message] = args;
-        if (typeof level !== "string" || !LEVELS.includes(level))
-          throw new Error("Invalid console level");
-        try {
-          this.log?.({ orb: this.orb, level, message: String(message) });
-        } catch {
-          /* Logging observers do not control the guest. */
-        }
-        return null;
       }
+    } catch {
+      return { tag: "err", val: "unavailable" };
     }
     throw new Error("unknown kernel context function");
   }

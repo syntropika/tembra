@@ -46,11 +46,11 @@ mod keyed;
 mod metadata;
 mod native;
 mod resource_params;
-mod typed_state;
-mod typed_state_guest;
-mod typed_state_native;
 mod wasi;
 mod wit;
+mod wit_state;
+mod wit_state_guest;
+mod wit_state_native;
 
 use heck::{ToLowerCamelCase, ToShoutySnakeCase, ToSnakeCase, ToUpperCamelCase};
 use proc_macro::TokenStream;
@@ -402,6 +402,8 @@ struct Service {
     /// The function marked `#[create]`, `fn(&Inputs, &Declaration) -> tembra::Result<Self>`, once
     /// found: the native factory of the service's objects, whose methods may borrow `&self`.
     create: Option<Ident>,
+    /// Whether the native factory awaits prerequisite calls before activation.
+    create_async: bool,
     /// The address its objects are refused at, natively.
     guard: Guard,
 }
@@ -1175,6 +1177,7 @@ impl Scan {
                             scope,
                             unit: matches!(s.fields, Fields::Unit),
                             create: None,
+                            create_async: false,
                             guard,
                         });
                         passthrough.push(Item::Struct(s));
@@ -1780,7 +1783,7 @@ struct Analysis {
     /// The states, each resolved to the service whose objects own it.
     states: Vec<State>,
     /// Independent structural state graphs, in the same order as states.
-    state_schemas: Vec<typed_state::Schema>,
+    state_schemas: Vec<wit_state::Schema>,
     /// The hook contributions, and the priority of each hook contributed to, by hook identity.
     contributions: Vec<Contribution>,
     hooks: BTreeMap<String, i32>,
@@ -1796,6 +1799,8 @@ struct Analysis {
     /// The data types of the implemented interfaces, as their bindings generate them, which the
     /// native codecs read and write.
     consumed_types: wit::ConsumedTypes,
+    /// Whether generated callbacks or imports need the kernel's context.
+    context_import: bool,
     /// The view of each interface imported by key.
     views: Vec<keyed::View>,
     /// The directory of the consumed WIT packages, absolute, when the attribute names one.
@@ -2331,8 +2336,7 @@ fn analyze(options: Options, mut module: ItemMod) -> syn::Result<Analysis> {
             matches!(input, FnArg::Typed(typed)
                 if matches!(&*typed.ty, Type::Reference(reference) if reference.mutability.is_none()))
         };
-        if signature.asyncness.is_some()
-            || signature.inputs.len() != 2
+        if signature.inputs.len() != 2
             || !signature.inputs.iter().all(borrowed)
             || matches!(signature.output, ReturnType::Default)
         {
@@ -2351,6 +2355,7 @@ fn analyze(options: Options, mut module: ItemMod) -> syn::Result<Analysis> {
             ));
         }
         service.create = Some(signature.ident.clone());
+        service.create_async = signature.asyncness.is_some();
     }
     // The Orb's root is created from its inputs, as a service's object is.
     if let Some(root) = &root
@@ -2642,7 +2647,7 @@ fn analyze(options: Options, mut module: ItemMod) -> syn::Result<Analysis> {
     // type, enter the WIT; the others go back to their modules as ordinary Rust, with the derives
     // the author writes. States have their own scoped graphs, copied into imported interfaces.
     let mut unreached: Vec<Candidate> = Vec::new();
-    let state_schemas = typed_state::analyze(&states, &candidates, &consumed_modules)?;
+    let state_schemas = wit_state::analyze(&states, &candidates, &consumed_modules)?;
     let shapes = reachable(
         candidates,
         &services,
@@ -2929,6 +2934,15 @@ fn analyze(options: Options, mut module: ItemMod) -> syn::Result<Analysis> {
             *spelling = consumed_modules.spelled(ty, resource.scope)?;
         }
     }
+    let context_import = options.context
+        || !views.is_empty()
+        || !declared.is_empty()
+        || imports.iter().any(|import| {
+            !wasi::is_wasi(import)
+                && consumed_types
+                    .interface(import)
+                    .is_some_and(|interface| !interface.functions.is_empty())
+        });
     let mut wit = wit::render(
         &package,
         &world,
@@ -2948,14 +2962,17 @@ fn analyze(options: Options, mut module: ItemMod) -> syn::Result<Analysis> {
             state: false,
             resources: resources.iter().any(|resource| resource.service.is_none()),
             service_resources: resources.iter().any(|resource| resource.service.is_some()),
-            context: options.context,
+            context: context_import
+                && !imports
+                    .iter()
+                    .any(|import| import == tembra_contracts::guest::CONTEXT),
         },
     )?;
     if !state_schemas.is_empty() {
         let at = wit.find("\nworld ").expect("rendered world");
         let interfaces = state_schemas
             .iter()
-            .map(typed_state::Schema::wit)
+            .map(wit_state::Schema::wit)
             .collect::<String>();
         wit.insert_str(at, &interfaces);
         let world_at = wit
@@ -3010,6 +3027,7 @@ fn analyze(options: Options, mut module: ItemMod) -> syn::Result<Analysis> {
         consumed,
         consumed_modules,
         consumed_types,
+        context_import,
         views,
         wit_dir,
         parsed,
@@ -3256,12 +3274,49 @@ fn component(
                 }),
         );
     let import_modules = imports::modules(analysis, served);
-    // The kernel's context interface is re-exported as `context`, so the author writes
-    // `context::principal()`; only in a component build, as a native host gets the native side's
-    // `context` instead.
-    let context_module = options
-        .context
-        .then(|| quote! { ::#facade::__guest! { pub use self::tembra::guest::context; } });
+    let context_module = options.context.then(|| quote! {
+        ::#facade::__guest! {
+            /// The principal, address, cancellation and diagnostics of the current callback.
+            pub mod context {
+                extern crate alloc;
+                use super::tembra::guest::context as bindings;
+                pub use bindings::{Address, Level};
+
+                /// Keep the same typed context refusal as the native Orb adapter.
+                fn refused(error: bindings::Refusal) -> ::#facade::ContextError {
+                    match error {
+                        bindings::Refusal::Outside => ::#facade::ContextError::Outside,
+                        bindings::Refusal::Unavailable => ::#facade::ContextError::Unavailable,
+                    }
+                }
+
+                /// Read the address of the object or Orb root running the callback.
+                pub fn object() -> ::core::result::Result<Address, ::#facade::ContextError> {
+                    bindings::object().map_err(refused)
+                }
+
+                /// Read the admitted principal, even after cancellation.
+                pub fn principal() -> ::core::result::Result<alloc::string::String, ::#facade::ContextError> {
+                    bindings::principal().map_err(refused)
+                }
+
+                /// Tell whether the current callback was cancelled.
+                pub fn cancelled() -> ::core::result::Result<bool, ::#facade::ContextError> {
+                    bindings::cancelled().map_err(refused)
+                }
+
+                /// Cancel the callback.
+                pub fn cancel() -> ::core::result::Result<(), ::#facade::ContextError> {
+                    bindings::cancel().map_err(refused)
+                }
+
+                /// Write an attributed record to the host's log observer.
+                pub fn log(level: Level, message: &str) -> ::core::result::Result<(), ::#facade::ContextError> {
+                    bindings::log(level, message).map_err(refused)
+                }
+            }
+        }
+    });
     // Each hook's generated module is re-exported under its interface name: the export module
     // of a contributed hook, whose callback forwards to the author's function, and of a hook
     // declared from a consumed package, whose types `run` takes and returns.
@@ -3420,21 +3475,21 @@ fn component(
         tree.at(declaration.scope).generated.push(code);
     }
     let state_code = state_code(states, modules, &facade);
-    let mut typed_state_root = Vec::new();
+    let mut wit_state_root = Vec::new();
     for (state, schema) in states.iter().zip(&analysis.state_schemas) {
-        for (scope, code) in typed_state::mirrors(schema, state, package, modules, &facade)
+        for (scope, code) in wit_state::mirrors(schema, state, package, modules, &facade)
             .into_iter()
-            .chain(typed_state_native::code(schema, state, modules, &facade))
+            .chain(wit_state_native::code(schema, state, modules, &facade))
         {
             tree.at(scope).generated.push(code);
         }
         let (root_code, scoped_code) =
-            typed_state_guest::code(state, schema, package, modules, &facade);
-        typed_state_root.extend(schema.consumed_normalizers());
-        typed_state_root.push(root_code);
+            wit_state_guest::code(state, schema, package, modules, &facade);
+        wit_state_root.extend(schema.consumed_normalizers());
+        wit_state_root.push(root_code);
         tree.at(state.scope).generated.push(scoped_code);
     }
-    let state_code = quote! {#state_code #(#typed_state_root)*};
+    let state_code = quote! {#state_code #(#wit_state_root)*};
     let resource_code = resource_code(
         resources,
         modules,
@@ -3456,7 +3511,7 @@ fn component(
     // directory holds them already, as a contract with its dependencies does, every copy of a
     // bundled package there checked whether the Orb uses it or not; the hook packages come from
     // the consumed directory. Foreign interfaces need `generate_all`.
-    let kernel = !states.is_empty() || !resources.is_empty() || options.context;
+    let kernel = !states.is_empty() || !resources.is_empty() || analysis.context_import;
     let copies = wit::bundled_copies(parsed, kernel)?;
     let (standard, nested) = wasi::packages(parsed, &options.imports, &copies)?;
     let guest = kernel && wit::guest_package_needed(parsed, &copies)?;
@@ -3766,7 +3821,7 @@ fn manifest(analysis: &Analysis) -> EmbeddedManifest {
 fn state_roles(
     package: &str,
     states: &[State],
-    schemas: &[typed_state::Schema],
+    schemas: &[wit_state::Schema],
 ) -> BTreeMap<String, StateRole> {
     states
         .iter()
@@ -5633,6 +5688,13 @@ fn declaration_code(
     // `run` takes and returns the export's types, which the hook's import, generated in
     // `__tembra_declared`, takes and returns too (`wit::DeclaredBindings`).
     let input: Type = syn::parse_str(&rooted(&callback.input.export, depth))?;
+    let returned = callback
+        .result
+        .as_ref()
+        .map(|spelled| syn::parse_str::<Type>(&rooted(&spelled.export, depth)))
+        .transpose()?
+        .map(|ty| quote! { #ty })
+        .unwrap_or_else(|| quote! { () });
     let result = match &callback.result {
         Some(spelled) => {
             let ty: Type = syn::parse_str(&rooted(&spelled.export, depth))?;
@@ -5659,8 +5721,11 @@ fn declaration_code(
         }
         ::#facade::__guest! { impl #ident {
             #[doc = #doc]
-            pub async fn run(input: #input) #result {
-                #import::#name(#argument)
+            pub async fn run(input: #input) -> ::core::result::Result<#returned, ::#facade::ContextError> {
+                if !#root tembra::guest::context::available() {
+                    return ::core::result::Result::Err(::#facade::ContextError::Outside);
+                }
+                ::core::result::Result::Ok(#import::#name(#argument))
             }
         } }
     })
@@ -5739,17 +5804,17 @@ fn derived_hook_code(
         module: import_types,
         import: true,
     });
-    let (result, exported, settle) = match declaration.composition {
-        Composition::Series => (quote! {}, quote! {}, None),
+    let (returned, exported, settle) = match declaration.composition {
+        Composition::Series => (quote! { () }, quote! {}, None),
         Composition::Waterfall => (
-            quote! { -> #input },
+            quote! { #input },
             quote! { -> #export_input },
             Some(convert(input, quote! { answer }, Towards::Author, at)),
         ),
         Composition::Bail => {
             let item = convert(input, quote! { item }, Towards::Author, at);
             (
-                quote! { -> ::core::option::Option<#input> },
+                quote! { ::core::option::Option<#input> },
                 quote! { -> ::core::option::Option<#export_input> },
                 Some(quote! { answer.map(|item| #item) }),
             )
@@ -5785,9 +5850,12 @@ fn derived_hook_code(
         }
         ::#facade::__guest! { impl #ident {
             #[doc = #doc]
-            pub async fn run(input: #input) #result {
+            pub async fn run(input: #input) -> ::core::result::Result<#returned, ::#facade::ContextError> {
+                if !#root tembra::guest::context::available() {
+                    return ::core::result::Result::Err(::#facade::ContextError::Outside);
+                }
                 let input: #import_input = #converted;
-                #body
+                ::core::result::Result::Ok({ #body })
             }
         } }
     }
@@ -6491,7 +6559,7 @@ fn state(item: &syn::ItemStruct, attribute: &Attribute) -> syn::Result<State> {
 }
 
 /// The Rust side of the states: the accessors on each state type and the native helpers they
-/// share. Both builds answer `Result<_, StateError>`: a component through the kernel's typed state
+/// share. Both builds answer `Result<_, StateError>`: a component through the kernel's WIT state
 /// import, natively through the state handle of the call's object. `facade` is the name the
 /// crate depends on the facade under.
 fn state_code(
@@ -6515,10 +6583,10 @@ fn state_code(
                 }
 
                 /// Change a copy of the state once, check it and store it. A stale revision
-                /// returns the value the kernel retained. A refusal keeps the previous value.
+                /// keeps the newer value. Read separately when the retained value is needed.
                 pub fn update(
                     change: impl ::core::ops::FnOnce(&mut Self),
-                ) -> ::core::result::Result<Self, ::#facade::StateError> {
+                ) -> ::core::result::Result<(), ::#facade::StateError> {
                     ::#facade::__host! { return __tembra_state::update::<Self>(change); }
                     ::#facade::__guest! { return Self::__tembra_state_guest_update(change); }
                 }

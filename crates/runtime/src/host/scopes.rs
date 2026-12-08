@@ -15,6 +15,7 @@ pub(super) struct Draft {
     pub resource_names: RefCell<BTreeSet<String>>,
     pub dependencies: RefCell<Vec<Rc<Reference>>>,
     pub tasks: RefCell<Vec<TaskStart>>,
+    pub task_operation: RefCell<Option<super::tasks::WrapOperation>>,
 }
 
 pub(super) struct NativeScope {

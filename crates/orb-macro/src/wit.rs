@@ -1690,7 +1690,7 @@ pub(crate) fn state_normalizer(
     let resolve = directory.packages()?;
     let interface = interface(resolve, directory.path(), identity)?;
     Ok(interface.types.get(name).and_then(|id| {
-        crate::typed_state::consumed::normalize(
+        crate::wit_state::consumed::normalize(
             resolve,
             wit_parser::Type::Id(*id),
             quote::quote! { value },

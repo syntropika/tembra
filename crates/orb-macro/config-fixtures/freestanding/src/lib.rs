@@ -8,7 +8,7 @@ pub mod greeter {
     pub mod greeting {
         use alloc::{format, string::String};
 
-        /// Calls retained through a typed state interface, without author serialization derives.
+        /// Calls retained through a wit state interface, without author serialization derives.
         #[state]
         #[derive(Default)]
         pub struct Calls {

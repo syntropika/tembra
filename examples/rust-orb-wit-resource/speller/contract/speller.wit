@@ -8,6 +8,7 @@ interface spelling {
 }
 
 world speller {
+  import tembra:guest/context@1.0.0;
   import example:text/texts@1.0.0;
   export spelling;
 }

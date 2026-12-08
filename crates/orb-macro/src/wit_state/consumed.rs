@@ -11,7 +11,7 @@ pub(crate) fn normalize(resolve: &Resolve, ty: Type, value: TokenStream) -> Opti
                 let number = #value;
                 if !number.is_finite() {
                     return ::core::result::Result::Err(alloc::string::String::from(
-                        "typed state cannot store NaN or infinite floats",
+                        "state cannot store NaN or infinite floats",
                     ));
                 }
                 if *number == 0.0 {

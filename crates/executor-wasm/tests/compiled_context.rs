@@ -22,6 +22,8 @@ package example:aware@1.0.0;
 interface probe {
   /// The principal of the current call.
   whoami: func() -> string;
+  /// Context was unavailable when the instance started.
+  outside-on-start: func() -> bool;
   /// The key and the principal of the object running the call.
   whereami: func() -> tuple<list<string>, string>;
   cancelled: func() -> bool;
@@ -37,12 +39,16 @@ const PROBE: &str = "aware::example:aware/probe@1.0.0";
 
 /// Return areas at 16 and 32 lie below the bump allocator's first block at 1024.
 const MODULE: &str = r#"(module
+  (import "tembra:guest/context@1.0.0" "available" (func $available (result i32)))
   (import "tembra:guest/context@1.0.0" "object" (func $object (param i32)))
   (import "tembra:guest/context@1.0.0" "principal" (func $principal (param i32)))
-  (import "tembra:guest/context@1.0.0" "cancelled" (func $cancelled (result i32)))
-  (import "tembra:guest/context@1.0.0" "cancel" (func $cancel))
-  (import "tembra:guest/context@1.0.0" "log" (func $log (param i32 i32 i32)))
+  (import "tembra:guest/context@1.0.0" "cancelled" (func $cancelled (param i32)))
+  (import "tembra:guest/context@1.0.0" "cancel" (func $cancel (param i32)))
+  (import "tembra:guest/context@1.0.0" "log" (func $log (param i32 i32 i32 i32)))
   (memory (export "memory") 1)
+  (global $outside (mut i32) (i32.const 0))
+  (func $start call $available i32.eqz global.set $outside)
+  (start $start)
   (global $heap (mut i32) (i32.const 1024))
   ;; A bump allocator: the host lifts strings and lists into fresh aligned blocks; nothing is freed.
   (func (export "cabi_realloc") (param $old i32) (param $old_size i32) (param $align i32) (param $size i32) (result i32)
@@ -55,16 +61,18 @@ const MODULE: &str = r#"(module
     global.set $heap
     local.get $block)
   (func (export "example:aware/probe@1.0.0#whoami") (result i32)
-    i32.const 16 call $principal i32.const 16)
+    i32.const 16 call $principal i32.const 20)
+  (func (export "example:aware/probe@1.0.0#outside-on-start") (result i32)
+    global.get $outside)
   (func (export "example:aware/probe@1.0.0#whereami") (result i32)
-    i32.const 32 call $object i32.const 32)
+    i32.const 32 call $object i32.const 36)
   (func (export "example:aware/probe@1.0.0#cancelled") (result i32)
-    call $cancelled)
+    i32.const 512 call $cancelled i32.const 513 i32.load8_u)
   (func (export "example:aware/probe@1.0.0#abort") (result i32)
-    call $cancel call $cancelled)
+    i32.const 512 call $cancel i32.const 512 call $cancelled i32.const 513 i32.load8_u)
   ;; Level 2 is `info`, the third case of the enum.
   (func (export "example:aware/probe@1.0.0#note") (param i32 i32)
-    i32.const 2 local.get 0 local.get 1 call $log))"#;
+    i32.const 2 local.get 0 local.get 1 i32.const 512 call $log))"#;
 
 fn artifact() -> Vec<u8> {
     let mut resolve = wit_parser::Resolve::default();
@@ -128,6 +136,18 @@ fn a_compiled_orb_reads_its_call_and_its_object_and_logs_through_the_kernel() {
             .unwrap(),
     );
     pool.run_until(probe.ready()).unwrap();
+    assert_eq!(
+        call(
+            &mut pool,
+            &host,
+            &probe,
+            "alice",
+            "outside-on-start",
+            json!([])
+        )
+        .unwrap(),
+        true
+    );
     // The call's principal is the root's; the object's address is the reference's key and the
     // principal that acquired it.
     assert_eq!(

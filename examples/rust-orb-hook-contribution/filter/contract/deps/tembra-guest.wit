@@ -98,15 +98,19 @@ interface context {
         key: list<string>,
         principal: string,
     }
+    /// Why an operation has no usable context.
+    enum refusal { outside, unavailable }
+    /// Whether the current callback can issue Orb dependency calls.
+    available: func() -> bool;
     /// The address of the object running the current call; the root's, for a hook contribution.
-    object: func() -> address;
+    object: func() -> result<address, refusal>;
     /// The principal of the current call, the one it was admitted with, also once cancelled.
-    principal: func() -> string;
+    principal: func() -> result<string, refusal>;
     /// Whether the current call was cancelled.
-    cancelled: func() -> bool;
+    cancelled: func() -> result<bool, refusal>;
     /// Cancel the current call: the caller and this Orb both observe it cancelled. Cancelling a
     /// cancelled call changes nothing.
-    cancel: func();
+    cancel: func() -> result<_, refusal>;
     /// Write a diagnostic record attributed to this Orb, for the host's log observers.
-    log: func(level: level, message: string);
+    log: func(level: level, message: string) -> result<_, refusal>;
 }

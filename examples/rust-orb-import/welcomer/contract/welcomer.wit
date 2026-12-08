@@ -7,6 +7,7 @@ interface welcoming {
 }
 
 world welcomer {
+  import tembra:guest/context@1.0.0;
   import example:greeter/greeting@1.0.0;
   export welcoming;
 }

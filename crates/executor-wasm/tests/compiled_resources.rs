@@ -41,7 +41,7 @@ fn module(declarations: &str, down: bool) -> String {
     let down = i32::from(down);
     format!(
         r#"(module
-  (import "tembra:guest/context@1.0.0" "log" (func $log (param i32 i32 i32)))
+  (import "tembra:guest/context@1.0.0" "log" (func $log (param i32 i32 i32 i32)))
   (memory (export "memory") 1)
   (global $heap (mut i32) (i32.const 1024))
   ;; Whether `c` already refused to open once.
@@ -72,14 +72,14 @@ fn module(declarations: &str, down: bool) -> String {
       (i32.store (i32.const 516) (i32.const 72))
       (i32.store (i32.const 520) (i32.const 4))
     else
-      i32.const 2 local.get 0 local.get 1 call $log
+      i32.const 2 local.get 0 local.get 1 i32.const 512 call $log
       (i32.store8 (i32.const 512) (i32.const 0))
       (i32.store (i32.const 516) (i32.const 7))
     end
     i32.const 512)
   ;; close(name, handle): log the name at level warn (3).
   (func (export "tembra:guest/resources-init@1.0.0#close") (param i32 i32 i32)
-    i32.const 3 local.get 0 local.get 1 call $log)
+    i32.const 3 local.get 0 local.get 1 i32.const 512 call $log)
   (func (export "example:stack/probe@1.0.0#ping") (result i32)
     i32.const 1))"#
     )

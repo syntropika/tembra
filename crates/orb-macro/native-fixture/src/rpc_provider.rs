@@ -105,7 +105,7 @@ pub mod provider {
             /// Retain the implicit receiver while the host-controlled imported call is pending.
             pub async fn wait(&self) -> u64 {
                 called();
-                gate::wait().await;
+                gate::wait().await.expect("an admitted callback can import");
                 self.total.get()
             }
 
@@ -140,7 +140,7 @@ pub mod provider {
 
             /// Retain ordinary context cancellation while awaiting another Orb.
             pub async fn wait(value: Limits) -> Limits {
-                gate::wait().await;
+                gate::wait().await.expect("an admitted callback can import");
                 value
             }
 

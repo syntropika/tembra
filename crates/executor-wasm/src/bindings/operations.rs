@@ -132,7 +132,7 @@ impl Environment {
                 let context = Self::context(scope)?;
                 let state = self.state(owner, id)?;
                 let StateHandle::Internal(internal) = &state else {
-                    return Err(failure("typed state requires a revision-checked patch"));
+                    return Err(failure("state requires a revision-checked patch"));
                 };
                 internal.update(context, |_| Ok(value))?;
                 state.snapshot()
@@ -294,15 +294,23 @@ impl Environment {
                 Self::context(scope)?;
                 Ok(Value::Null)
             }
-            Request::ContextPrincipal {} => encode(&Self::context(scope)?.principal()?),
+            Request::ContextPrincipal {} => match scope {
+                Scope::Declaration(declaration, _) if self.service.is_some() => {
+                    encode(&declaration.address()?.principal)
+                }
+                Scope::Declaration(..) | Scope::Open(_) => encode(&"host"),
+                _ => encode(&Self::context(scope)?.principal()?),
+            },
             Request::ContextCancel {} => {
                 Self::context(scope)?.cancel()?;
                 Ok(Value::Null)
             }
             Request::SignalCancelled {} => encode(&match scope {
-                Scope::Call(context) => context.signal().is_cancelled(),
+                Scope::Call(context) | Scope::Declaration(_, Some(context)) => {
+                    context.signal().is_cancelled()
+                }
                 Scope::Open(signal) => signal.is_cancelled(),
-                Scope::Declaration(_) | Scope::Validation => false,
+                Scope::Declaration(_, None) | Scope::Validation => false,
             }),
             Request::Unsupported => Err(failure("unsupported host operation")),
         }
@@ -454,9 +462,9 @@ impl Environment {
                 // root authority. Logical root end revokes imports, but physical callbacks
                 // still settle under their retained signal and the Store's callback bound.
                 let signal = match scope {
-                    Scope::Call(context) => context.signal(),
+                    Scope::Call(context) | Scope::Declaration(_, Some(context)) => context.signal(),
                     Scope::Open(signal) => signal.clone(),
-                    Scope::Declaration(_) | Scope::Validation => {
+                    Scope::Declaration(_, None) | Scope::Validation => {
                         return Err(failure("timer requires an active callback"));
                     }
                 };
@@ -470,12 +478,12 @@ impl Environment {
     /// Select the live cancellation that owns a cooperative wait in this callback.
     fn signal(scope: &Scope, inactive: &'static str) -> Result<Cancellation> {
         let signal = match scope {
-            Scope::Call(context) => {
+            Scope::Call(context) | Scope::Declaration(_, Some(context)) => {
                 context.check()?;
                 context.signal()
             }
             Scope::Open(signal) => signal.clone(),
-            Scope::Declaration(_) | Scope::Validation => return Err(failure(inactive)),
+            Scope::Declaration(_, None) | Scope::Validation => return Err(failure(inactive)),
         };
         signal.check()?;
         Ok(signal)

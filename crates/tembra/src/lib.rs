@@ -26,7 +26,7 @@ pub use tembra_orb_macro::orb;
 mod errors;
 
 #[cfg(feature = "macros")]
-pub use errors::{ResourceError, StateError};
+pub use errors::{ContextError, ResourceError, StateError};
 
 // The bindings generator the macro's expansion calls, and the runtime of the bindings it writes:
 // the generated code follows the rules of this version, so the facade picks it, not the guest.

@@ -133,6 +133,7 @@ fn host(import: &str, provider: &str) -> (String, Binding) {
 /// types its view `use`s, binds to nothing.
 fn bindings() -> BTreeMap<String, Binding> {
     BTreeMap::from([
+        ("tembra:guest/context@1.0.0".to_owned(), Binding::Kernel),
         (
             "example:runtime/state-walker@1.0.0".to_owned(),
             Binding::Kernel,
@@ -191,7 +192,7 @@ fn guests() -> [Guest; 2] {
             .collect();
         assert_eq!(
             dependencies,
-            ["wasi-clocks.wit", "wasi-random.wit"],
+            ["wasi-clocks.wit", "wasi-random.wit", "tembra-guest.wit"],
             "{name}"
         );
         // The keyed imports' views and the plain imports need their providers named; the WASI
@@ -3148,12 +3149,12 @@ fn wasi_provider_imports_answer_in_a_component_under_their_grants() {
 }
 
 /// A module with its own state, a root resource and context implements an interface from the
-/// typed state example's generated contract, std, freestanding and natively. Each object keeps
+/// WIT state example's generated contract, std, freestanding and natively. Each object keeps
 /// its count through a local data type while methods take and return the consumed type. The
 /// context names the call's principal, which the counter refuses for `mallory`.
 #[test]
 #[ignore = "requires TEMBRA_WASM_ORB_MACRO_STD"]
-fn a_typed_state_contract_is_consumed_both_ways() {
+fn a_wit_state_contract_is_consumed_both_ways() {
     const COUNTER: &str = "steady::example:counter/counter@1.0.0";
     let engine = Engine::new(Limits::default()).unwrap();
     for features in ["steady", "steady,no-std"] {
@@ -3247,7 +3248,7 @@ fn a_state_holds_imported_types_both_ways() {
         );
         assert_eq!(
             counting_call(&mut pool, &host, &shelf, "alice", "weigh", json!([false])),
-            json!({"tag":"err", "val":"typed state cannot store NaN or infinite floats"}),
+            json!({"tag":"err", "val":"state cannot store NaN or infinite floats"}),
             "{features}"
         );
         assert_eq!(

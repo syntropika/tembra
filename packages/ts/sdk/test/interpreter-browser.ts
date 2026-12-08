@@ -1,3 +1,4 @@
+import { observedState } from "./state-reference.ts";
 import {
   createHost,
   fetchHttpProvider,
@@ -192,12 +193,12 @@ export async function verifyBrowserInterpreter(engine?: URL): Promise<void> {
     stage = "calculator";
     const calculation = await host.get("calculator::example:integrated/calculation@1.0.0", "main");
     equal(await calculation.sum({ values: [2, 4, 6] }), 24);
-    equal(calculation.state.value, 24);
+    equal(observedState(calculation).value, 24);
     equal(await calculation["resource-value"](), 42);
     const installedVersion = host.diagnostics().codeVersion;
     equal((await rejects(host.install(calculator))).includes("Use reload"), true);
     equal(host.diagnostics().codeVersion, installedVersion);
-    equal(calculation.state.value, 24);
+    equal(observedState(calculation).value, 24);
     await rejects(calculation.fail());
     await rejects(calculation.forbidden());
     await rejects(calculation.malformed());

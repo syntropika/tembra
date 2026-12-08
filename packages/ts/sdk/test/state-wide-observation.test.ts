@@ -1,3 +1,4 @@
+import { observedState } from "./state-reference.ts";
 import { expect, test } from "bun:test";
 import { createHost } from "../src/node.ts";
 import { orb } from "../src/orb.ts";
@@ -184,21 +185,24 @@ for (const codecName of ["json", "custom"] as const) {
     const remote = new RemoteHost(client, { codec });
     try {
       const reference = await remote.get("ratio", "main");
-      const initial = reference.state.value;
+      const state = observedState<{ value: number; wide: bigint; literal: unknown; text: string }>(
+        reference,
+      );
+      const initial = state.value;
       expect(initial.value).toBe(1e20);
       expect(initial.wide).toBe(18446744073709551615n);
       expect(initial.literal).toEqual({ $tembra: ["float", "1e20"] });
       expect(initial.text).toBe("1e20");
       const values: number[] = [];
-      const detach = reference.state
+      const detach = state
         .select<number>((value) => value.value)
         .subscribe((value) => values.push(value));
       await reference.grow();
-      expect(reference.state.value.value).toBe(2e20);
+      expect(state.value.value).toBe(2e20);
       expect(values).toEqual([1e20, 2e20]);
-      expect(reference.state.value.literal).toEqual(initial.literal);
+      expect(state.value.literal).toEqual(initial.literal);
       expect(() => {
-        (reference.state.value as { value: number }).value = 0;
+        (state.value as { value: number }).value = 0;
       }).toThrow();
       if (codecName === "custom") {
         const snapshots = original.filter(

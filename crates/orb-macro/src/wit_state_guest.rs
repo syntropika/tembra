@@ -1,6 +1,6 @@
 //! Revision-checked guest mirrors and typed root-field patches.
 
-use crate::{State, from_root, hook_path, import_module, supers, typed_state};
+use crate::{State, from_root, hook_path, import_module, supers, wit_state};
 use heck::ToUpperCamelCase;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -9,7 +9,7 @@ use syn::Ident;
 /// Generate one bounded guest cache and the state's scoped accessors.
 pub(crate) fn code(
     state: &State,
-    schema: &typed_state::Schema,
+    schema: &wit_state::Schema,
     package: &str,
     modules: &[Vec<Ident>],
     facade: &Ident,
@@ -40,7 +40,10 @@ pub(crate) fn code(
         quote! {
             Self::__tembra_state_from_mirror(proposed.clone())
                 .__tembra_state_guest_validate()
-                .map_err(::#facade::StateError::Refused)?;
+                .map_err(|message| ::#facade::StateError::Refused {
+                    reason: "state_validation".into(),
+                    message,
+                })?;
         }
     });
     let exported_validation = if state.validator.is_some() {
@@ -63,7 +66,7 @@ pub(crate) fn code(
         let spelling = crate::wit::kebab(ident);
         let field_name = crate::rust_ident(&spelling);
         let change = format_ident!("{}Change", spelling.to_upper_camel_case());
-        if matches!(&field.ty, typed_state::Ty::List(_)) {
+        if matches!(&field.ty, wit_state::Ty::List(_)) {
             let entry = format_ident!("{}Entry", spelling.to_upper_camel_case());
             quote! {
                 #field_name: if base.value.#field_name == proposed.#field_name {
@@ -134,8 +137,8 @@ pub(crate) fn code(
                     match refusal {
                         bindings::Refusal::Outside => ::#facade::StateError::Outside,
                         bindings::Refusal::Cancelled => ::#facade::StateError::Cancelled,
-                        bindings::Refusal::Unavailable(message) => {
-                            ::#facade::StateError::Unavailable(message)
+                        bindings::Refusal::Unavailable(error) => {
+                            ::#facade::StateError::from_parts(error.code, error.reason, error.message)
                         }
                     }
                 }
@@ -175,12 +178,10 @@ pub(crate) fn code(
                 }
 
                 /// Keep only a snapshot acknowledged by the authoritative host.
-                pub(crate) fn remember(snapshot: bindings::Snapshot) -> bindings::#mirror {
-                    let value = snapshot.value.clone();
+                pub(crate) fn remember(snapshot: bindings::Snapshot) {
                     if let ::core::result::Result::Ok(mut cache) = CACHE.0.try_borrow_mut() {
                         *cache = ::core::option::Option::Some(snapshot);
                     }
-                    value
                 }
             }
 
@@ -228,7 +229,7 @@ pub(crate) fn code(
                 /// Apply a closure once and accept either the stored or retained snapshot.
                 pub(crate) fn __tembra_state_guest_update(
                     change: impl ::core::ops::FnOnce(&mut Self),
-                ) -> ::core::result::Result<Self, ::#facade::StateError> {
+                ) -> ::core::result::Result<(), ::#facade::StateError> {
                     extern crate alloc;
                     use #scope_import as bindings;
                     let base = #root #cache::snapshot(false)?;
@@ -237,7 +238,10 @@ pub(crate) fn code(
                     let proposed = (|| {
                         let proposed = value
                             .__tembra_state_to_mirror()
-                            .map_err(::#facade::StateError::Refused)?;
+                            .map_err(|message| ::#facade::StateError::Refused {
+                                reason: "state".into(),
+                                message,
+                            })?;
                         #update_validation
                         ::core::result::Result::Ok(proposed)
                     })().map_err(|error| {
@@ -265,9 +269,8 @@ pub(crate) fn code(
                             return ::core::result::Result::Err(#root #cache::refused(refusal));
                         }
                     };
-                    ::core::result::Result::Ok(Self::__tembra_state_from_mirror(
-                        #root #cache::remember(retained),
-                    ))
+                    #root #cache::remember(retained);
+                    ::core::result::Result::Ok(())
                 }
             }
         }

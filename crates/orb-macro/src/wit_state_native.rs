@@ -1,20 +1,20 @@
 //! Native structural state codecs preserve WIT values without author serialization.
 use crate::State;
-use crate::typed_state::Schema;
+use crate::wit_state::Schema;
 use heck::ToSnakeCase;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::Ident;
 
-#[path = "typed_state/native/copy.rs"]
+#[path = "wit_state/native/copy.rs"]
 mod copy;
-#[path = "typed_state/native/decode.rs"]
+#[path = "wit_state/native/decode.rs"]
 mod decode;
-#[path = "typed_state/native/encode.rs"]
+#[path = "wit_state/native/encode.rs"]
 mod encode;
-#[path = "typed_state/native/node.rs"]
+#[path = "wit_state/native/node.rs"]
 mod node;
-#[path = "typed_state/native/record.rs"]
+#[path = "wit_state/native/record.rs"]
 mod record;
 
 /// Generate each codec beside the author's fields, where their visibility permits access.
@@ -72,6 +72,8 @@ pub(crate) fn code(
     output.push((state.scope, quote! {
         ::#facade::__host! {
             impl ::#facade::WitState for #ident {
+                const CHECKED_SHAPE: bool = true;
+
                 /// Encode this state with its structural WIT codec.
                 fn encode(&self) -> ::#facade::Result<::#facade::serde_json::Value> {
                     self.#encode()

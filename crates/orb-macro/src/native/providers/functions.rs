@@ -120,22 +120,23 @@ fn function(import: &Import<'_>, function: &Function, analysis: &Analysis) -> To
     let (receiver, reference) = if method {
         (
             quote! { &self, },
-            quote! { self.owned.as_ref().expect("a live owner") },
+            quote! { self.owned.as_ref().ok_or(::#facade::ContextError::Unavailable)? },
         )
     } else if import.view.is_some() {
         (quote! { &self, }, quote! { self.claim.reference() })
     } else {
         (
             quote! {},
-            quote! { __tembra_call.imports.#field.reference() },
+            quote! { __tembra_call.imports.#field.reference()? },
         )
     };
     let wit_name = &function.name;
     let docs = super::docs(function.docs.contents.as_deref());
     quote! {
         #(#[doc = #docs])*
-        pub async fn #name(#receiver #(#parameters),*) -> #result {
-            let __tembra_call = super::__tembra_import::current();
+        pub async fn #name(#receiver #(#parameters),*) -> ::core::result::Result<#result, ::#facade::ContextError> {
+            let __tembra_call = super::__tembra_import::current()?;
+            let __tembra_reference = #reference;
             let mut __tembra_payload = ::#facade::portable::Payload::data(::#facade::serde_json::Value::Null);
             let __tembra_arguments = (|| -> ::core::result::Result<::#facade::serde_json::Value, ::std::string::String> {
                 ::core::result::Result::Ok(::#facade::serde_json::Value::Array(::std::vec![#(#encoded?),*]))
@@ -143,7 +144,7 @@ fn function(import: &Import<'_>, function: &Function, analysis: &Analysis) -> To
             let __tembra_answered = async {
                 let __tembra_arguments = __tembra_arguments.map_err(|message| ::#facade::Error::invalid(::#facade::core::Reason::Arguments, message))?;
                 let __tembra_input = __tembra_payload.map_value(|_| ::core::result::Result::Ok(__tembra_arguments))?;
-                let __tembra_delivered = __tembra_call.issue(#reference.issue_portable::<_, ::#facade::portable::Delivered>(&__tembra_call.context, #wit_name, __tembra_input)).await?;
+                let __tembra_delivered = __tembra_call.issue(__tembra_reference.issue_portable::<_, ::#facade::portable::Delivered>(&__tembra_call.context, #wit_name, __tembra_input)).await?;
                 if !__tembra_delivered.streams.is_empty() {
                     return ::core::result::Result::Err(::#facade::Error::invalid(::#facade::core::Reason::Result, "unexpected stream result"));
                 }
@@ -155,7 +156,7 @@ fn function(import: &Import<'_>, function: &Function, analysis: &Analysis) -> To
                 }
                 ::core::result::Result::Ok(__tembra_decoded)
             }.await;
-            __tembra_call.answer(__tembra_answered).await
+            ::core::result::Result::Ok(__tembra_call.answer(__tembra_answered).await)
         }
     }
 }

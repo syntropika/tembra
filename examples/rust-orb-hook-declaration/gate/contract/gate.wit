@@ -19,6 +19,7 @@ interface admissions {
 }
 
 world gate {
+  import tembra:guest/context@1.0.0;
   import guard;
   export guard;
   export admissions;

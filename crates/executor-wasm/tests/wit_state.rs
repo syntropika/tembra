@@ -24,7 +24,7 @@ fn artifact(bytes: &[u8]) -> Vec<u8> {
 fn reference(pool: &mut LocalPool, host: &Host, name: &str, key: &str) -> Rc<Reference> {
     let reference = Rc::new(
         host.get(
-            &format!("{name}::example:typed-state/ledger@1.0.0"),
+            &format!("{name}::example:wit-state/ledger@1.0.0"),
             vec![key.into()],
             "host",
         )
@@ -54,10 +54,10 @@ fn call(
 }
 
 #[test]
-#[ignore = "requires TEMBRA_WASM_ORB_TYPED_STATE"]
-fn native_and_compiled_typed_state_keep_exact_values_for_the_same_operations() {
-    let path = std::env::var_os("TEMBRA_WASM_ORB_TYPED_STATE")
-        .expect("TEMBRA_WASM_ORB_TYPED_STATE is required");
+#[ignore = "requires TEMBRA_WASM_ORB_WIT_STATE"]
+fn native_and_compiled_wit_state_keep_exact_values_for_the_same_operations() {
+    let path = std::env::var_os("TEMBRA_WASM_ORB_WIT_STATE")
+        .expect("TEMBRA_WASM_ORB_WIT_STATE is required");
     let bytes = std::fs::read(path).unwrap();
     let artifact = artifact(&bytes);
     let engine = Engine::new(Limits::default()).unwrap();
@@ -84,6 +84,17 @@ fn native_and_compiled_typed_state_keep_exact_values_for_the_same_operations() {
         call(&mut pool, &host, &other, "sparse", json!([0, 77]))["val"],
         other_expected,
     );
+    for reference in [&native, &compiled] {
+        assert_eq!(
+            call(&mut pool, &host, reference, "update-error", json!([true])),
+            json!(["invalid", "state"]),
+        );
+        assert_eq!(
+            call(&mut pool, &host, reference, "update-error", json!([false])),
+            json!(["invalid", "state_validation"]),
+        );
+        assert_eq!(reference.state_snapshot().unwrap().0.revision, 0);
+    }
     for (method, arguments) in [
         ("read", json!([])),
         ("set-bounds", json!([])),

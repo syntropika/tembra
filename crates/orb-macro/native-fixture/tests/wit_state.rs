@@ -1,4 +1,4 @@
-//! Typed state keeps the same exact values in methods, observers and RPC snapshots.
+//! WIT state keeps the same exact values in methods, observers and RPC snapshots.
 use futures::{FutureExt, executor::LocalPool};
 use serde_json::{Value, json};
 use std::{cell::RefCell, rc::Rc};
@@ -8,7 +8,7 @@ use tembra::{
 };
 use tembra_orb_native_fixture::typed::{self, ledger::Book};
 
-const LEDGER: &str = "calculator::example:typed-state/ledger@1.0.0";
+const LEDGER: &str = "calculator::example:wit-state/ledger@1.0.0";
 
 fn ledger(pool: &mut LocalPool, host: &Host, key: &str) -> Rc<Reference> {
     let reference = Rc::new(host.get(LEDGER, vec![key.into()], "host").unwrap());

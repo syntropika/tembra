@@ -25,6 +25,7 @@ package example:gate@1.0.0 {
     admit: async func(value: s32) -> admission;
   }
   world gate {
+    import tembra:guest/context@1.0.0;
     import guard;
 
     export guard;

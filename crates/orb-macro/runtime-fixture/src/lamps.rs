@@ -3,7 +3,8 @@ use alloc::string::String;
 /// Note what a lamp went through, in the host's log: the module's `context` serves a resource's
 /// functions, as a component and natively, where the host reads the records through `Host::on_log`.
 fn note(event: String) {
-    lamps::context::log(lamps::context::Level::Info, &event);
+    lamps::context::log(lamps::context::Level::Info, &event)
+        .expect("an admitted callback has context");
 }
 
 /// A lamp, a resource of the Orb's root at version 1, whose `#[open]` and `#[close]` functions note

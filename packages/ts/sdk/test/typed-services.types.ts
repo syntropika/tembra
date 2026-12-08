@@ -3,6 +3,7 @@ import {
   orb,
   type Context,
   type Declaration,
+  type DynamicReference,
   type Readable,
   type ReferenceBase,
   type ServiceDefinition,
@@ -82,9 +83,9 @@ export type MethodAssertions = [
   Assert<Equal<ReturnType<ServiceReference<typeof Accounts>["current"]>, Promise<number>>>,
   Assert<Equal<ReturnType<ServiceReference<typeof Accounts>["add"]>, Promise<number>>>,
   Assert<Equal<ReturnType<ServiceReference<typeof Accounts>["greet"]>, Promise<string>>>,
-  Assert<Equal<ServiceReference<typeof HiddenState>["state"], Readable<unknown>>>,
-  Assert<Equal<ServiceReference<typeof NoState>["state"], Readable<unknown>>>,
-  Assert<Equal<keyof ServiceReference<typeof ReservedMethods>, keyof StatefulReference | "read">>,
+  Assert<Equal<keyof ServiceReference<typeof HiddenState>, keyof ReferenceBase>>,
+  Assert<Equal<keyof ServiceReference<typeof NoState>, keyof ReferenceBase | "read">>,
+  Assert<Equal<keyof ServiceReference<typeof ReservedMethods>, keyof ReferenceBase | "read">>,
   Assert<
     Equal<
       Awaited<ServiceReference<typeof ReservedMethods>>,
@@ -100,6 +101,14 @@ export function observeClient<T>(
   listener: (value: Readonly<T>) => void,
 ): (() => void) | undefined {
   if ("state" in client.reference) return client.reference.state.subscribe(listener);
+}
+
+/** Narrow an acquired reference before observing its state. */
+export function observeDynamic(reference: DynamicReference, listener: (value: unknown) => void) {
+  if ("state" in reference) {
+    const state: Readable<unknown> = reference.state;
+    return state.subscribe(listener);
+  }
 }
 
 /** Compile-only calls: importing this fixture never acquires or invokes a reference. */
@@ -149,8 +158,14 @@ export async function checkTypedServices(host: Host, self: Declaration, ctx: Con
   const wrongAmount: string = account.state.value.amount;
   // @ts-expect-error Directly returned state preserves field types.
   const wrongEnabled: number = direct.state.value.enabled;
+  const dynamic = await host.get("none", "main");
+  // @ts-expect-error Dynamic references must be narrowed before reading their state.
+  void dynamic.state.value;
+  const stateless = await host.get(NoState, "main");
+  // @ts-expect-error A stateless service has no state property.
+  void stateless.state;
   const hidden = await host.get(HiddenState, "main");
-  // @ts-expect-error Unreturned state is unknown rather than any.
+  // @ts-expect-error State inference requires a returned handle.
   const hiddenValue: number = hidden.state.value.hidden;
   // @ts-expect-error Captured references retain the original method argument types.
   captured.greet(7);

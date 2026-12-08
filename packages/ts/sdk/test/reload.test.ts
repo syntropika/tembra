@@ -1,3 +1,4 @@
+import { observedState } from "./state-reference.ts";
 import { expect, spyOn, test } from "bun:test";
 import { createHost } from "../src/node.ts";
 import { orb } from "../src/orb.ts";
@@ -474,7 +475,7 @@ test("a replacement can introduce state without exposing the candidate early", a
       },
     }),
   ]);
-  expect(reference.state.value.value).toBe(42);
+  expect(observedState<{ value: number; count: number }>(reference).value.value).toBe(42);
   expect(await reference.read()).toBe(42);
   reference.release();
   await host.close();
@@ -879,12 +880,16 @@ for (const commit of [false, true])
     await host.install(definition(1));
     const reference = await host.get("item", "main");
     let computations = 0;
-    const early = reference.state.select<number>((value) => {
-      computations++;
-      return value.count;
-    });
+    const early = observedState<{ value: number; count: number }>(reference).select<number>(
+      (value) => {
+        computations++;
+        return value.count;
+      },
+    );
     const prepared = await host.prepare([definition(2)]);
-    const late = reference.state.select<number>((value) => value.count);
+    const late = observedState<{ value: number; count: number }>(reference).select<number>(
+      (value) => value.count,
+    );
     const child = early.select((value) => value * 2);
     const seen: number[] = [];
     late.subscribe((value) => seen.push(value));

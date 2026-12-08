@@ -1,3 +1,5 @@
+import { TembraError } from "../error.ts";
+import { Errors } from "../errors.ts";
 import type { DynamicReference, ReferenceBase } from "../authoring/types.ts";
 import type { Readable } from "../state.ts";
 import type { WitDecoder } from "./wit-values.ts";
@@ -68,7 +70,10 @@ export function witReference(reference: DynamicReference, decode?: WitDecoder): 
     enumerable: true,
     /** Validate every snapshot using the declared WIT type. */
     get() {
-      return (state ??= mapState(reference.state, (value) => decode(value, "state")));
+      if (state) return state;
+      const source = reference.state;
+      if (!source) throw new TembraError(Errors.Invalid.State, "Service does not expose state");
+      return (state = mapState(source, (value) => decode(value, "state")));
     },
   });
 }

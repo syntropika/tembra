@@ -303,6 +303,9 @@ export class RemoteHost {
     };
     const peer = this;
     const reference = new Proxy(target, {
+      /** Report whether the server supplied observable state when the reference was acquired. */
+      has: (target, property) =>
+        property === "state" ? state !== undefined : Reflect.has(target, property),
       /** Expose only methods included in the acquired remote contract. */
       get: (target, property, receiver) => {
         if (property === "then") return undefined;

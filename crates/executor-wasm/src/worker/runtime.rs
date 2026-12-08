@@ -323,6 +323,7 @@ pub(super) fn request(
         .as_ref()
         .ok_or("no active invocation")?
         .try_send(Event::Host {
+            coded: false,
             id,
             packet,
             asynchronous,

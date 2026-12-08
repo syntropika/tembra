@@ -26,7 +26,7 @@ mod archive {
                         amount: 1,
                     });
                 })
-                .map_or(0, |kept| kept.entries.len() as u32)
+                .and_then(|()| Kept::read()).map_or(0, |kept| kept.entries.len() as u32)
             }
         }
     }

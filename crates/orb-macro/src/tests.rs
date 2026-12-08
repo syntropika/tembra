@@ -272,7 +272,7 @@ fn the_crate_option_names_the_facade_dependency() {
         "runtime_path : \"::sdk::__wit_bindgen::rt\"",
         "bitflags_path : \"::sdk::__wit_bindgen::rt::bitflags\"",
         ":: sdk :: __host !",
-        ":: sdk :: __guest ! { pub use self :: tembra :: guest :: context ; }",
+        ":: sdk :: __guest ! { # [doc = r\" The principal, address, cancellation and diagnostics of the current callback.\"] pub mod context",
         "exports :: example :: counter :: state_counter_init",
     ] {
         assert!(renamed.contains(expected), "{expected}\n{renamed}");
@@ -510,7 +510,10 @@ fn the_context_option_imports_the_kernel_interface() {
             _ => None,
         })
         .collect();
-    assert_eq!(guest, ["pub use self :: tembra :: guest :: context ;"]);
+    assert_eq!(guest.len(), 1);
+    assert!(guest[0].contains("pub mod context"));
+    assert!(guest[0].contains("bindings :: principal () . map_err (refused)"));
+    assert!(guest[0].contains(":: tembra :: ContextError :: Outside"));
     let plain = expanded(PACKAGE, &ledger("#[service]"));
     assert!(!wit(&plain).contains("context"));
     assert!(!tokens(&plain).contains("__guest"));
@@ -664,7 +667,7 @@ fn a_state_json_cannot_hold_is_never_stored() {
     );
     let generated = tokens(&module);
     for expected in [
-        "typed state cannot store NaN or infinite floats",
+        "state cannot store NaN or infinite floats",
         "is_finite",
         "number == 0.0",
         "__tembra_state_counter_encode",
@@ -1403,7 +1406,7 @@ fn an_import_enters_the_world_and_is_reexported() {
     .unwrap_or_else(|error| panic!("{error}"));
     assert!(
         wit(&module)
-            .contains("world book {\n  import example:ledger/book@1.0.0;\n  export ledger;\n}"),
+            .contains("world book {\n  import tembra:guest/context@1.0.0;\n  import example:ledger/book@1.0.0;\n  export ledger;\n}"),
         "{}",
         wit(&module)
     );
@@ -1784,6 +1787,17 @@ fn resolved(module: &ItemMod) -> String {
 /// Check that `text`, a derived WIT, resolves after the packages `resolve` holds, as the bindings
 /// read it.
 pub(crate) fn resolved_with(mut resolve: wit_parser::Resolve, text: &str) {
+    if text.contains(tembra_contracts::guest::CONTEXT)
+        && !text.contains("package tembra:guest@1.0.0 {")
+        && !resolve
+            .packages
+            .iter()
+            .any(|(_, package)| package.name.to_string() == "tembra:guest@1.0.0")
+    {
+        resolve
+            .push_str("guest.wit", tembra_contracts::guest::SOURCE)
+            .unwrap();
+    }
     resolve
         .push_str("orb.wit", text)
         .unwrap_or_else(|error| panic!("{error:#}\n{text}"));
@@ -2453,15 +2467,13 @@ fn a_derived_function_takes_an_imported_handle() {
         "    append: func(more: option<builder>) -> u32;\n",
         "  finish: func(builder: builder) -> string;\n",
         "  count: func(builders: list<builder>, odd: ab) -> u32;\n",
-        "world speller {\n  import example:text/texts@1.0.0;\n  export spelling;\n}\n",
+        "world speller {\n  import tembra:guest/context@1.0.0;\n  import example:text/texts@1.0.0;\n  export spelling;\n}\n",
     ] {
         assert!(text.contains(expected), "{expected}\n{text}");
     }
     let mut resolve = wit_parser::Resolve::default();
     resolve.push_dir(&dir).unwrap();
-    resolve
-        .push_str("orb.wit", &text)
-        .unwrap_or_else(|error| panic!("{error:#}\n{text}"));
+    resolved_with(resolve, &text);
     let generated = tokens(&module);
     for expected in [
         "fn finish (builder : super :: example :: text :: texts :: Builder) -> String { Spelling :: finish (:: core :: convert :: Into :: into (builder)) }",
@@ -4285,9 +4297,8 @@ fn a_converted_type_carries_its_resources_and_reaches_a_derived_hook() {
             "impl :: core :: convert :: From < {import} :: Decision > for Decision {{ fn from (value : {import} :: Decision) -> Self {{ Self {{ verdict : {into} (value . verdict) }} }} }}"
         ),
         format!("fn apply (_input : {export} :: Decision) -> {export} :: Decision {{"),
-        format!(
-            "pub async fn run (input : Decision) -> Decision {{ let input : {import} :: Decision = {into} (input) ; let answer = {import} :: apply (& input) ; {into} (answer) }}"
-        ),
+        format!("let input : {import} :: Decision = {into} (input) ;"),
+        format!("let answer = {import} :: apply (& input) ; {into} (answer)"),
     ] {
         assert!(generated.contains(&expected), "{expected}\n{generated}");
     }
@@ -4697,7 +4708,7 @@ fn a_declared_hook_is_derived_from_its_input() {
     let module = expanded("example:gate@1.0.0", GATE);
     assert_eq!(
         wit(&module),
-        "package example:gate@1.0.0;\n\n/// Each contributor may change the admission or block it.\ninterface guard {\n  /// One admission.\n  record admission {\n    value: s32,\n    blocked: bool,\n  }\n  apply: func(input: admission) -> admission;\n}\n\ninterface admissions {\n  use guard.{admission};\n  admit: async func(value: s32) -> admission;\n}\n\nworld gate {\n  import guard;\n  export guard;\n  export admissions;\n}\n"
+        "package example:gate@1.0.0;\n\n/// Each contributor may change the admission or block it.\ninterface guard {\n  /// One admission.\n  record admission {\n    value: s32,\n    blocked: bool,\n  }\n  apply: func(input: admission) -> admission;\n}\n\ninterface admissions {\n  use guard.{admission};\n  admit: async func(value: s32) -> admission;\n}\n\nworld gate {\n  import tembra:guest/context@1.0.0;\n  import guard;\n  export guard;\n  export admissions;\n}\n"
     );
     assert_eq!(
         manifest(&module).as_deref(),
@@ -4708,7 +4719,7 @@ fn a_declared_hook_is_derived_from_its_input() {
     let generated = tokens(&module);
     for expected in [
         "pub struct Admission { pub value : i32 , pub blocked : bool }",
-        "pub async fn run (input : Admission) -> Admission",
+        "pub async fn run (input : Admission) -> :: core :: result :: Result < Admission , :: tembra :: ContextError >",
         "let input : self :: example :: gate :: guard :: Admission = :: core :: convert :: Into :: into (input) ;",
         "let answer = self :: example :: gate :: guard :: apply (input) ;",
         "impl :: core :: convert :: From < Admission > for exports :: example :: gate :: guard :: Admission",
@@ -4831,7 +4842,7 @@ fn a_derived_hook_follows_its_composition() {
         wit(&series)
     );
     assert!(
-        tokens(&series).contains("pub async fn run (input : Admission) {"),
+        tokens(&series).contains("pub async fn run (input : Admission) -> :: core :: result :: Result < () , :: tembra :: ContextError > {"),
         "{}",
         tokens(&series)
     );
@@ -4846,7 +4857,7 @@ fn a_derived_hook_follows_its_composition() {
     );
     assert!(
         tokens(&bail).contains(
-            "pub async fn run (input : Admission) -> :: core :: option :: Option < Admission >"
+            "pub async fn run (input : Admission) -> :: core :: result :: Result < :: core :: option :: Option < Admission > , :: tembra :: ContextError >"
         ),
         "{}",
         tokens(&bail)
@@ -5025,7 +5036,7 @@ fn a_declared_hook_may_name_a_consumed_interface() {
         .unwrap_or_else(|error| panic!("{error}"));
     assert!(
         wit(&module).contains(
-            "world gate {\n  import example:admission/guard@1.0.0;\n  export example:admission/guard@1.0.0;\n  export admissions;\n}"
+            "world gate {\n  import tembra:guest/context@1.0.0;\n  import example:admission/guard@1.0.0;\n  export example:admission/guard@1.0.0;\n  export admissions;\n}"
         ),
         "{}",
         wit(&module)
@@ -5036,7 +5047,7 @@ fn a_declared_hook_may_name_a_consumed_interface() {
         "{generated}"
     );
     assert!(
-        generated.contains("pub async fn run (input : exports :: example :: admission :: guard :: Admission) -> exports :: example :: admission :: guard :: Admission"),
+        generated.contains("pub async fn run (input : exports :: example :: admission :: guard :: Admission) -> :: core :: result :: Result < exports :: example :: admission :: guard :: Admission , :: tembra :: ContextError >"),
         "{generated}"
     );
     for expected in [
@@ -5138,7 +5149,7 @@ fn run_borrows_an_input_that_holds_a_string_or_a_list() {
     };
     let plain = consumed_run("plain", "record admission { value: s32, blocked: bool }");
     assert!(
-        plain.contains("{ __tembra_declared :: example :: admission :: guard :: apply (input) }"),
+        plain.contains(":: core :: result :: Result :: Ok (__tembra_declared :: example :: admission :: guard :: apply (input))"),
         "{plain}"
     );
     let noted = consumed_run(
@@ -5146,7 +5157,7 @@ fn run_borrows_an_input_that_holds_a_string_or_a_list() {
         "record admission { value: s32, blocked: bool, notes: list<string> }",
     );
     assert!(
-        noted.contains("{ __tembra_declared :: example :: admission :: guard :: apply (& input) }"),
+        noted.contains(":: core :: result :: Result :: Ok (__tembra_declared :: example :: admission :: guard :: apply (& input))"),
         "{noted}"
     );
 }
@@ -5237,7 +5248,7 @@ fn a_waterfall_result_is_its_input_type_through_aliases() {
     )
     .unwrap_or_else(|error| panic!("{error}"));
     assert!(
-        tokens(&module).contains("pub async fn run (input : exports :: example :: admission :: guard :: Admission) -> exports :: example :: admission :: guard :: Out"),
+        tokens(&module).contains("pub async fn run (input : exports :: example :: admission :: guard :: Admission) -> :: core :: result :: Result < exports :: example :: admission :: guard :: Out , :: tembra :: ContextError >"),
         "{}",
         tokens(&module)
     );
@@ -6718,7 +6729,7 @@ fn generated_code_names_prelude_items_by_their_paths() {
         "fn check (amount : i64) -> :: core :: result :: Result < i64 , __tembra_alloc :: string :: String >",
         ":: core :: result :: Result :: Ok (item) => :: core :: result :: Result :: Ok (:: core :: convert :: Into :: into (item))",
         "fn validate (value :",
-        "pub fn update (change : impl :: core :: ops :: FnOnce (& mut Self) ,) -> :: core :: result :: Result < Self , :: tembra :: StateError >",
+        "pub fn update (change : impl :: core :: ops :: FnOnce (& mut Self) ,) -> :: core :: result :: Result < () , :: tembra :: StateError >",
         "if let :: core :: option :: Option :: Some (value) = __TEMBRA_RESOURCE_COUNTS . close ()",
     ] {
         assert!(generated.contains(expected), "{expected}\n{generated}");
@@ -6754,7 +6765,7 @@ fn the_native_side_generates_orb_from_the_manifest_and_the_services() {
     }
     for expected in [
         "impl super :: __TembraRegistry < 1 > { # [doc = \" The service `Ledger` of the native Orb named `orb`, as `orb()` registers it.\"] pub (crate) fn __tembra_service_ledger (orb : & str) -> :: tembra :: Service < () > { const __TEMBRA_CODEC_COUNT : :: tembra :: Codec < () , u32 > = :: tembra :: Codec { decode : | value | {",
-        "} ; :: tembra :: Service :: new (:: std :: format ! (\"{}::{}\" , orb , \"example:book/ledger@1.0.0\") , | _ | { :: core :: result :: Result :: Ok (()) }) . signature (:: core :: option :: Option :: Some (:: std :: string :: String :: from (super :: __TEMBRA_SIGNATURE_LEDGER))) . contract (\"example:book/ledger@1.0.0\" , super :: __TEMBRA_CONTRACT) . method_with (\"count\" , | _ , __tembra_context : :: tembra :: Context , () : () | async move { __tembra_context . check () ? ; :: core :: result :: Result :: Ok (Ledger :: count ()) } , __TEMBRA_CODEC_COUNT ,) }",
+        "} ; :: tembra :: Service :: new (:: std :: format ! (\"{}::{}\" , orb , \"example:book/ledger@1.0.0\") , { move | _ : :: tembra :: Declaration | { let __tembra_built = () ; :: core :: result :: Result :: Ok (__tembra_built) } }) . signature (:: core :: option :: Option :: Some (:: std :: string :: String :: from (super :: __TEMBRA_SIGNATURE_LEDGER))) . contract (\"example:book/ledger@1.0.0\" , super :: __TEMBRA_CONTRACT) . method_with (\"count\" , | _ , __tembra_context : :: tembra :: Context , () : () | async move { __tembra_context . check () ? ; :: core :: result :: Result :: Ok (Ledger :: count ()) } , __TEMBRA_CODEC_COUNT ,) }",
     ] {
         assert!(ledger.contains(expected), "{expected}\n{ledger}");
     }
@@ -7282,11 +7293,11 @@ fn the_native_context_reads_the_call_each_method_runs_for() {
         "pub mod context { pub use super :: tembra :: guest :: context :: { Address , Level } ;",
         "pub (crate) fn __scoped < F : :: core :: future :: Future > (context : :: tembra :: Context , future : F ,) -> impl :: core :: future :: Future < Output = F :: Output > {",
         "let principal = context . principal () . unwrap_or_default () ;",
-        "pub fn object () -> Address {",
-        "pub fn principal () -> :: std :: string :: String { current () . principal . clone () }",
-        "pub fn cancelled () -> bool { current () . context . signal () . is_cancelled () }",
-        "pub fn cancel () {",
-        "pub fn log (level : Level , message : & str) {",
+        "pub fn object () -> :: core :: result :: Result < Address , :: tembra :: ContextError > {",
+        "pub fn principal () -> :: core :: result :: Result < :: std :: string :: String , :: tembra :: ContextError >",
+        "current () ? . context . signal () . is_cancelled ()",
+        "pub fn cancel () -> :: core :: result :: Result < () , :: tembra :: ContextError >",
+        "pub fn log (level : Level , message : & str) -> :: core :: result :: Result < () , :: tembra :: ContextError >",
     ] {
         assert!(root.contains(expected), "{expected}\n{root}");
     }
@@ -7590,7 +7601,7 @@ fn a_service_with_only_a_resource_has_a_signature() {
     );
     let native = native(&module, &["sessions"]);
     assert!(
-        native.contains("__tembra_resource_session (:: tembra :: Service :: new (:: std :: format ! (\"{}::{}\" , orb , \"example:desk/sessions@1.0.0\") , move | declaration | Sessions :: create (& inputs , & declaration)) . signature (:: core :: option :: Option :: Some (:: std :: string :: String :: from (super :: __TEMBRA_SIGNATURE_SESSIONS))) . contract (\"example:desk/sessions@1.0.0\" , super :: __TEMBRA_CONTRACT))"),
+        native.contains("__tembra_resource_session (:: tembra :: Service :: new (:: std :: format ! (\"{}::{}\" , orb , \"example:desk/sessions@1.0.0\") , { move | declaration : :: tembra :: Declaration | { let __tembra_built = Sessions :: create (& inputs , & declaration) ? ; :: core :: result :: Result :: Ok (__tembra_built) } }) . signature (:: core :: option :: Option :: Some (:: std :: string :: String :: from (super :: __TEMBRA_SIGNATURE_SESSIONS))) . contract (\"example:desk/sessions@1.0.0\" , super :: __TEMBRA_CONTRACT))"),
         "{native}"
     );
 }
@@ -7786,9 +7797,9 @@ fn the_factory_of_its_service_declares_a_state_natively() {
         "pub (crate) fn scoped < F : :: core :: future :: Future > (context : :: core :: option :: Option < :: tembra :: Context > , future : F ,) -> impl :: core :: future :: Future < Output = F :: Output > {",
         "pub (crate) fn outside < T > (run : impl :: core :: ops :: FnOnce () -> T) -> T {",
         "pub fn read < T : :: tembra :: WitState > () -> :: core :: result :: Result < T , :: tembra :: StateError > {",
-        "pub fn update < T : :: tembra :: WitState > (change : impl :: core :: ops :: FnOnce (& mut T) ,) -> :: core :: result :: Result < T , :: tembra :: StateError > {",
+        "pub fn update < T : :: tembra :: WitState > (change : impl :: core :: ops :: FnOnce (& mut T) ,) -> :: core :: result :: Result < () , :: tembra :: StateError > {",
         "let state = context . state :: < T > () . map_err (| _ | :: tembra :: StateError :: Outside) ? ;",
-        "state . update (& context , change) . map_err (refused) ? ;",
+        "state . update (& context , change) . map (| _ | ()) . map_err (refused)",
     ] {
         assert!(state.contains(expected), "{expected}\n{state}");
     }
@@ -8156,9 +8167,9 @@ fn synchronous_functions_are_awaitable_imports_plainly_and_by_key() {
         assert!(root.contains("pub struct Providers"), "{root}");
         assert!(
             root.contains(if keyed {
-                "pub async fn now (& self ,) -> u64"
+                "pub async fn now (& self ,) -> :: core :: result :: Result < u64 , :: tembra :: ContextError >"
             } else {
-                "pub async fn now () -> u64"
+                "pub async fn now () -> :: core :: result :: Result < u64 , :: tembra :: ContextError >"
             }),
             "{root}"
         );
@@ -8281,9 +8292,10 @@ fn an_import_of_async_functions_is_served_natively() {
         "pub struct Providers { # [doc = \" The Orb answering the import of `example:pace/clock@1.0.0`, at its `main` object.\"] pub clock : :: tembra :: Provider , }",
         "let requirement = entry (& mut requirements , & providers . clock) ? ; let service = :: std :: format ! (\"{}::{}\" , providers . clock . name , \"example:pace/clock@1.0.0\") ;",
         "pub mod clock { pub use super :: example :: pace :: clock :: Tick ;",
-        "# [doc = \" Wait until `value` and return it.\"] pub async fn wait (value : u64) -> u64 { let __tembra_call = super :: __tembra_import :: current () ;",
-        "pub async fn last (labels : :: std :: vec :: Vec < :: std :: string :: String >) -> :: core :: option :: Option < super :: example :: pace :: clock :: Tick > {",
-        ". issue (__tembra_call . imports . clock . reference () . issue_portable :: < _ , :: tembra :: portable :: Delivered > (& __tembra_call . context , \"last\" , __tembra_input))",
+        "# [doc = \" Wait until `value` and return it.\"] pub async fn wait (value : u64) -> :: core :: result :: Result < u64 , :: tembra :: ContextError > { let __tembra_call = super :: __tembra_import :: current () ? ;",
+        "pub async fn last (labels : :: std :: vec :: Vec < :: std :: string :: String >) -> :: core :: result :: Result < :: core :: option :: Option < super :: example :: pace :: clock :: Tick > , :: tembra :: ContextError > {",
+        "let __tembra_reference = __tembra_call . imports . clock . reference () ? ;",
+        ". issue (__tembra_reference . issue_portable :: < _ , :: tembra :: portable :: Delivered > (& __tembra_call . context , \"last\" , __tembra_input))",
         "impl __TembraBoundary for self :: example :: pace :: clock :: Tick {",
     ] {
         assert!(root.contains(expected), "{expected}\n{root}");
@@ -8884,9 +8896,11 @@ fn free_json_and_a_newtype_cross_beside_a_resource_and_into_a_derived_hook() {
         "impl __TembraImportNewtype for Code { type Import = String ;".to_owned(),
         "fn __tembra_into_import (self) -> Self :: Import { :: core :: convert :: Into :: into (self . 0) } }".to_owned(),
         "fn apply (_input : exports :: example :: book :: audit :: Event) -> :: core :: option :: Option < exports :: example :: book :: audit :: Event > {".to_owned(),
-        format!("pub async fn run (input : Event) -> :: core :: option :: Option < Event > {{ let input : {import} :: Event = {into} (input) ; let answer = {import} :: apply (& input) ; answer . map (| item | {into} (item)) }}"),
+        format!("let input : {import} :: Event = {into} (input) ;"),
+        format!("let answer = {import} :: apply (& input) ; answer . map (| item | {into} (item))"),
         "fn apply (_input : < Code as __TembraNewtype > :: Bindings) -> < Code as __TembraNewtype > :: Bindings {".to_owned(),
-        "pub async fn run (input : Code) -> Code { let input : < Code as __TembraImportNewtype > :: Import = < Code as __TembraImportNewtype > :: __tembra_into_import (input) ; let answer = self :: example :: book :: coded :: apply (& input) ; < Code as __TembraImportNewtype > :: __tembra_from_import (answer) }".to_owned(),
+        "let input : < Code as __TembraImportNewtype > :: Import = < Code as __TembraImportNewtype > :: __tembra_into_import (input) ;".to_owned(),
+        "let answer = self :: example :: book :: coded :: apply (& input) ; < Code as __TembraImportNewtype > :: __tembra_from_import (answer)".to_owned(),
     ] {
         assert!(generated.contains(&expected), "{expected}\n{generated}");
     }
@@ -9178,7 +9192,7 @@ fn a_service_with_a_create_is_built_by_it() {
     let ledger = native(&module, &["ledger"]);
     for expected in [
         "pub (crate) fn __tembra_service_ledger (orb : & str , inputs : & :: std :: rc :: Rc < super :: Inputs >) -> :: tembra :: Service < Ledger > { const __TEMBRA_CODEC_COUNT :",
-        "} ; let inputs = :: std :: rc :: Rc :: clone (inputs) ; :: tembra :: Service :: new (:: std :: format ! (\"{}::{}\" , orb , \"example:book/ledger@1.0.0\") , move | declaration | Ledger :: create (& inputs , & declaration))",
+        "} ; let inputs = :: std :: rc :: Rc :: clone (inputs) ; :: tembra :: Service :: new (:: std :: format ! (\"{}::{}\" , orb , \"example:book/ledger@1.0.0\") , { move | declaration : :: tembra :: Declaration | { let __tembra_built = Ledger :: create (& inputs , & declaration) ? ; :: core :: result :: Result :: Ok (__tembra_built) } })",
         ". method_with (\"count\" , | __tembra_self : :: std :: rc :: Rc < Ledger > , __tembra_context : :: tembra :: Context , () : () | async move { __tembra_context . check () ? ; :: core :: result :: Result :: Ok (Ledger :: count (& * __tembra_self)) } , __TEMBRA_CODEC_COUNT ,)",
         ":: core :: result :: Result :: Ok (Ledger :: total (& * __tembra_self , extra) . await)",
         ". method_with (\"zero\" , | _ , __tembra_context : :: tembra :: Context , () : () | async move { __tembra_context . check () ? ; :: core :: result :: Result :: Ok (Ledger :: zero ()) } , __TEMBRA_CODEC_ZERO ,)",
@@ -9188,7 +9202,7 @@ fn a_service_with_a_create_is_built_by_it() {
     let plain = native(&module, &["plain"]);
     for expected in [
         "pub (crate) fn __tembra_service_plain (orb : & str) -> :: tembra :: Service < () > { const __TEMBRA_CODEC_ONE :",
-        "} ; :: tembra :: Service :: new (:: std :: format ! (\"{}::{}\" , orb , \"example:book/plain@1.0.0\") , | _ | { :: core :: result :: Result :: Ok (()) })",
+        "} ; :: tembra :: Service :: new (:: std :: format ! (\"{}::{}\" , orb , \"example:book/plain@1.0.0\") , { move | _ : :: tembra :: Declaration | { let __tembra_built = () ; :: core :: result :: Result :: Ok (__tembra_built) } })",
     ] {
         assert!(plain.contains(expected), "{expected}\n{plain}");
     }
@@ -9261,12 +9275,6 @@ fn a_create_is_refused_when_ill_formed() {
         ),
         (
             format!(
-                "{inputs} pub mod ledger {{ #[service] pub struct Ledger; impl Ledger {{ #[create] async fn create(inputs: &Inputs, declaration: &Declaration) -> tembra::Result<Self> {{ todo!() }} pub fn count() -> u32 {{ 0 }} }} }}"
-            ),
-            "#[create] marks `fn(&Inputs, &Declaration) -> tembra::Result<Self>` of a #[service] struct",
-        ),
-        (
-            format!(
                 "{inputs} pub mod ledger {{ #[service] pub struct Ledger; impl Ledger {{ #[create] fn create(inputs: Inputs, declaration: &Declaration) -> tembra::Result<Self> {{ todo!() }} pub fn count() -> u32 {{ 0 }} }} }}"
             ),
             "#[create] marks `fn(&Inputs, &Declaration) -> tembra::Result<Self>` of a #[service] struct",
@@ -9326,7 +9334,7 @@ fn an_address_guard_refuses_another_key_or_principal() {
     let generated = native(&module, &["ledger"]);
     assert!(
         generated.contains(&format!(
-            ":: tembra :: Service :: new (:: std :: format ! (\"{{}}::{{}}\" , orb , \"example:book/ledger@1.0.0\") , | declaration | {{ let address = declaration . address () ? ; {key} :: core :: result :: Result :: Ok (()) }})"
+            ":: tembra :: Service :: new (:: std :: format ! (\"{{}}::{{}}\" , orb , \"example:book/ledger@1.0.0\") , {{ move | declaration : :: tembra :: Declaration | {{ let address = declaration . address () ? ; {key} let __tembra_built = () ; :: core :: result :: Result :: Ok (__tembra_built) }} }})"
         )),
         "{generated}"
     );
@@ -9337,7 +9345,7 @@ fn an_address_guard_refuses_another_key_or_principal() {
     let generated = native(&module, &["ledger"]);
     assert!(
         generated.contains(&format!(
-            "| declaration | {{ let address = declaration . address () ? ; {principal} :: core :: result :: Result :: Ok (()) }}"
+            "| declaration : :: tembra :: Declaration | {{ let address = declaration . address () ? ; {principal} let __tembra_built = () ; :: core :: result :: Result :: Ok (__tembra_built) }}"
         )),
         "{generated}"
     );
@@ -9365,7 +9373,7 @@ fn an_address_guard_refuses_another_key_or_principal() {
     let generated = native(&module, &["ledger"]);
     for expected in [
         format!(
-            "move | declaration | {{ let address = declaration . address () ? ; {key} {principal} Ledger :: create (& inputs , & declaration) }}"
+            "move | declaration : :: tembra :: Declaration | {{ let address = declaration . address () ? ; {key} {principal} let __tembra_built = Ledger :: create (& inputs , & declaration) ? ; :: core :: result :: Result :: Ok (__tembra_built) }}"
         ),
         ". lifetime (:: tembra :: core :: Lifetime :: Host , 0u32)".to_owned(),
     ] {
@@ -9763,7 +9771,7 @@ fn a_native_only_service_may_have_no_method() {
     let porter = native(&module, &["porter"]);
     assert!(
         porter.contains(
-            ":: tembra :: Service :: new (:: std :: format ! (\"{}::{}\" , orb , \"example:book/porter@1.0.0\") , move | declaration | Porter :: create (& inputs , & declaration)) }"
+            ":: tembra :: Service :: new (:: std :: format ! (\"{}::{}\" , orb , \"example:book/porter@1.0.0\") , { move | declaration : :: tembra :: Declaration | { let __tembra_built = Porter :: create (& inputs , & declaration) ? ; :: core :: result :: Result :: Ok (__tembra_built) } }) }"
         ),
         "{porter}"
     );
@@ -9898,7 +9906,7 @@ fn only_the_library_target_writes_the_contract() {
 
 /// A module that reads its consumed directory from every place the expansion reads it: an
 /// implemented interface and an imported one, a hook it contributes to, an interface imported by
-/// key, a type of an import in a derived signature, a local typed state, and a WASI import,
+/// key, a type of an import in a derived signature, a local WIT state, and a WASI import,
 /// which nests the bundled packages.
 /// The derived WIT is resolved as a contract once, which reads the directory as `cargo tembra
 /// build` reads it, for the checks of the signatures, of the roles and of the consumed copies of
@@ -10048,7 +10056,7 @@ interface counter {
 }
 
 /// A module whose expansion reads the bundled WASI packages in every place that reads them: a WASI
-/// import, which nests the packages it needs in the inline WIT, beside a local typed state.
+/// import, which nests the packages it needs in the inline WIT, beside a local WIT state.
 /// A test build counts a parse wherever the expansion reads the bundled packages.
 #[test]
 fn every_reader_of_the_bundled_packages_takes_them_parsed_once() {
@@ -10178,10 +10186,10 @@ fn resource_context_and_transport_results_are_explicitly_native_only() {
 
 /// State-only values derive their field and patch schema without author serialization traits.
 #[test]
-fn typed_state_has_explicit_optional_and_sparse_list_changes() {
+fn wit_state_has_explicit_optional_and_sparse_list_changes() {
     let module = expanded(
-        "example:typed-state@1.0.0",
-        "mod typed_state {
+        "example:wit-state@1.0.0",
+        "mod wit_state {
             pub mod counter {
                 #[state] #[derive(Default)]
                 pub struct Count { pub note: Option<u64>, pub entries: Vec<u64> }
@@ -10197,7 +10205,8 @@ fn typed_state_has_explicit_optional_and_sparse_list_changes() {
         "variant entries-change { keep, replace(list<u64>), update(list<entries-entry>) }",
         "record cursor { owner: u64, revision: u64 }",
         "variant commit { stored(cursor), retained(snapshot) }",
-        "variant refusal { outside, cancelled, unavailable(string) }",
+        "record failure { code: string, reason: string, message: string }",
+        "variant refusal { outside, cancelled, unavailable(failure) }",
         "current: func() -> result<cursor, refusal>;",
         "read: func() -> result<snapshot, refusal>;",
         "apply: func(expected: cursor, change: patch) -> result<commit, refusal>;",
@@ -10207,12 +10216,9 @@ fn typed_state_has_explicit_optional_and_sparse_list_changes() {
         assert!(text.contains(expected), "{expected}\n{text}");
     }
     let roles: serde_json::Value = serde_json::from_str(&manifest(&module).unwrap()).unwrap();
-    let state = &roles["states"]["example:typed-state/counter@1.0.0"];
-    assert_eq!(state["binding"], "example:typed-state/state-counter@1.0.0");
-    assert_eq!(
-        state["init"],
-        "example:typed-state/state-counter-init@1.0.0"
-    );
+    let state = &roles["states"]["example:wit-state/counter@1.0.0"];
+    assert_eq!(state["binding"], "example:wit-state/state-counter@1.0.0");
+    assert_eq!(state["init"], "example:wit-state/state-counter-init@1.0.0");
     assert_eq!(state["version"], 1);
     let generated = tokens(&module);
     for obsolete in ["DeserializeOwned", ":: serde :: Serialize", "storable"] {
@@ -10224,8 +10230,8 @@ fn typed_state_has_explicit_optional_and_sparse_list_changes() {
 #[test]
 fn serde_attributes_do_not_define_the_state_schema() {
     let module = expanded(
-        "example:typed-state@1.0.0",
-        "mod typed_state {
+        "example:wit-state@1.0.0",
+        "mod wit_state {
             #[derive(Default)] pub struct Detail { pub serial_number: u64 }
             pub mod counter {
                 use super::Detail;
@@ -10254,12 +10260,12 @@ fn serde_attributes_do_not_define_the_state_schema() {
 
 /// Unsupported or recursive state shapes fail while the macro derives their contract.
 #[test]
-fn typed_state_refuses_unrepresentable_shapes() {
+fn wit_state_refuses_unrepresentable_shapes() {
     for (field, message) in [
-        ("Vec<Count>", "typed state cannot contain recursive types"),
+        ("Vec<Count>", "WIT state cannot contain recursive types"),
         (
             "Option<Option<u64>>",
-            "typed state cannot contain nested options",
+            "WIT state cannot contain nested options",
         ),
         (
             "std::collections::BTreeMap<String, u64>",
@@ -10271,9 +10277,9 @@ fn typed_state_refuses_unrepresentable_shapes() {
         ("Box<u64>", "a state cannot hold a `Box`"),
     ] {
         let error = refused(
-            "example:typed-state@1.0.0",
+            "example:wit-state@1.0.0",
             &format!(
-                "mod typed_state {{ pub mod counter {{
+                "mod wit_state {{ pub mod counter {{
                 #[state] pub struct Count {{ pub value: {field} }}
                 #[service] pub struct Counter;
                 impl Counter {{ pub fn count() -> u32 {{ 0 }} }}
@@ -10286,7 +10292,7 @@ fn typed_state_refuses_unrepresentable_shapes() {
 
 /// WIT result values preserve their tags, optional payloads and empty result sides.
 #[test]
-fn typed_state_supports_result_payloads_and_unit_sides() {
+fn wit_state_supports_result_payloads_and_unit_sides() {
     for (field, expected) in [
         (
             "Result<Option<u64>, String>",
@@ -10297,9 +10303,9 @@ fn typed_state_supports_result_payloads_and_unit_sides() {
         ("Result<(), ()>", "outcome: result"),
     ] {
         let module = expanded(
-            "example:typed-state@1.0.0",
+            "example:wit-state@1.0.0",
             &format!(
-                "mod typed_state {{
+                "mod wit_state {{
             pub mod counter {{
                 #[state] pub struct State {{ pub outcome: {field} }}
                 #[service] pub struct Counter;
@@ -10321,7 +10327,7 @@ fn typed_state_supports_result_payloads_and_unit_sides() {
 
 /// Author validators see the canonical value once, after structural normalization.
 #[test]
-fn typed_state_validates_after_structural_encoding() {
+fn wit_state_validates_after_structural_encoding() {
     let module = expanded("example:counter@1.0.0", COUNTER);
     let generated = tokens(&module);
     let initial = generated
@@ -10345,10 +10351,10 @@ fn typed_state_validates_after_structural_encoding() {
         .expect("typed guest update");
     let encoded = guest
         .find(
-            "value . __tembra_state_to_mirror () . map_err (:: tembra :: StateError :: Refused) ?",
+            "value . __tembra_state_to_mirror () . map_err (| message | :: tembra :: StateError :: Refused {",
         )
         .expect("encode candidate");
-    let validated = guest.find("Self :: __tembra_state_from_mirror (proposed . clone ()) . __tembra_state_guest_validate () . map_err (:: tembra :: StateError :: Refused) ?").expect("validate canonical candidate");
+    let validated = guest.find("Self :: __tembra_state_from_mirror (proposed . clone ()) . __tembra_state_guest_validate () . map_err (| message | :: tembra :: StateError :: Refused {").expect("validate canonical candidate");
     let applied = guest.find("bindings :: apply").expect("apply typed patch");
     assert!(encoded < validated && validated < applied, "{guest}");
     assert_eq!(
@@ -10365,35 +10371,18 @@ fn typed_state_validates_after_structural_encoding() {
 
     let native = native(&module, &["__tembra_state"]);
     let update = native.split("pub fn update").nth(1).expect("native update");
-    assert!(update.contains("state . update (& context , change) . map_err (refused) ? ;"));
-    assert!(!update.contains("encode"), "{update}");
-    let refused = native
-        .split("fn refused (error : :: tembra :: Error) -> :: tembra :: StateError")
-        .nth(1)
-        .expect("native refusal mapping");
-    for expected in [
-        "if error . code == :: tembra :: core :: Code :: Cancelled { :: tembra :: StateError :: Cancelled }",
-        "error . reason == :: tembra :: core :: Reason :: StateValidation . as_str ()",
-        ":: tembra :: StateError :: Refused (error . message)",
-    ] {
-        assert!(refused.contains(expected), "{expected}\n{refused}");
-    }
-    let rule = generated
-        .split("impl :: tembra :: WitState for Count")
-        .nth(1)
-        .expect("native WIT state")
-        .split("fn validate (& self , _ : & :: tembra :: StateContract)")
-        .nth(1)
-        .expect("native rule");
     assert!(
-        rule.starts_with(" -> :: tembra :: Result < () > { self . validate () . map_err (| refusal | { :: tembra :: Error :: invalid (:: tembra :: core :: Reason :: StateValidation , refusal) }) }"),
-        "{rule}"
+        update.contains("state . update (& context , change) . map (| _ | ()) . map_err (refused)")
     );
+    assert!(!update.contains("encode"), "{update}");
+    assert!(native.contains(":: tembra :: StateError :: from_parts"));
+    assert!(guest.contains("reason : \"state\" . into ()"));
+    assert!(guest.contains("reason : \"state_validation\" . into ()"));
 }
 
 /// A schema-only state does not copy a full candidate to run an absent business rule.
 #[test]
-fn typed_state_without_a_rule_omits_validation_copies() {
+fn wit_state_without_a_rule_omits_validation_copies() {
     let module = expanded(
         "example:counter@1.0.0",
         "mod notebook {pub mod counter {#[state] pub struct Kept {pub rows: Vec<u64>} #[service] pub struct Counter; impl Counter {pub fn count()->u32 {0}}}}",

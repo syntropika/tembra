@@ -4,7 +4,8 @@ use alloc::string::String;
 /// resource's functions, as a component and natively, where the host reads the records through
 /// `Host::on_log`.
 fn note(event: String) {
-    cellar::context::log(cellar::context::Level::Info, &event);
+    cellar::context::log(cellar::context::Level::Info, &event)
+        .expect("an admitted callback has context");
 }
 
 /// Two resources of the Orb's root, the cache depending on the database: the kernel opens the
@@ -57,7 +58,7 @@ pub mod cellar {
         #[open]
         pub fn open() -> Db {
             // The context of a root resource's opener: the Orb's root, as a hook contribution's.
-            let address = context::object();
+            let address = context::object().expect("an admitted callback has context");
             super::note(format!(
                 "open db at [{}] of {}",
                 address.key.join("/"),

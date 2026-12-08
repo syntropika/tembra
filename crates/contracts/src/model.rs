@@ -430,7 +430,7 @@ impl PreparedContract {
         }
     }
 
-    /// Checked typed state bindings, keyed by their owning service identity.
+    /// Checked WIT state bindings, keyed by their owning service identity.
     pub fn states(&self) -> &BTreeMap<String, crate::StateBinding> {
         &self.0.states
     }

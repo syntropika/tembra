@@ -1,3 +1,4 @@
+import { observedState } from "./state-reference.ts";
 import { KernelOp } from "../src/protocol.ts";
 import { expect, spyOn, test } from "bun:test";
 import { createHost } from "../src/node.ts";
@@ -25,15 +26,15 @@ test("a consumer selector failure detaches that selector without rejecting owner
   const host = createHost();
   await host.install(counter());
   const reference = await host.get("counter", "main");
-  const selected = reference.state.select<number>((value) => {
+  const selected = observedState<{ count: number }>(reference).select<number>((value) => {
     if (value.count) throw new Error("Consumer selector failed");
     return value.count;
   });
   const seen: number[] = [];
-  reference.state.subscribe((value) => seen.push(value.count));
+  observedState<{ count: number }>(reference).subscribe((value) => seen.push(value.count));
   try {
     await reference.increment();
-    expect(reference.state.value.count).toBe(1);
+    expect(observedState<{ count: number }>(reference).value.count).toBe(1);
     expect(selected.value).toBe(0);
     expect(seen).toEqual([0, 1]);
     expect(host.errors()).toMatchObject([{ message: "Consumer selector failed" }]);
@@ -86,18 +87,20 @@ test("foreign state publication adopts the kernel snapshot despite a failing con
   orbId = prepared.orbs[0]!.id;
   host.session.kernel.command(KernelOp.Commit, { ticket: prepared.id });
   const reference = await host.get("native", "main");
-  reference.state.select((value) => {
+  observedState<{ count: number }>(reference).select((value) => {
     if (value.count) throw new Error("Foreign selector failed");
     return value.count;
   });
   const seen: number[] = [];
-  reference.state.subscribe((value) => seen.push(value.count));
+  observedState<{ count: number }>(reference).subscribe((value) => seen.push(value.count));
   try {
     await reference.increment();
     const object = host.session.handles.reference(reference).object;
     const snapshot = host.session.snapshot(object);
-    expect(reference.state.value).toEqual(host.session.value(snapshot.value));
-    expect(reference.state.value.count).toBe(1);
+    expect(observedState<{ count: number }>(reference).value).toEqual(
+      host.session.value(snapshot.value),
+    );
+    expect(observedState<{ count: number }>(reference).value.count).toBe(1);
     expect(seen).toEqual([0, 1]);
     expect(host.errors()).toMatchObject([{ message: "Foreign selector failed" }]);
   } finally {
@@ -127,9 +130,9 @@ test("reference release detaches retained state subscriptions and selections", a
   try {
     for (let index = 0; index < 1000; index++) {
       const reference = await host.get("counter", "main");
-      reference.state.subscribe(() => {});
+      observedState<{ count: number }>(reference).subscribe(() => {});
       selections.push(
-        reference.state.select((value) => {
+        observedState<{ count: number }>(reference).select((value) => {
           computations++;
           return value.count;
         }),

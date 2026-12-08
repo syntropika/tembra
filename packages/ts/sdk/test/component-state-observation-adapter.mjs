@@ -23,7 +23,7 @@ try {
     host,
     async (name) =>
       new Uint8Array(
-        await readFile(name === "typed-state" ? artifact : path.join(fixtures, `${name}.wasm`)),
+        await readFile(name === "wit-state" ? artifact : path.join(fixtures, `${name}.wasm`)),
       ),
     signature,
     metadata.providerSignature,

@@ -7,7 +7,8 @@ import type { State } from "../state.ts";
 import { portableState } from "../state/portable.ts";
 import { Code, Reason } from "../bridge/identifiers.ts";
 import { KernelOp } from "../bridge/protocol.ts";
-import { isDescriptor } from "../error.ts";
+import { isDescriptor, refuse } from "../error.ts";
+import { Errors } from "../errors.ts";
 import type { ComponentState } from "./component/state.ts";
 import type { ExecutionScope } from "./types.ts";
 import {
@@ -26,7 +27,7 @@ const scopeEnded = Object.freeze(new Error("Interpreter callback scope ended"));
 /** The host-issued authority one callback's requests are served under. */
 export type Authority =
   | { declaration: Declaration }
-  | { context: Context; signal?: AbortSignal }
+  | { context: Context; signal?: AbortSignal; declaration?: Declaration }
   | { signal: AbortSignal }
   | { validation: true };
 
@@ -69,7 +70,7 @@ export class Scope {
   readonly parent: Scope | undefined;
   readonly validators: number[] = [];
   readonly states = new Map<number, State<unknown>>();
-  readonly typedStates = new Map<number, ComponentState>();
+  readonly witStates = new Map<number, ComponentState>();
   /**
    * Declared references belong to this environment. A `root` marks a `Context.get` handle: the
    * runtime's root claim list owns it and releases it when that root ends.
@@ -160,7 +161,8 @@ export class Scope {
 
   /** Reject declarations outside the original synchronous pass. */
   private factory(authority: Authority): Declaration {
-    if (!("declaration" in authority)) throw new Error("Operation requires an active declaration");
+    if (!("declaration" in authority) || !authority.declaration)
+      throw new Error("Operation requires an active declaration");
     return authority.declaration;
   }
 
@@ -242,7 +244,7 @@ export class Scope {
           version: request.version,
           ...(typed ? { schema: typed.binding.schema } : {}),
         });
-        if (typed) this.typedStates.set(id, typed);
+        if (typed) this.witStates.set(id, typed);
         this.states.set(id, state);
         if (request.validate !== null) this.validators.push(request.validate);
         return id;
@@ -256,7 +258,7 @@ export class Scope {
           selected.declaration.environment.object!.id,
           request.known,
         );
-        const typed = selected.typedStates.get(request.id);
+        const typed = selected.witStates.get(request.id);
         return {
           ...snapshot,
           ...(typed
@@ -277,7 +279,7 @@ export class Scope {
       case "state.apply": {
         const selected = this.selected(request.scope);
         const state = this.handle(selected.states, request.id, "state");
-        const typed = this.handle(selected.typedStates, request.id, "typed state");
+        const typed = this.handle(selected.witStates, request.id, "WIT state");
         // The answer is the import's `result<commit, refusal>`.
         const retained = () => ({
           tag: "ok",
@@ -308,8 +310,8 @@ export class Scope {
       }
       case "state.update": {
         const selected = this.selected(request.scope);
-        if (selected.typedStates.has(request.id))
-          throw new Error("Typed state requires a revision-checked patch");
+        if (selected.witStates.has(request.id))
+          throw new Error("state requires a revision-checked patch");
         const state = this.handle(selected.states, request.id, "state");
         const value = state.update(this.context(authority), () => request.value);
         return selected.snapshot(value, selected.declaration.environment.object!.id);
@@ -342,6 +344,7 @@ export class Scope {
       case "reference.state": {
         const reference = this.reference(request, authority).reference;
         const record = this.declaration.session.handles.reference(reference);
+        if (!("state" in reference)) refuse(Errors.Invalid.State, "Service does not expose state");
         const snapshot = this.snapshot(reference.state.value, record.object, request.known);
         const typed = this.declaration.session.kernel.command(KernelOp.StateTyped, {
           object: record.object,
@@ -389,7 +392,11 @@ export class Scope {
         this.context(authority).cancel();
         return null;
       case "context.principal":
-        return this.context(authority).principal;
+        return "context" in authority
+          ? authority.context.principal
+          : "declaration" in authority
+            ? authority.declaration.principal
+            : "host";
       case "signal.cancelled":
         return authoritySignal(authority)?.aborted ?? false;
     }

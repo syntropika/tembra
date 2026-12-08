@@ -903,12 +903,13 @@ world harbor {
 describe("the context of a compiled Orb's resource callbacks", () => {
   test("an opener and a closer, of the root or of an object, run as the host", async () => {
     const seen: string[] = [];
-    const callbacks = (context: { principal(): string }) => ({
+    const callbacks = (context: { principal(): { tag: "ok"; val: string } }) => ({
       open: (...args: string[]) => {
-        seen.push(`open ${args.at(-1)}: ${context.principal()}`);
+        seen.push(`open ${args.at(-1)}: ${context.principal().val}`);
         return 1;
       },
-      close: (...args: unknown[]) => void seen.push(`close ${args.at(-2)}: ${context.principal()}`),
+      close: (...args: unknown[]) =>
+        void seen.push(`close ${args.at(-2)}: ${context.principal().val}`),
     });
     const harbor: Compiled = {
       name: "harbor",

@@ -11,6 +11,12 @@ use std::{any::Any, collections::BTreeMap, future::Future, rc::Rc};
 
 pub(crate) type Data = Rc<dyn Any>;
 pub(crate) type Factory = Rc<dyn Fn(Declaration) -> Result<Data>>;
+#[derive(Clone)]
+pub(crate) enum ServiceFactory {
+    Sync(Factory),
+    Async(Rc<dyn Fn(Declaration) -> LocalBoxFuture<'static, Result<Data>>>),
+}
+
 pub(crate) type LocalMethod =
     Rc<dyn Fn(Data, Context, Box<dyn Any>) -> LocalBoxFuture<'static, Result<Box<dyn Any>>>>;
 pub(crate) type PortableMethod =
@@ -20,7 +26,7 @@ type Access = Rc<dyn Fn(&str) -> BTreeSet<String>>;
 
 #[derive(Clone)]
 pub(crate) struct Implementation {
-    pub factory: Factory,
+    pub factory: ServiceFactory,
     pub local: BTreeMap<String, LocalMethod>,
     pub portable: BTreeMap<String, PortableMethod>,
     pub before_create: Option<BeforeCreate>,
@@ -55,10 +61,31 @@ impl<E: 'static> Service<E> {
         name: impl Into<String>,
         create: impl Fn(Declaration) -> Result<E> + 'static,
     ) -> Self {
+        let factory = Rc::new(move |declaration| Ok(Rc::new(create(declaration)?) as Data));
+        Self::with_factory(name, ServiceFactory::Sync(factory))
+    }
+
+    /// Create a service whose object factory can await prerequisite calls before activation.
+    pub fn new_async<Fut>(
+        name: impl Into<String>,
+        create: impl Fn(Declaration) -> Fut + 'static,
+    ) -> Self
+    where
+        Fut: Future<Output = Result<E>> + 'static,
+    {
+        let factory = Rc::new(move |declaration| {
+            let creating = create(declaration);
+            async move { Ok(Rc::new(creating.await?) as Data) }.boxed_local()
+        });
+        Self::with_factory(name, ServiceFactory::Async(factory))
+    }
+
+    /// Keep native activation and method registration independent of factory timing.
+    fn with_factory(name: impl Into<String>, factory: ServiceFactory) -> Self {
         Self {
             metadata: core::Service::new(name, std::iter::empty::<String>()),
             implementation: Implementation {
-                factory: Rc::new(move |declaration| Ok(Rc::new(create(declaration)?) as Data)),
+                factory,
                 local: BTreeMap::new(),
                 portable: BTreeMap::new(),
                 before_create: None,

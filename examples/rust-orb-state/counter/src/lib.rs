@@ -43,6 +43,7 @@ mod tally {
                     count.total += by;
                     count.steps += 1;
                 })
+                .and_then(|()| Count::read())
                 .map_err(|error| format!("{error}"))
             }
 

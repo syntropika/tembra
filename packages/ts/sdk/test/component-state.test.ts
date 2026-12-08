@@ -11,8 +11,8 @@ import type { Shape } from "../src/interpreter/wit-shape.ts";
 import { protect } from "../src/values.ts";
 
 const binding: StateBinding = {
-  binding: "test:typed/state@1.0.0",
-  init: "test:typed/state-init@1.0.0",
+  binding: "test:wire/state@1.0.0",
+  init: "test:wire/state-init@1.0.0",
   version: 1,
   schema: "checked-structural-schema",
   initial: 1,
@@ -37,8 +37,8 @@ function fixture(onPatch?: () => void) {
     bind: () => {
       throw new Error("No dynamic binding expected");
     },
-    validate: (_slot, _args, text) => {
-      JSON.parse(text);
+    validate: (slot, _args, text) => {
+      if (slot === binding.validate) expect(Array.isArray(JSON.parse(text))).toBe(false);
       validations++;
       return '{"ok":null}';
     },
@@ -199,7 +199,24 @@ test("patch commits use the actual owner and revision and stale candidates are n
   expect(state.contextChecks()).toBeGreaterThan(0);
 });
 
-test("typed state cannot be replaced through the legacy JSON update operation", () => {
+test("the component refusal retains the kernel code, reason and message", () => {
+  const descriptor = { code: Code.Conflict, reason: Reason.UpgradeConflict, message: "upgrade" };
+  const state = fixture(() => {
+    throw new TembraError(descriptor);
+  });
+  const execution = state.scope.exchange({ context: state.context });
+  expect(
+    state.typed.serve(
+      "apply",
+      [{ owner: "91", revision: "1" }, { amount: "9007199254740993" }],
+      execution,
+      state.id,
+    ),
+  ).toEqual({ tag: "err", val: { tag: "unavailable", val: descriptor } });
+  expect(state.value()).toEqual(domain);
+});
+
+test("WIT state cannot be replaced through the legacy JSON update operation", () => {
   const state = fixture();
   expect(() =>
     state.scope

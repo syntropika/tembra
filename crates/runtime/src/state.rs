@@ -46,10 +46,13 @@ impl<T: WitState> State<T> {
                     "native state version changes require a migration adapter",
                 ));
             }
-            host.wit_value::<T>(snapshot.value)?.validate(&contract)?;
+            let retained = host.wit_value::<T>(snapshot.value)?;
+            check_shape(retained.as_ref(), &contract)?;
+            retained.validate(&contract)?;
         } else {
             let mut initial = initial;
             initial.normalize(&contract)?;
+            check_shape(&initial, &contract)?;
             initial.validate(&contract)?;
             let value = host.store_wit(initial, &contract)?;
             if let Err(error) = kernel.initialize_state_with_schema(
@@ -107,7 +110,9 @@ impl<T: WitState> State<T> {
 
     /// Check the retained value again when the kernel prepares a replacement.
     pub(crate) fn validate_current(&self) -> Result<()> {
-        self.read()?.validate(&self.contract)
+        let retained = self.read()?;
+        check_shape(retained.as_ref(), &self.contract)?;
+        retained.validate(&self.contract)
     }
 
     /// Change a copy of the current value, check it and adopt it.
@@ -168,6 +173,7 @@ impl<T: WitState> State<T> {
         let current = self.host.wit_value::<T>(previous.value)?;
         let candidate = change(&current).and_then(|mut candidate| {
             candidate.normalize(&self.contract)?;
+            check_shape(&candidate, &self.contract)?;
             candidate.validate(&self.contract)?;
             Ok(candidate)
         });
@@ -192,6 +198,14 @@ impl<T: WitState> State<T> {
         self.host.flush();
         result
     }
+}
+
+/// Check encoders that do not derive their shape from the service's WIT schema.
+fn check_shape<T: WitState>(value: &T, contract: &StateContract) -> Result<()> {
+    if !T::CHECKED_SHAPE {
+        contract.validate(&value.encode()?)?;
+    }
+    Ok(())
 }
 
 /// State that only its owner's handle reads. Its owner's rule checks each value.

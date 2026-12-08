@@ -38,9 +38,9 @@ extern crate alloc;
 
 // The runtime fixture builds this shared no_std module as a component.
 #[cfg(not(target_arch = "wasm32"))]
-mod typed_state;
+mod wit_state;
 #[cfg(not(target_arch = "wasm32"))]
-pub use typed_state::typed_state as typed;
+pub use wit_state::wit_state as typed;
 #[cfg(not(target_arch = "wasm32"))]
 mod sessions;
 #[cfg(not(target_arch = "wasm32"))]
@@ -411,6 +411,7 @@ pub mod calculator {
                         position.moves += 1;
                     }
                 })
+                .and_then(|()| Position::read())
                 .map_err(|error| error.to_string())
             }
 
@@ -423,7 +424,7 @@ pub mod calculator {
             /// call and keeps where the walker stood, and `update` answers that the call was
             /// cancelled, as in a component.
             pub fn stumble(path: Vec<moves::Move>) -> Result<Position, String> {
-                context::cancel();
+                context::cancel().expect("an admitted callback has context");
                 Self::walk(path)
             }
         }
@@ -488,34 +489,44 @@ pub mod calculator {
             /// Who calls and which object answers: the principal before and after the call waits,
             /// then the key of the object and the principal that acquired it.
             pub async fn whoami() -> (String, String, Vec<String>, String) {
-                let before = context::principal();
+                let before = context::principal().expect("an admitted callback has context");
                 waited().await;
-                let object = context::object();
-                (before, context::principal(), object.key, object.principal)
+                let object = context::object().expect("an admitted callback has context");
+                (
+                    before,
+                    context::principal().expect("an admitted callback has context"),
+                    object.key,
+                    object.principal,
+                )
             }
 
             /// Write the message to the host's log at level warn, once the call has waited.
             pub async fn warn(message: String) {
                 waited().await;
-                context::log(context::Level::Warn, &message);
+                context::log(context::Level::Warn, &message)
+                    .expect("an admitted callback has context");
             }
 
             /// Once the call has waited, whether it reads as cancelled before and after it cancels
             /// itself, and its principal, which it keeps once cancelled.
             pub async fn give_up() -> (bool, bool, String) {
                 waited().await;
-                let before = context::cancelled();
-                context::cancel();
-                (before, context::cancelled(), context::principal())
+                let before = context::cancelled().expect("an admitted callback has context");
+                context::cancel().expect("an admitted callback has context");
+                (
+                    before,
+                    context::cancelled().expect("an admitted callback has context"),
+                    context::principal().expect("an admitted callback has context"),
+                )
             }
 
             /// Wait until the caller cancels the call, then cancel it from inside: a cancelled
             /// call's cancel changes nothing, so its root and the root's other calls go on.
             pub async fn abandon() {
-                while !context::cancelled() {
+                while !context::cancelled().expect("an admitted callback has context") {
                     waited().await;
                 }
-                context::cancel();
+                context::cancel().expect("an admitted callback has context");
             }
         }
 
@@ -655,7 +666,7 @@ pub mod calculator {
             /// The principal of the call reading it: a method of the resource reads its call
             /// through the kernel's `context`, as a service's methods do.
             pub fn reader(&self) -> String {
-                super::context::principal()
+                super::context::principal().expect("an admitted callback has context")
             }
 
             /// Add the total to the calculator's memory, a resource of the Orb's root, and count
@@ -668,8 +679,8 @@ pub mod calculator {
                     memory.value
                 })
                 .expect("a call of the owner uses it");
-                let stored = Stored::update(|stored| stored.count += 1)
-                    .expect("a call of the owner updates it");
+                Stored::update(|stored| stored.count += 1).expect("a call of the owner updates it");
+                let stored = Stored::read().expect("a call of the owner reads it");
                 (memory, stored.count)
             }
 
@@ -1321,8 +1332,8 @@ pub mod meters {
             pub async fn add(reading: gauge::Reading) -> u64 {
                 let added = u64::from(reading.amount) * u64::from(reading.times);
                 Total::update(|total| total.total += added)
-                    .expect("a call of the owner updates it")
-                    .total
+                    .expect("a call of the owner updates it");
+                Total::read().expect("a call of the owner reads it").total
             }
 
             /// This meter's total.
@@ -1355,17 +1366,29 @@ pub mod metering {
             /// it reports after them.
             pub async fn feed(amounts: Vec<u32>) -> u64 {
                 for amount in amounts {
-                    gauge::add(gauge::Reading { amount, times: 1 }).await;
+                    gauge::add(gauge::Reading { amount, times: 1 })
+                        .await
+                        .expect("an admitted callback can import");
                 }
-                gauge::total().await
+                gauge::total()
+                    .await
+                    .expect("an admitted callback can import")
             }
 
             /// Add the reading to the meter of `key`, and return the total it reports then, or why
             /// the provider refused the key.
             pub async fn feed_at(key: String, reading: gauge::Reading) -> Result<u64, String> {
-                let meter = gauge_ref::get(vec![key]).await?;
-                let added = meter.add(reading).await;
-                let total = meter.total().await;
+                let meter = gauge_ref::get(vec![key])
+                    .await
+                    .map_err(|error| error.to_string())??;
+                let added = meter
+                    .add(reading)
+                    .await
+                    .expect("an admitted callback can import");
+                let total = meter
+                    .total()
+                    .await
+                    .expect("an admitted callback can import");
                 assert_eq!(added, total, "one call at a time feeds a meter");
                 Ok(total)
             }
@@ -1376,7 +1399,9 @@ pub mod metering {
                 let mut total = std::pin::pin!(gauge::total());
                 std::future::poll_fn(|cx| {
                     std::task::Poll::Ready(match std::future::Future::poll(total.as_mut(), cx) {
-                        std::task::Poll::Ready(total) => total,
+                        std::task::Poll::Ready(total) => {
+                            total.expect("an admitted callback can import")
+                        }
                         std::task::Poll::Pending => 0,
                     })
                 })
@@ -1435,12 +1460,12 @@ pub mod filter {
     /// Block negative values; let the others continue down the hook unchanged.
     #[hook("example:gate/guard@1.0.0", priority = -7)]
     pub fn block_negative(input: guard::Admission) -> guard::Admission {
-        let object = context::object();
+        let object = context::object().expect("an admitted callback has context");
         SEEN.with(|seen| {
             seen.borrow_mut().push(format!(
                 "{} for {} on [{}]@{}",
                 input.value,
-                context::principal(),
+                context::principal().expect("an admitted callback has context"),
                 object.key.join("/"),
                 object.principal
             ))
@@ -1683,7 +1708,8 @@ pub mod abacus {
         #[open]
         fn open() -> Self {
             super::note("beads 1 open".to_owned());
-            context::log(context::Level::Info, "beads 1 open");
+            context::log(context::Level::Info, "beads 1 open")
+                .expect("an admitted callback has context");
             Beads { slid: 0 }
         }
 
@@ -1691,7 +1717,7 @@ pub mod abacus {
         #[close]
         fn close(self) {
             let event = format!("beads 1 closed at {}", self.slid);
-            context::log(context::Level::Info, &event);
+            context::log(context::Level::Info, &event).expect("an admitted callback has context");
             super::note(event);
         }
     }
@@ -1733,7 +1759,8 @@ pub mod restrung {
         #[open]
         fn open() -> Self {
             super::note("beads 2 open".to_owned());
-            context::log(context::Level::Info, "beads 2 open");
+            context::log(context::Level::Info, "beads 2 open")
+                .expect("an admitted callback has context");
             Beads { slid: 0 }
         }
 
@@ -1741,7 +1768,7 @@ pub mod restrung {
         #[close]
         fn close(self) {
             let event = format!("beads 2 closed at {}", self.slid);
-            context::log(context::Level::Info, &event);
+            context::log(context::Level::Info, &event).expect("an admitted callback has context");
             super::note(event);
         }
     }
@@ -1975,7 +2002,9 @@ pub mod turnstile {
             /// Whether the gate lets the value through.
             pub async fn pass(value: i32) -> bool {
                 let admitted = admissions::admit(value).await;
-                !admitted.blocked
+                !admitted
+                    .expect("an admitted callback can run hooks")
+                    .blocked
             }
         }
     }
@@ -2009,6 +2038,7 @@ pub mod checkpoint {
                     stopped: false,
                 })
                 .await
+                .expect("an admitted callback can import")
             }
         }
     }
@@ -2163,7 +2193,7 @@ pub mod sketch {
         },
     }
 
-    /// How large the sketch is drawn, nested in typed state despite Serde flattening.
+    /// How large the sketch is drawn, nested in WIT state despite Serde flattening.
     #[derive(Default, serde::Serialize, serde::Deserialize)]
     pub struct Size {
         #[serde(rename = "magnification")]

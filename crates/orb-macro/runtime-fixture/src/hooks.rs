@@ -131,21 +131,28 @@ pub mod gatehouse {
                     hour: Hour(hour),
                 })
                 .await
+                .expect("an admitted callback can run hooks")
             }
 
             /// Tell every contributor where a guest goes.
             pub async fn go(floor: u32, door: String) {
-                Spots::run(places::Spot::from(places::Place { floor, door })).await
+                Spots::run(places::Spot::from(places::Place { floor, door }))
+                    .await
+                    .expect("an admitted callback can run hooks")
             }
 
             /// Tell every contributor which door a guest knocks at.
             pub async fn knock(door: String) {
-                lobby::Doors::run(keys::Door::from(door)).await
+                lobby::Doors::run(keys::Door::from(door))
+                    .await
+                    .expect("an admitted callback can run hooks")
             }
 
             /// The room the first contributor with an answer gives the floor, if any.
             pub async fn room(floor: u32) -> Option<u32> {
-                Rooms::run(floor).await
+                Rooms::run(floor)
+                    .await
+                    .expect("an admitted callback can run hooks")
             }
 
             /// The value the contributions admit, and whether they blocked it.
@@ -154,14 +161,17 @@ pub mod gatehouse {
                     value,
                     blocked: false,
                 })
-                .await;
+                .await
+                .expect("an admitted callback can run hooks");
                 (admission.value, admission.blocked)
             }
 
             /// The admission the contributions answer, in the hook's own type: the desk's
             /// interface and `Guard::run` name one `guard::Admission`.
             pub async fn admitted(admission: guard::Admission) -> guard::Admission {
-                let verdict = Guard::run(admission).await;
+                let verdict = Guard::run(admission)
+                    .await
+                    .expect("an admitted callback can run hooks");
                 let admission = guard::Admission {
                     value: verdict.value,
                     blocked: verdict.blocked,
@@ -183,6 +193,7 @@ pub mod gatehouse {
                     blocked: false,
                 })
                 .await
+                .expect("an admitted callback can run hooks")
             }
 
             /// The last admission `admitted` answered, which the state holds.

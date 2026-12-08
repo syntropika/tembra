@@ -1,4 +1,4 @@
-//! Structural checks for the typed state ABI's cursor, snapshot and field changes.
+//! Structural checks for the WIT state ABI's cursor, snapshot and field changes.
 use crate::{Case, Error, Field, Function, Kind, PreparedContract, Ty, states::invalid};
 
 impl PreparedContract {
@@ -38,13 +38,20 @@ impl PreparedContract {
         }
     }
 
-    /// Require the refusal of the state import: `outside`, `cancelled` and `unavailable(string)`.
+    /// Require the refusal of the state import: `outside`, `cancelled` and a structured `unavailable` failure.
     pub(crate) fn state_refusal(&self, ty: Ty) -> Result<(), Error> {
         let cases = self.state_cases(ty, &["outside", "cancelled", "unavailable"])?;
         if cases[0].ty.is_some() || cases[1].ty.is_some() {
             return Err(invalid());
         }
-        self.state_equal(cases[2].ty.ok_or_else(invalid)?, Ty::String)
+        let fields = self.state_fields(
+            cases[2].ty.ok_or_else(invalid)?,
+            &["code", "reason", "message"],
+        )?;
+        for field in fields {
+            self.state_equal(field.ty, Ty::String)?;
+        }
+        Ok(())
     }
 
     /// Require structural equality across aliases and independently copied arenas.

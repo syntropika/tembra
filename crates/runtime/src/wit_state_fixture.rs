@@ -81,38 +81,43 @@ pub(crate) fn contract(count: Ty, version: u32) -> StateContract {
                 ok: None,
                 err: Some(Ty::String),
             },
+            Kind::Record(fields(&[
+                ("code", Ty::String),
+                ("reason", Ty::String),
+                ("message", Ty::String),
+            ])),
             cases(&[
                 ("outside", None),
                 ("cancelled", None),
-                ("unavailable", Some(Ty::String)),
+                ("unavailable", Some(Ty::Ref(11))),
             ]),
             Kind::Result {
                 ok: Some(Ty::Ref(2)),
-                err: Some(Ty::Ref(11)),
+                err: Some(Ty::Ref(12)),
             },
             Kind::Result {
                 ok: Some(Ty::Ref(3)),
-                err: Some(Ty::Ref(11)),
+                err: Some(Ty::Ref(12)),
             },
             Kind::Result {
                 ok: Some(Ty::Ref(9)),
-                err: Some(Ty::Ref(11)),
+                err: Some(Ty::Ref(12)),
             },
             cases(&[("value", Some(Ty::String)), ("rule", Some(Ty::String))]),
             Kind::Result {
                 ok: Some(Ty::Ref(1)),
-                err: Some(Ty::Ref(15)),
+                err: Some(Ty::Ref(16)),
             },
         ],
         imports: vec![interface(
             BINDING,
             vec![
-                function("current", &[], Some(Ty::Ref(12))),
-                function("read", &[], Some(Ty::Ref(13))),
+                function("current", &[], Some(Ty::Ref(13))),
+                function("read", &[], Some(Ty::Ref(14))),
                 function(
                     "apply",
                     &[("expected", Ty::Ref(2)), ("change", Ty::Ref(8))],
-                    Some(Ty::Ref(14)),
+                    Some(Ty::Ref(15)),
                 ),
             ],
         )],
@@ -120,7 +125,7 @@ pub(crate) fn contract(count: Ty, version: u32) -> StateContract {
             interface(
                 INIT,
                 vec![
-                    function("initial", &[], Some(Ty::Ref(16))),
+                    function("initial", &[], Some(Ty::Ref(17))),
                     function("validate", &[("value", Ty::Ref(1))], Some(Ty::Ref(10))),
                 ],
             ),
@@ -177,9 +182,18 @@ pub(crate) struct Counter {
     pub items: Vec<u32>,
 }
 
+impl Counter {
+    pub(crate) const WRONG_FIELD: u32 = u32::MAX;
+}
+
 impl WitState for Counter {
     fn encode(&self) -> Result<Value> {
-        Ok(json!({"count": self.count, "items": self.items}))
+        let field = if self.count == Self::WRONG_FIELD {
+            "wrong"
+        } else {
+            "count"
+        };
+        Ok(json!({(field): self.count, "items": self.items}))
     }
 
     fn decode(value: Value) -> Result<Self> {

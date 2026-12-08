@@ -100,7 +100,8 @@ fn a_keyed_import_derives_a_view_of_the_provider_interface() {
     assert_eq!(
         text,
         format!(
-            "package example:router@1.0.0;\n\ninterface routing {{\n  route: async func(key: string) -> result<u32, string>;\n}}\n\n{VIEW}\nworld router {{\n  import counter-ref;\n  export routing;\n}}\n"
+            "package example:router@1.0.0;\n\ninterface routing {{\n  route: async func(key: string) -> result<u32, string>;\n}}\n\n{VIEW}\nworld router {{\n  import tembra:guest/context@1.0.0;
+  import counter-ref;\n  export routing;\n}}\n"
         )
     );
     resolved(&dir, &text);
@@ -130,7 +131,10 @@ fn a_plain_import_stays_next_to_a_keyed_one() {
     );
     let text = wit(&both);
     assert!(
-        text.ends_with("world router {\n  import example:counters/counter@1.0.0;\n  import counter-ref;\n  export routing;\n}\n"),
+        text.ends_with(
+            "world router {\n  import tembra:guest/context@1.0.0;
+  import example:counters/counter@1.0.0;\n  import counter-ref;\n  export routing;\n}\n"
+        ),
         "{text}"
     );
     resolved(&dir, &text);
@@ -431,7 +435,8 @@ fn an_implemented_interface_is_imported_by_key() {
     let text = wit(&module);
     for expected in [
         "interface relay {\n  use example:counters/counter@1.0.0.{tally};\n  /// The tally of the object of `key` of the provider the view reaches.\n  relayed: async func(key: string) -> result<tally, string>;\n}\n".to_owned(),
-        format!("{VIEW}\nworld proxy {{\n  import counter-ref;\n  export example:counters/counter@1.0.0;\n  export relay;\n}}\n"),
+        format!("{VIEW}\nworld proxy {{\n  import tembra:guest/context@1.0.0;
+  import counter-ref;\n  export example:counters/counter@1.0.0;\n  export relay;\n}}\n"),
     ] {
         assert!(text.contains(&expected), "{expected}\n{text}");
     }

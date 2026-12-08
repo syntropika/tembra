@@ -34,7 +34,8 @@ pub mod hook_gate {
                     value,
                     blocked: false,
                 })
-                .await;
+                .await
+                .expect("an admitted callback can import");
                 (answer.value, answer.blocked)
             }
         }

@@ -107,6 +107,12 @@ impl PreparedContract {
 
     /// Check the data lane of a capability call; attachments are checked by its executor.
     pub fn validate_resource_packet(&self, slot: u32, arguments: bool, value: &str) -> String {
+        if arguments
+            && value.as_bytes().first() == Some(&b'{')
+            && self.states().values().any(|state| state.validate == slot)
+        {
+            return self.validate_state_argument(slot, value);
+        }
         if let Some(bound) = self.slots().get(slot as usize)
             && !bound.exports
             && self
@@ -130,11 +136,33 @@ impl PreparedContract {
     /// envelope. WIT `u64`/`s64` positions must be canonical decimal strings, the packet wire
     /// form that [`Self::from_wire`] accepts.
     pub fn validate_packet(&self, slot: u32, arguments: bool, value: &str) -> String {
+        if arguments
+            && value.as_bytes().first() == Some(&b'{')
+            && self.states().values().any(|state| state.validate == slot)
+        {
+            return self.validate_state_argument(slot, value);
+        }
         envelope(
             serde_json::from_str::<Value>(value)
                 .map_err(invalid)
                 .and_then(|value| self.validate_wire(slot, arguments, &value).map_err(invalid))
                 .map(|()| Value::Null),
+        )
+    }
+
+    /// Check the bare WIT record of an initializer's single validation argument.
+    fn validate_state_argument(&self, slot: u32, text: &str) -> String {
+        envelope(
+            serde_json::from_str::<Value>(text)
+                .map_err(invalid)
+                .and_then(|value| {
+                    let function = self.state_function(slot);
+                    let [argument] = function.params.as_slice() else {
+                        return Err(invalid("expected one WIT state argument"));
+                    };
+                    self.validate(crate::validate::Form::Wire, argument.ty, &value, 0)
+                        .map_err(invalid)
+                }),
         )
     }
 
@@ -164,7 +192,7 @@ impl PreparedContract {
                 let state = self
                     .states()
                     .get(&service)
-                    .ok_or_else(|| invalid("unknown typed state service"))?;
+                    .ok_or_else(|| invalid("unknown WIT state service"))?;
                 if action == "patch" {
                     self.validate_state_patch_wire(state, &patch)
                         .map_err(invalid)?;
@@ -184,9 +212,9 @@ impl PreparedContract {
                             .map_err(invalid)?;
                         self.state_to_wire(state, candidate).map_err(invalid)
                     }
-                    "portable" => self.state_to_portable(state, &native).map_err(invalid),
+                    "portable" => self.state_to_portable(state, native).map_err(invalid),
                     "from-portable" => self.state_to_wire(state, native).map_err(invalid),
-                    _ => Err(invalid("unknown typed state action")),
+                    _ => Err(invalid("unknown WIT state action")),
                 }
             }
             Request::Install {

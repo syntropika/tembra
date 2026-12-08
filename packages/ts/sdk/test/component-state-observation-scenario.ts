@@ -5,7 +5,7 @@ import type { Context } from "../src/runtime/context.ts";
 import type { State } from "../src/state.ts";
 
 const PROVIDER = "example:state-observation/provider@1.0.0";
-const LEDGER = "example:typed-state/ledger@1.0.0";
+const LEDGER = "example:wit-state/ledger@1.0.0";
 const LABEL = "9007199254740993";
 
 /** Reject accepted probes explicitly; a missing host/guest validation must fail the scenario. */
@@ -26,12 +26,12 @@ export async function verifyStateObservationScenario(
   signature: symbol,
   providerSignature: string,
 ): Promise<string> {
-  const typed = { artifact: await fixture("typed-state") };
+  const typed = { artifact: await fixture("wit-state") };
   const observer = {
     artifact: await fixture("state-observer"),
     requires: {
       [PROVIDER]: { orb: "observed", apiVersion: 1 },
-      [LEDGER]: { orb: "typed-state", apiVersion: 1 },
+      [LEDGER]: { orb: "wit-state", apiVersion: 1 },
     },
   };
   await host.install([
@@ -60,7 +60,7 @@ export async function verifyStateObservationScenario(
   ]);
   const provider = await host.get(`observed::${PROVIDER}`, "main");
   const reader = await host.get("state-observer::example:state-observation/reader@1.0.0", "main");
-  const ledger = await host.get(`typed-state::${LEDGER}`, "main");
+  const ledger = await host.get(`wit-state::${LEDGER}`, "main");
   try {
     const safe = accepted(String(await reader.repeated()));
     equal(safe.n, 7, "safe JSON snapshot");

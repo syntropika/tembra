@@ -16,10 +16,7 @@ import {
 } from "../src/browser.ts";
 import type { BrowserHostOptions } from "../src/browser.ts";
 import type { HttpHandlerResponse } from "../src/interpreter/http-ingress.ts";
-import {
-  verifyBrowserStateObservation,
-  verifyBrowserTypedState,
-} from "./component-state-browser.ts";
+import { verifyBrowserStateObservation, verifyBrowserWitState } from "./component-state-browser.ts";
 import { signature } from "../src/runtime/adapters.ts";
 import { verifyKeyedCompiledScenario } from "./keyed-compiled-scenario.ts";
 import {
@@ -168,7 +165,7 @@ function probeHost(
 }
 
 interface Adapters {
-  typedState: PreparedComponent;
+  witState: PreparedComponent;
   arithmetic: PreparedComponent;
   pipeline: PreparedComponent;
   probe: PreparedComponent;
@@ -189,7 +186,7 @@ interface Adapters {
 export async function verifyPreparedStateObservation(engine?: URL): Promise<string[]> {
   await verifyBrowserStateObservation(
     engine ? { engine } : {},
-    await adapter("typed-state"),
+    await adapter("wit-state"),
     signature,
   );
   return ["source reference snapshots preserve typed and untyped numeric policies"];
@@ -203,7 +200,7 @@ export async function verifyPreparedComponents(engine?: URL): Promise<string[]> 
   )
     throw new Error("This Chrome lacks JSPI; compiled browser qualification cannot run");
   const adapters: Adapters = {
-    typedState: await adapter("typed-state"),
+    witState: await adapter("wit-state"),
     arithmetic: await adapter("arithmetic"),
     pipeline: await adapter("pipeline"),
     probe: await adapter("probe"),
@@ -223,11 +220,11 @@ export async function verifyPreparedComponents(engine?: URL): Promise<string[]> 
   const scenarios: [string, () => Promise<void>][] = [
     [
       "source reference snapshots preserve typed and untyped numeric policies",
-      () => verifyBrowserStateObservation(base, adapters.typedState, signature),
+      () => verifyBrowserStateObservation(base, adapters.witState, signature),
     ],
     [
-      "compiled typed state exact values, patches, observers and reload",
-      () => verifyBrowserTypedState(base, adapters.typedState),
+      "compiled WIT state exact values, patches, observers and reload",
+      () => verifyBrowserWitState(base, adapters.witState),
     ],
     ["adapter identity and SDK brand", () => brand(adapters)],
     ["registration refuses copies and look-alikes", () => lookalikes(adapters, base)],

@@ -422,7 +422,7 @@ pub fn summary(
     for (service, role) in states {
         writeln!(
             out,
-            "kernel-managed typed state: {service}, version {} ({})",
+            "kernel-managed WIT state: {service}, version {} ({})",
             role.version, role.binding
         )?;
     }

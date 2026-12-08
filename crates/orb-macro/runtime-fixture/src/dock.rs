@@ -4,7 +4,8 @@ use alloc::string::String;
 /// resource's functions, as a component and natively, where the host reads the records through
 /// `Host::on_log`.
 fn note(event: String) {
-    dock::context::log(dock::context::Level::Info, &event);
+    dock::context::log(dock::context::Level::Info, &event)
+        .expect("an admitted callback has context");
 }
 
 /// A resource of the Orb's root, the harbor, and two of each object of the service `Ship`, in the
@@ -41,7 +42,10 @@ pub mod dock {
         pub fn open() -> Harbor {
             // The context of an opener answers the host as its principal, as a component and
             // natively: the kernel opens under no admitted call.
-            super::note(format!("open harbor by {}", context::principal()));
+            super::note(format!(
+                "open harbor by {}",
+                context::principal().expect("an admitted callback has context")
+            ));
             Harbor {
                 berths: 2,
                 moored: 0,
@@ -84,8 +88,8 @@ pub mod dock {
             /// Sail once: count the trip in this ship's state, and answer the trip's number with
             /// the knots of the line.
             pub fn sail() -> (u32, u32) {
-                let trips = Trips::update(|trips| trips.count += 1)
-                    .expect("a call of the owner updates it");
+                Trips::update(|trips| trips.count += 1).expect("a call of the owner updates it");
+                let trips = Trips::read().expect("a call of the owner reads it");
                 (
                     trips.count,
                     Line::with(|line| line.knots).expect("a call of the owner uses it"),
@@ -140,7 +144,8 @@ pub mod dock {
                 })
                 .expect("a call of the owner uses it");
                 // The context of a service resource's opener: the ship's address.
-                let address = super::super::dock::context::object();
+                let address = super::super::dock::context::object()
+                    .expect("an admitted callback has context");
                 super::super::note(format!(
                     "open mooring {berth} at [{}] of {}",
                     address.key.join("/"),
@@ -161,6 +166,7 @@ pub mod dock {
                     "close mooring {}, {moored} moored, by {}",
                     self.berth,
                     super::super::dock::context::principal()
+                        .expect("an admitted callback has context")
                 ));
             }
         }

@@ -533,14 +533,15 @@ pub(super) fn table(imports: &[Import<'_>], facade: &Ident, hooked: bool) -> Tok
         quote! {
             impl Imports {
                 /// Read the handles bound to the Orb root's declaration.
-                pub(crate) fn hooks(&self) -> #hook_type {
-                    self.hooks.borrow().clone().expect("the Orb's root declared its hooks")
+                pub(crate) fn hooks(&self) -> ::core::option::Option<#hook_type> {
+                    self.hooks.borrow().clone()
                 }
             }
         }
     });
-    let call_hooks = hooked.then(|| quote! { pub(crate) hooks: #hook_type, });
-    let scoped_hooks = hooked.then(|| quote! { hooks: #hook_type, });
+    let call_hooks =
+        hooked.then(|| quote! { pub(crate) hooks: ::core::option::Option<#hook_type>, });
+    let scoped_hooks = hooked.then(|| quote! { hooks: ::core::option::Option<#hook_type>, });
     let held_hooks = hooked.then(|| quote! { hooks, });
     let (plain, keyed): (Vec<&Import<'_>>, Vec<&Import<'_>>) =
         imports.iter().partition(|import| import.view.is_none());
@@ -594,11 +595,11 @@ pub(super) fn table(imports: &[Import<'_>], facade: &Ident, hooked: bool) -> Tok
                 }
 
                 /// The reference of the Orb's root to the provider's `main` object.
-                pub(crate) fn reference(&self) -> ::std::rc::Rc<::#facade::Reference> {
+                pub(crate) fn reference(&self) -> ::core::result::Result<::std::rc::Rc<::#facade::Reference>, ::#facade::ContextError> {
                     self.reference
                         .borrow()
                         .clone()
-                        .expect("the Orb's create declared the reference of its import")
+                        .ok_or(::#facade::ContextError::Unavailable)
                 }
             }
         }
@@ -845,9 +846,9 @@ pub(super) fn table(imports: &[Import<'_>], facade: &Ident, hooked: bool) -> Tok
             }
 
             /// The call of the method running, which only a method of this Orb has.
-            pub(crate) fn current() -> ::std::rc::Rc<Call> {
-                CALL.with(|current| current.borrow().clone())
-                    .expect("an imported function is called inside a method of the Orb")
+            pub(crate) fn current() -> ::core::result::Result<::std::rc::Rc<Call>, ::#facade::ContextError> {
+                CALL.try_with(|current| current.borrow().clone()).ok().flatten()
+                    .ok_or(::#facade::ContextError::Outside)
             }
 
             impl Call {
@@ -980,9 +981,9 @@ pub(super) fn modules(imports: &[Import<'_>], analysis: &Analysis) -> TokenStrea
                     /// The object of `key` under the principal of the call, or why it was refused.
                     pub async fn get(
                         key: ::std::vec::Vec<::std::string::String>,
-                    ) -> ::core::result::Result<#resource, ::std::string::String> {
-                        let __tembra_call = super::__tembra_import::current();
-                        match __tembra_call
+                    ) -> ::core::result::Result<::core::result::Result<#resource, ::std::string::String>, ::#facade::ContextError> {
+                        let __tembra_call = super::__tembra_import::current()?;
+                        ::core::result::Result::Ok(match __tembra_call
                             .imports
                             .#field
                             .get(&__tembra_call.context, key)
@@ -994,7 +995,7 @@ pub(super) fn modules(imports: &[Import<'_>], analysis: &Analysis) -> TokenStrea
                             ::core::result::Result::Err(error) => {
                                 ::core::result::Result::Err(::std::string::ToString::to_string(&error))
                             }
-                        }
+                        })
                     }
                 }
             }

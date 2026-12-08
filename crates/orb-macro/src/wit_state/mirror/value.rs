@@ -1,6 +1,6 @@
 //! Convert portable subtrees and normalize floating-point values before storage.
 use super::Conversion;
-use crate::typed_state::Ty;
+use crate::wit_state::Ty;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 
@@ -31,7 +31,7 @@ impl Conversion<'_> {
                     let value = *(#value);
                     if !value.is_finite() {
                         ::core::result::Result::Err(alloc::string::String::from(
-                            "typed state cannot store NaN or infinite floats",
+                            "state cannot store NaN or infinite floats",
                         ))
                     } else {
                         ::core::result::Result::Ok(if value == 0.0 {

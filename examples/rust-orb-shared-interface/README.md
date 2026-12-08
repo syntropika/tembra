@@ -92,7 +92,7 @@ cargo tembra build --manifest-path examples/rust-orb-shared-interface/book/Cargo
 ```text
 exports, the services of book:
   book::example:ledger/book@1.0.0  methods: add, total, entries
-kernel-managed typed state: example:ledger/book@1.0.0, version 1 (example:keeper/state-keeper@1.0.0)
+kernel-managed WIT state: example:ledger/book@1.0.0, version 1 (example:keeper/state-keeper@1.0.0)
 imports: none; the installer grants nothing
 ```
 

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 
-/** Qualify exact typed state through either the native executor or JavaScript component host. */
-export async function verifyTypedState(host, bytes, name) {
+/** Qualify exact WIT state through either the native executor or JavaScript component host. */
+export async function verifyWitState(host, bytes, name) {
   const references = [];
   try {
     await host.install({ artifact: bytes });
-    const service = `${name}::example:typed-state/ledger@1.0.0`;
+    const service = `${name}::example:wit-state/ledger@1.0.0`;
     const reference = await host.get(service, "main");
     const other = await host.get(service, "other");
     references.push(reference, other);

@@ -108,7 +108,8 @@ function fixture(value = seed()) {
     bind: () => {
       throw new Error("No dynamic binding expected");
     },
-    validate: (slot) => {
+    validate: (slot, _args, text) => {
+      if (slot === binding.validate) expect(Array.isArray(JSON.parse(text))).toBe(false);
       validations.push(slot);
       return '{"ok":null}';
     },

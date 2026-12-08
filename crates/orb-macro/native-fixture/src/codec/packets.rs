@@ -13,7 +13,9 @@ pub mod packet_reader {
         impl Reader {
             /// Abandon a resource method after admission; the importing callback joins its work.
             pub async fn glance() -> u64 {
-                let received = packets::receive().await;
+                let received = packets::receive()
+                    .await
+                    .expect("an admitted callback can import");
                 let (batch, ticket) = received.unwrap();
                 drop(batch);
                 {
@@ -29,14 +31,24 @@ pub mod packet_reader {
 
             /// Read exact resource identities inside a result, tuple, list, option, variant and record.
             pub async fn read() -> u64 {
-                let received = packets::receive().await;
+                let received = packets::receive()
+                    .await
+                    .expect("an admitted callback can import");
                 let (batch, ticket) = received.unwrap();
-                let mut total = ticket.value().await;
+                let mut total = ticket
+                    .value()
+                    .await
+                    .expect("an admitted callback can import");
                 for event in batch.into_iter().flatten() {
                     if let packets::Event::Created(envelope) | packets::Event::Guest(envelope) =
                         event
                     {
-                        total += envelope.amount + envelope.ticket.value().await;
+                        total += envelope.amount
+                            + envelope
+                                .ticket
+                                .value()
+                                .await
+                                .expect("an admitted callback can import");
                     }
                 }
                 total

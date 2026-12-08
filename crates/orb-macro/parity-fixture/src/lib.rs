@@ -21,6 +21,7 @@
 
 #[tembra::orb(
     package = "example:parity@1.0.0",
+    context,
     wit = "consumed",
     import = "example:dials/dial@1.0.0",
     import("example:dials/dial@1.0.0", keyed)
@@ -39,17 +40,23 @@ pub mod parity {
             /// Turn the provider's `main` dial by each amount and return where it stands then.
             pub async fn turn_main(amounts: Vec<u32>) -> u64 {
                 for amount in amounts {
-                    dial::turn(amount).await;
+                    dial::turn(amount)
+                        .await
+                        .expect("an admitted method can import");
                 }
-                dial::position().await
+                dial::position()
+                    .await
+                    .expect("an admitted method can import")
             }
 
             /// Turn the dial of `key` by `by` through a view, which the call drops as it ends, and
             /// return where the dial stands then, or why the provider refused the key.
             pub async fn turn_at(key: String, by: u32) -> Result<u64, String> {
-                let dial = dial_ref::get(vec![key]).await?;
-                dial.turn(by).await;
-                Ok(dial.position().await)
+                let dial = dial_ref::get(vec![key])
+                    .await
+                    .map_err(|error| error.to_string())??;
+                dial.turn(by).await.map_err(|error| error.to_string())?;
+                dial.position().await.map_err(|error| error.to_string())
             }
 
             /// Turn the dial of `key` by `by` through two views and the dial of `other` through a
@@ -59,15 +66,21 @@ pub mod parity {
                 other: String,
                 by: u32,
             ) -> Result<Vec<u64>, String> {
-                let first = dial_ref::get(vec![key.clone()]).await?;
-                let again = dial_ref::get(vec![key]).await?;
-                let second = dial_ref::get(vec![other]).await?;
+                let first = dial_ref::get(vec![key.clone()])
+                    .await
+                    .map_err(|error| error.to_string())??;
+                let again = dial_ref::get(vec![key])
+                    .await
+                    .map_err(|error| error.to_string())??;
+                let second = dial_ref::get(vec![other])
+                    .await
+                    .map_err(|error| error.to_string())??;
                 Ok(vec![
-                    first.turn(by).await,
-                    again.turn(by).await,
-                    second.turn(by).await,
-                    first.position().await,
-                    second.position().await,
+                    first.turn(by).await.map_err(|error| error.to_string())?,
+                    again.turn(by).await.map_err(|error| error.to_string())?,
+                    second.turn(by).await.map_err(|error| error.to_string())?,
+                    first.position().await.map_err(|error| error.to_string())?,
+                    second.position().await.map_err(|error| error.to_string())?,
                 ])
             }
         }
@@ -89,7 +102,9 @@ pub mod parity {
                 let mut held = core::pin::pin!(dial::hold());
                 core::future::poll_fn(|cx| {
                     core::task::Poll::Ready(match core::future::Future::poll(held.as_mut(), cx) {
-                        core::task::Poll::Ready(position) => position,
+                        core::task::Poll::Ready(position) => {
+                            position.expect("an admitted method can import")
+                        }
                         core::task::Poll::Pending => 0,
                     })
                 })
@@ -98,7 +113,63 @@ pub mod parity {
 
             /// Where the provider's `main` dial stands, once `hold` answers.
             pub async fn wait() -> u64 {
-                dial::hold().await
+                dial::hold().await.expect("an admitted method can import")
+            }
+        }
+    }
+
+    pub mod construction {
+        use super::{context, dial};
+
+        /// Readings from the object's initializer and its subsequent callback.
+        #[state]
+        pub struct Readings {
+            pub initial: String,
+            pub sample: u64,
+        }
+
+        impl Default for Readings {
+            /// Read the context and provider during component state initialization.
+            fn default() -> Self {
+                #[cfg(target_arch = "wasm32")]
+                {
+                    if let Ok(initial) = context::principal()
+                        && context::log(context::Level::Info, "created").is_ok()
+                    {
+                        // This WIT function is synchronous, so its shared Rust wrapper is ready
+                        // on the first poll even when the host awaits the provider internally.
+                        let mut sample = core::pin::pin!(dial::sample());
+                        let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+                        if let core::task::Poll::Ready(Ok(sample)) =
+                            core::future::Future::poll(sample.as_mut(), &mut cx)
+                        {
+                            return Self { initial, sample };
+                        }
+                    }
+                }
+                Self {
+                    initial: String::new(),
+                    sample: 0,
+                }
+            }
+        }
+
+        #[service]
+        pub struct Readout;
+
+        impl Readout {
+            /// The principal and sample read when the object was created.
+            pub fn initial() -> Result<(String, u64), String> {
+                let readings = Readings::read().map_err(|error| error.to_string())?;
+                Ok((readings.initial, readings.sample))
+            }
+
+            /// Read the context and provider from a component's admitted callback.
+            pub async fn check() -> Result<(String, u64), String> {
+                let principal = context::principal().map_err(|error| error.to_string())?;
+                context::log(context::Level::Info, "checked").map_err(|error| error.to_string())?;
+                let sample = dial::sample().await.map_err(|error| error.to_string())?;
+                Ok((principal, sample))
             }
         }
     }
@@ -152,7 +223,8 @@ pub mod parity {
                         marks: Marks::default(),
                     };
                 })
-                .expect("a call of the owner updates it")
+                .expect("a call of the owner updates it");
+                Book::read().expect("a call of the owner reads it")
             }
 
             /// Record a deposit and return the balance after it.
@@ -162,8 +234,8 @@ pub mod parity {
                     book.entries.push(Entry { label, amount });
                     book.last = Some(Movement::Deposit(amount));
                 })
-                .expect("a call of the owner updates it")
-                .balance
+                .expect("a call of the owner updates it");
+                Book::read().expect("a call of the owner reads it").balance
             }
 
             /// Move `amount` to `to` and return the balance after it, or why the balance is short.
@@ -175,6 +247,7 @@ pub mod parity {
                     book.balance -= amount as i64;
                     book.last = Some(Movement::Transfer { to, amount });
                 })
+                .and_then(|()| Book::read())
                 .map_err(|error| error.to_string())?
                 .balance)
             }
@@ -720,6 +793,7 @@ pub mod parity {
             /// Set the same candidate a native session task would submit.
             pub fn set(done: u32) -> Result<u32, String> {
                 Progress::update(|progress| progress.done = done)
+                    .and_then(|()| Progress::read())
                     .map(|progress| progress.done)
                     .map_err(|error| error.to_string())
             }
@@ -772,6 +846,7 @@ pub mod parity {
                 /// Add `by` to the count, or answer why the count was kept.
                 pub fn add(by: u32) -> Result<u32, String> {
                     Count::update(|count| count.value += by)
+                        .and_then(|()| Count::read())
                         .map(|count| count.value)
                         .map_err(|error| format!("{error:?}"))
                 }
@@ -779,8 +854,11 @@ pub mod parity {
                 /// Add `by` to the count once the provider's `hold` answers, which it does once
                 /// the call is cancelled: the update answers `Cancelled` and keeps the count.
                 pub async fn patient(by: u32) -> Result<u32, String> {
-                    super::super::dial::hold().await;
+                    super::super::dial::hold()
+                        .await
+                        .expect("an admitted method can import");
                     Count::update(|count| count.value += by)
+                        .and_then(|()| Count::read())
                         .map(|count| count.value)
                         .map_err(|error| format!("{error:?}"))
                 }
@@ -851,6 +929,82 @@ pub mod parity {
                         .map(|strict| strict.value)
                         .map_err(|error| format!("{error:?}"))
                 }
+            }
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tembra::orb(
+    package = "example:construction@1.0.0",
+    context,
+    wit = "consumed",
+    import = "example:dials/dial@1.0.0"
+)]
+pub mod construction_native {
+    pub use ::tembra::ContextError;
+    use std::{cell::RefCell, future::Future, pin::Pin};
+
+    /// Let the parity test observe the object before its task runs.
+    #[inputs]
+    pub struct Gate {
+        pub wait: RefCell<Option<Pin<Box<dyn Future<Output = ()>>>>>,
+    }
+
+    pub mod construction {
+        use super::{Gate, context, dial};
+
+        /// Readings from the object's create and its subsequent task.
+        #[state]
+        #[derive(Default)]
+        pub struct Readings {
+            pub initial: String,
+            pub sample: u64,
+        }
+
+        #[service]
+        pub struct Readout;
+
+        impl Readout {
+            /// Initialize from the provider, then declare a task that uses the same authority.
+            #[create]
+            async fn create(
+                inputs: &Gate,
+                declaration: &::tembra::Declaration,
+            ) -> ::tembra::Result<Self> {
+                let initial = context::principal()?;
+                context::log(context::Level::Info, "created")?;
+                let sample = dial::sample().await?;
+                let state = declaration.state(Readings { initial, sample })?;
+                let wait = inputs.wait.borrow_mut().take();
+                declaration.task(move |task| {
+                    Box::pin(async move {
+                        if let Some(wait) = wait {
+                            wait.await;
+                        }
+                        task.root(move |context| {
+                            let principal = super::context::principal();
+                            Box::pin(async move {
+                                let principal = principal?;
+                                super::context::log(super::context::Level::Info, "checked")?;
+                                let sample = dial::sample().await?;
+                                state.update(&context, |value| {
+                                    value.initial = principal;
+                                    value.sample = sample;
+                                })?;
+                                Ok(())
+                            })
+                        })
+                        .await
+                    })
+                })?;
+                Ok(Self)
+            }
+
+            /// Read the values published by create or by the task.
+            pub fn initial() -> Result<(String, u64), String> {
+                let readings = Readings::read().map_err(|error| error.to_string())?;
+                Ok((readings.initial, readings.sample))
             }
         }
     }

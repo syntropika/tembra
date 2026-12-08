@@ -147,7 +147,12 @@ export interface StatefulReference<T = unknown> extends ReferenceBase {
   readonly state: Readable<T>;
 }
 
-export type DynamicReference = StatefulReference<any> & Record<string, any>;
+/** A dynamically acquired reference whose state is available after a property check. */
+export type DynamicReference = (
+  | (ReferenceBase & { readonly state?: never })
+  | StatefulReference<unknown>
+) &
+  Record<string, any>;
 
 type EnvironmentState<Environment> = 0 extends 1 & Environment
   ? unknown
@@ -162,10 +167,8 @@ type EnvironmentState<Environment> = 0 extends 1 & Environment
       : never;
 
 type ServiceState<Service> = Service extends { create: (...args: never[]) => infer Environment }
-  ? [EnvironmentState<Environment>] extends [never]
-    ? unknown
-    : EnvironmentState<Environment>
-  : unknown;
+  ? EnvironmentState<Environment>
+  : never;
 
 type ArgumentTail<Arguments extends unknown[]> = Arguments extends []
   ? []
@@ -185,9 +188,11 @@ type ConsumerMethod<Method> = Method extends (...args: infer Arguments) => infer
   : never;
 
 /** A managed reference inferred from one service's methods and explicitly returned State handles. */
-export type ServiceReference<Service extends ServiceDefinition> = StatefulReference<
-  ServiceState<Service>
-> & {
+export type ServiceReference<Service extends ServiceDefinition> = ([ServiceState<Service>] extends [
+  never,
+]
+  ? ReferenceBase
+  : StatefulReference<ServiceState<Service>>) & {
   [Method in Exclude<keyof Service["methods"], keyof StatefulReference | "then">]: ConsumerMethod<
     Service["methods"][Method]
   >;

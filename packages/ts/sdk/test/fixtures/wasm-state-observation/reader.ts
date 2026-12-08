@@ -4,7 +4,7 @@ import { orb, type Declaration, type Readable } from "@syntropika/tembra-sdk";
 function create(self: Declaration) {
   return {
     ordinary: self.get<unknown>("example:state-observation/provider@1.0.0", "main"),
-    typed: self.get<unknown>("example:typed-state/ledger@1.0.0", "main"),
+    ledger: self.get<unknown>("example:wit-state/ledger@1.0.0", "main"),
   };
 }
 
@@ -45,7 +45,7 @@ export default orb({
           return observe(environment.ordinary.state, true);
         },
         typed(environment: ReturnType<typeof create>) {
-          return observe(environment.typed.state, true);
+          return observe(environment.ledger.state, true);
         },
       },
     },

@@ -9,6 +9,9 @@ interface dial {
   /// Where the dial stands.
   position: async func() -> u64;
 
+  /// A fixed reading, available synchronously through the component ABI.
+  sample: func() -> u64;
+
   /// Where the dial stands, answered once the call is cancelled.
   hold: async func() -> u64;
 }

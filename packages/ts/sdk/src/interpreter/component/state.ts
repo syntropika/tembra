@@ -51,7 +51,7 @@ export class ComponentState {
 
   /**
    * Serve checked state operations under the active callback's host authority. Each answer is
-   * the import's `result<_, refusal>`: a kernel refusal is `unavailable` with its message.
+   * the import's `result<_, refusal>`. A kernel refusal carries its code, reason and message.
    */
   serve(name: string, args: readonly unknown[], execution: ExecutionScope, id: number): unknown {
     const read = () => {
@@ -69,7 +69,8 @@ export class ComponentState {
       try {
         return operation();
       } catch (error) {
-        return { tag: "err", val: { tag: "unavailable", val: failure(error).message } };
+        const { code, reason, message } = failure(error);
+        return { tag: "err", val: { tag: "unavailable", val: { code, reason, message } } };
       }
     };
     let answer: unknown;
@@ -92,7 +93,7 @@ export class ComponentState {
           change: wire[1],
         }),
       );
-    } else throw new Error("Unknown typed state function");
+    } else throw new Error("Unknown WIT state function");
     const slot = this.binding[name as "current" | "read" | "apply"];
     const checked = check(this.contract, slot, false, encode(answer));
     return lift(this.signatures.get(slot)?.result, JSON.parse(checked.text));

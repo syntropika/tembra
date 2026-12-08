@@ -1,4 +1,4 @@
-//! Explicit, checked roles for service-owned typed state and its lifecycle callbacks.
+//! Explicit, checked roles for service-owned WIT state and its lifecycle callbacks.
 use crate::{Error, Function, FunctionKind, Interface, Item, Kind, PreparedContract, Ty};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -57,15 +57,15 @@ impl PreparedContract {
         for (service, role) in roles {
             if crate::guest::reserved(&role.binding) || crate::guest::reserved(&role.init) {
                 return Err(Error(
-                    "typed state roles cannot redefine reserved kernel interfaces".into(),
+                    "WIT state roles cannot redefine reserved kernel interfaces".into(),
                 ));
             }
             if role.version == 0 {
-                return Err(Error("typed state requires a positive data version".into()));
+                return Err(Error("WIT state requires a positive data version".into()));
             }
             if !bindings.insert(&role.binding) || !callbacks.insert(&role.init) {
                 return Err(Error(
-                    "typed state interfaces cannot be reused by services".into(),
+                    "WIT state interfaces cannot be reused by services".into(),
                 ));
             }
             let exported = self.model().exports.iter().any(|entry| {
@@ -81,7 +81,7 @@ impl PreparedContract {
                 || self.model().paired().contains(service)
             {
                 return Err(Error(format!(
-                    "{service}: typed state requires an exported service"
+                    "{service}: WIT state requires an exported service"
                 )));
             }
             if self.references().contains_key(&role.binding) {
@@ -112,8 +112,7 @@ impl PreparedContract {
                 .is_some_and(crate::guest::reserved)
         {
             return Err(Error(
-                "typed state requires a callable import outside hooks and reserved interfaces"
-                    .into(),
+                "WIT state requires a callable import outside hooks and reserved interfaces".into(),
             ));
         }
         self.state_methods(import, &["current", "read", "apply"])?;
@@ -234,5 +233,5 @@ impl PreparedContract {
 
 /// Report one stable error for malformed state ABI shapes.
 pub(crate) fn invalid() -> Error {
-    Error("typed state interfaces do not match ABI version 2".into())
+    Error("WIT state interfaces do not match ABI version 2".into())
 }

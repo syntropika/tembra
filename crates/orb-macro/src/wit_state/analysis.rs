@@ -53,7 +53,7 @@ impl Builder<'_> {
         if self.active.contains(&key) {
             return Err(syn::Error::new(
                 ident.span(),
-                "typed state cannot contain recursive types",
+                "WIT state cannot contain recursive types",
             ));
         }
 
@@ -132,7 +132,7 @@ impl Builder<'_> {
             if tuple.elems.is_empty() {
                 return Err(syn::Error::new(
                     ty.span(),
-                    "typed state fields cannot be unit",
+                    "WIT state fields cannot be unit",
                 ));
             }
             return Ok(Ty::Tuple(
@@ -147,7 +147,7 @@ impl Builder<'_> {
         let Type::Path(path) = ty else {
             return Err(syn::Error::new(
                 ty.span(),
-                "typed state fields require owned portable WIT values",
+                "WIT state fields require owned portable WIT values",
             ));
         };
         let last = path.path.segments.last().expect("path segment");
@@ -197,7 +197,7 @@ impl Builder<'_> {
             if name == "Option" && matches!(inner, Ty::Option(_)) {
                 return Err(syn::Error::new(
                     ty.span(),
-                    "typed state cannot contain nested options; use an explicit enum",
+                    "WIT state cannot contain nested options; use an explicit enum",
                 ));
             }
             return Ok(if name == "Vec" {

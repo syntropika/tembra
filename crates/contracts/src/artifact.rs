@@ -101,7 +101,7 @@ impl Artifact {
         identity.validate()?;
         if !contract.states().is_empty() {
             return Err(Error(
-                "source artifacts cannot carry typed state roles".into(),
+                "source artifacts cannot carry WIT state roles".into(),
             ));
         }
         contract.check_source_profile()?;
@@ -130,7 +130,7 @@ impl Artifact {
             }
             if !roles.states.is_empty() {
                 return Err(Error(
-                    "source artifacts cannot carry typed state roles".into(),
+                    "source artifacts cannot carry WIT state roles".into(),
                 ));
             }
             if !roles.references.is_empty() {
@@ -321,7 +321,7 @@ pub(crate) fn encode_orb(identity: &Identity, contract: &PreparedContract) -> Ve
 /// Encode identity, contract and roles. Every payload spells every role map, even when empty:
 /// contributions with their priorities, declared hooks with their composition, service policies
 /// with their lifetime and linger, then reference views with their targets. A nonempty state
-/// role map appends a trailer; artifacts without typed state retain their existing bytes.
+/// role map appends a trailer; artifacts without WIT state retain their existing bytes.
 pub(crate) fn encode_orb_roles(
     identity: &Identity,
     contract: &PreparedContract,
@@ -431,7 +431,7 @@ fn decode_orb(bytes: &[u8]) -> Result<(Identity, PreparedContract, ComponentRole
                 version: reader.u32()?,
             };
             if roles.states.insert(service, state).is_some() {
-                return Err(Error("duplicate typed state role".into()));
+                return Err(Error("duplicate WIT state role".into()));
             }
         }
     }

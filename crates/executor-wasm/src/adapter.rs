@@ -22,7 +22,7 @@ pub(crate) fn orb(
     bindings: &BTreeMap<String, tembra_contracts::Binding>,
     hooks: tembra_contracts::HookPlan,
     ingress: Option<tembra_contracts::IngressBinding>,
-    capabilities: bool,
+    (compiled, capabilities): (bool, bool),
 ) -> Result<Orb> {
     let roles = |slot| {
         if capabilities {
@@ -155,6 +155,8 @@ pub(crate) fn orb(
     for requirement in metadata.requires {
         orb = orb.requires(requirement);
     }
+    let contextual_factories = compiled
+        && tembra_contracts::guest::imports(contract.model(), tembra_contracts::guest::CONTEXT);
     for service in services {
         let service_session = session.clone();
         let next = next.clone();
@@ -166,25 +168,48 @@ pub(crate) fn orb(
         let service_contract = contract.clone();
         let gate_session = session.clone();
         let service_hooks = hook_bindings.clone();
-        let mut implementation = Service::new(&service.name, move |declaration| {
-            let id = allocate_environment(&next)?;
-            Environment::create(
-                service_session.clone(),
-                id,
-                declaration,
-                Some(create_service.clone()),
-                service_imports.clone(),
-                service_contract.clone(),
-                service_hooks.clone(),
-            )
-        })
-        .signature(service.signature)
-        .contract(&service.interface, &contract.encode())
-        .lifetime(service.lifetime.into(), service.linger)
-        .before_create(move || {
-            let session = gate_session.clone();
-            async move { session.reserve_factory().await }
-        });
+        let factory = if contextual_factories {
+            Service::new_async(&service.name, move |declaration| {
+                let session = service_session.clone();
+                let next = next.clone();
+                let service = create_service.clone();
+                let imports = service_imports.clone();
+                let contract = service_contract.clone();
+                let hooks = service_hooks.clone();
+                async move {
+                    Environment::create_component(
+                        session,
+                        allocate_environment(&next)?,
+                        declaration,
+                        service,
+                        imports,
+                        contract,
+                        hooks,
+                    )
+                    .await
+                }
+            })
+        } else {
+            Service::new(&service.name, move |declaration| {
+                Environment::create(
+                    service_session.clone(),
+                    allocate_environment(&next)?,
+                    declaration,
+                    Some(create_service.clone()),
+                    service_imports.clone(),
+                    service_contract.clone(),
+                    service_hooks.clone(),
+                )
+            })
+            .before_create(move || {
+                let session = gate_session.clone();
+                async move { session.reserve_factory().await }
+            })
+        };
+        let mut implementation = factory
+            .signature(service.signature)
+            .contract(&service.interface, &contract.encode())
+            .lifetime(service.lifetime.into(), service.linger);
         // Each object of a service with a checked state role declares that state.
         if contract.states().contains_key(&service.interface) {
             implementation = implementation.state::<WireState>(

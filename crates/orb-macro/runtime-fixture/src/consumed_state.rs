@@ -49,6 +49,7 @@ pub mod archive {
                     kept.marks.push(entries::Mark::Fresh);
                     kept.access = Some(entries::Access::READ);
                 })
+                .and_then(|()| Kept::read())
                 .map(|kept| kept.marks.len() as u32)
                 .map_err(|error| error.to_string())
             }
@@ -62,6 +63,7 @@ pub mod archive {
                     kept.marks.push(entries::Mark::Kept);
                     kept.access = Some(entries::Access::READ | entries::Access::WRITE);
                 })
+                .and_then(|()| Kept::read())
                 .map(|kept| kept.last)
                 .map_err(|error| error.to_string())
             }
@@ -80,6 +82,7 @@ pub mod archive {
                         entry.place = entries::Place::Weighed(if finite { -0.0 } else { f64::NAN });
                     }
                 })
+                .and_then(|()| Kept::read())
                 .map(|kept| match kept.last.map(|entry| entry.place) {
                     Some(entries::Place::Weighed(weight)) => Some(weight.to_bits()),
                     _ => None,
@@ -133,7 +136,7 @@ mod tests {
         );
         assert_eq!(
             call(&mut pool, &host, &shelf, "alice", "weigh", json!([false])),
-            json!({"tag":"err", "val":"typed state cannot store NaN or infinite floats"})
+            json!({"tag":"err", "val":"state cannot store NaN or infinite floats"})
         );
         assert_eq!(
             call(&mut pool, &host, &shelf, "alice", "weigh", json!([true])),

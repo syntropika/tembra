@@ -152,15 +152,16 @@ fn method(
     Ok(quote! {
         impl #ident {
             /// Run the current caller's hook plan using this service object's declaration.
-            pub async fn run(input: #input_type) -> #returned {
-                let call = self::#root __tembra_import::current();
+            pub async fn run(input: #input_type) -> ::core::result::Result<#returned, ::#facade::ContextError> {
+                let call = self::#root __tembra_import::current()?;
+                let hooks = call.hooks.as_ref().ok_or(::#facade::ContextError::Unavailable)?;
                 let answered = async {
                     let encoded: ::core::result::Result<::#facade::serde_json::Value, ::std::string::String> = #encoded;
                     let input = encoded.map_err(|message| ::#facade::Error::invalid(::#facade::core::Reason::Arguments, message))?;
-                    let answer = call.hooks.#field.run(&call.context, input).await?;
+                    let answer = hooks.#field.run(&call.context, input).await?;
                     #decoded
                 }.await;
-                call.answer(answered).await
+                ::core::result::Result::Ok(call.answer(answered).await)
             }
         }
     })

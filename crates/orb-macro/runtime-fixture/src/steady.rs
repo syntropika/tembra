@@ -1,4 +1,4 @@
-/// Implements `example:counter/counter@1.0.0` from the typed state example's generated contract.
+/// Implements `example:counter/counter@1.0.0` from the WIT state example's generated contract.
 /// Its own state copies the consumed data locally, alongside a root resource and the context.
 #[cfg_attr(
     feature = "no-std",
@@ -60,16 +60,18 @@ pub mod steady {
 
         impl Counter {
             pub fn add(by: i64) -> Result<counter::Count, String> {
-                if context::principal() == "mallory" {
-                    return Err(format!("{} may not count", context::principal()));
+                let principal = context::principal().map_err(|error| error.to_string())?;
+                if principal == "mallory" {
+                    return Err(format!("{principal} may not count"));
                 }
                 Additions::with(|additions| additions.made.set(additions.made.get() + 1))
                     .map_err(|error| error.to_string())?;
-                let kept = Kept::update(|kept| {
+                Kept::update(|kept| {
                     kept.count.total += by;
                     kept.count.steps += 1;
                 })
                 .map_err(|error| error.to_string())?;
+                let kept = Kept::read().map_err(|error| error.to_string())?;
                 Ok(counter::Count {
                     total: kept.count.total,
                     steps: kept.count.steps,
@@ -97,7 +99,7 @@ mod tests {
     /// Natively too, each object keeps its count through the local state schema while methods
     /// use the consumed contract and context refuses `mallory`.
     #[test]
-    fn a_typed_state_contract_is_consumed_natively() {
+    fn a_wit_state_contract_is_consumed_natively() {
         let (mut pool, host) = hosting(steady::orb().unwrap());
         let counter = ready(&mut pool, &host, "example:counter/counter@1.0.0");
         let mut add = |principal: &str, by: i64| {

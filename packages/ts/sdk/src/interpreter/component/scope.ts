@@ -157,8 +157,9 @@ export class ComponentScope {
    * Adapt one admitted invocation to the component port without exposing it to the guest.
    * `execution` is the kernel's scope of a callback the kernel issued (a resource closer).
    */
-  exchange(context: Context, execution?: ExecutionScope): CallbackScope {
-    const kernel = this.access({ context }, execution);
+  exchange(context: Context, execution?: ExecutionScope, declaration?: Declaration): CallbackScope {
+    const authority: Authority = declaration ? { context, declaration } : { context };
+    const kernel = this.access(authority, execution);
     const ended = new AbortController();
     // Match native guest drops: a long callback can drop and reacquire the same address
     // without prematurely retiring its provider. Root cancellation remains immediate.
@@ -263,6 +264,11 @@ export class ComponentScope {
     };
   }
 
+  /** Let a component initializer await imports while its declaration remains open. */
+  declaring(declaration: Declaration, context: Context): CallbackScope {
+    return this.exchange(context, undefined, declaration);
+  }
+
   /**
    * A callback the kernel itself runs on this environment: its declaration, a validation of the
    * state a reload hands over, a resource opener. It serves only the kernel's interfaces, under
@@ -299,6 +305,8 @@ export class ComponentScope {
     return {
       table,
       execution: execution ?? table.scope.exchange(authority),
+      imports:
+        "context" in authority && Boolean(authority.context.invocation || authority.declaration),
       ...("context" in authority && table.context
         ? { principal: admittedPrincipal(authority.context) }
         : {}),

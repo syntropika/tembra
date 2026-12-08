@@ -47,7 +47,7 @@ impl PreparedContract {
                     .any(|target| target == &state.init)
             {
                 return Err(Error(
-                    "typed state roles overlap another component role".into(),
+                    "WIT state roles overlap another component role".into(),
                 ));
             }
         }

@@ -1,3 +1,4 @@
+import { observedState } from "./state-reference.ts";
 import { describe, expect, test } from "bun:test";
 import { createHost } from "../src/node.ts";
 import { orb } from "../src/orb.ts";
@@ -45,14 +46,14 @@ describe("minimal orb runtime on the real Rust Node binding", () => {
     const host = createHost();
     await host.install(counter());
     const ref = await host.get("counter", "main");
-    const before = ref.state.value;
-    expect(ref.state.value).toBe(before);
+    const before = observedState<{ value: number }>(ref).value;
+    expect(observedState<{ value: number }>(ref).value).toBe(before);
     expect(Object.isFrozen(before)).toBe(true);
     await ref.increment();
-    expect(ref.state.value.value).toBe(1);
+    expect(observedState<{ value: number }>(ref).value.value).toBe(1);
     expect(before.value).toBe(0);
     await expect(ref.set(1.5)).rejects.toMatchObject({ reason: "state_validation" });
-    expect(ref.state.value.value).toBe(1);
+    expect(observedState<{ value: number }>(ref).value.value).toBe(1);
     ref.release();
     await host.close();
     expect(host.diagnostics().objects).toBe(0);
@@ -63,7 +64,7 @@ describe("minimal orb runtime on the real Rust Node binding", () => {
     const host = createHost();
     await host.install(counter());
     const ref = await host.get("counter", "main");
-    const parity = ref.state.select((state) => state.value % 2);
+    const parity = observedState<{ value: number }>(ref).select((state) => state.value % 2);
     const seen: number[] = [];
     const detach = parity.subscribe((value: number) => seen.push(value));
     await ref.set(2);
@@ -85,9 +86,9 @@ describe("minimal orb runtime on the real Rust Node binding", () => {
     await ref.increment();
     await host.reload([counter(1, () => closed++)]);
     expect(closed).toBe(0);
-    expect(ref.state.value.value).toBe(1);
+    expect(observedState<{ value: number }>(ref).value.value).toBe(1);
     await host.reload([counter(2, () => closed++)]);
-    expect(ref.state.value.value).toBe(11);
+    expect(observedState<{ value: number }>(ref).value.value).toBe(11);
     ref.release();
     await host.close();
     expect(closed).toBe(1);

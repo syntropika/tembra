@@ -232,6 +232,11 @@ export class References {
     };
     const recordSession = session;
     const proxy = new Proxy(target, {
+      /** Report the state capability of the activated object. */
+      has: (target, property) =>
+        property === "state"
+          ? session.objects.get(record.object)?.binding !== undefined
+          : Reflect.has(target, property),
       /** Resolve service methods without exposing inherited object members. */
       get: (target, property, receiver) => {
         if (property === "then") return undefined;

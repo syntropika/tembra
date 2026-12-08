@@ -127,7 +127,8 @@ impl Schema {
         text.push_str(concat!(
             "  }\n",
             "  variant commit { stored(cursor), retained(snapshot) }\n",
-            "  variant refusal { outside, cancelled, unavailable(string) }\n",
+            "  record failure { code: string, reason: string, message: string }\n",
+            "  variant refusal { outside, cancelled, unavailable(failure) }\n",
             "  current: func() -> result<cursor, refusal>;\n",
             "  read: func() -> result<snapshot, refusal>;\n",
             "  apply: func(expected: cursor, change: patch) -> result<commit, refusal>;\n",

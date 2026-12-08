@@ -1,4 +1,4 @@
-//! Shared checked patches and lossless portable projections for typed state.
+//! Shared checked patches and lossless portable projections for WIT state.
 use crate::{Error, Kind, PreparedContract, StateBinding, Ty, states::invalid, validate::Form};
 use serde_json::{Value, json};
 
@@ -18,11 +18,14 @@ impl PreparedContract {
     }
 
     /// Project typed wide integers and unsafe integral floats to lossless portable tags.
-    pub fn state_to_portable(&self, state: &StateBinding, value: &Value) -> Result<Value, Error> {
+    pub fn state_to_portable(
+        &self,
+        state: &StateBinding,
+        mut value: Value,
+    ) -> Result<Value, Error> {
         self.checked_state(state)?;
         let ty = self.state_value(state)?;
-        self.validate(Form::Native, ty, value, 0)?;
-        let mut value = value.clone();
+        self.validate(Form::Native, ty, &value, 0)?;
         self.state_project(ty, &mut value, false)?;
         Ok(value)
     }

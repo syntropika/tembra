@@ -47,7 +47,7 @@ pub(crate) fn modules(analysis: &Analysis, served: &BTreeSet<String>) -> TokenSt
                         FunctionKind::Freestanding | FunctionKind::AsyncFreestanding
                     )
                 })
-                .map(|f| function(f, &values, &raw, false));
+                .map(|f| function(f, &values, &raw, false, &facade));
             let resources = interface.types.iter().filter_map(|(_, id)| {
                 let Ok((canonical, TypeDefKind::Resource)) = values.types.definition(Type::Id(*id))
                 else {
@@ -67,7 +67,7 @@ pub(crate) fn modules(analysis: &Analysis, served: &BTreeSet<String>) -> TokenSt
                         | FunctionKind::AsyncMethod(resource) => resource == *id,
                         _ => false,
                     })
-                    .map(|f| function(f, &values, &raw, false));
+                    .map(|f| function(f, &values, &raw, false, &facade));
                 let name = values.ty(Type::Id(*id));
                 Some(quote! { impl #name { #(#methods)* } })
             });
@@ -95,7 +95,7 @@ pub(crate) fn modules(analysis: &Analysis, served: &BTreeSet<String>) -> TokenSt
             let name = type_ident(name);
             quote! { pub use #defining::#name; }
         });
-        let functions = interface.functions.values().map(|f| function(f, &values, &raw, true));
+        let functions = interface.functions.values().map(|f| function(f, &values, &raw, true, &facade));
         guest(&field, quote! {
             /// Objects selected by key, using the common awaitable import API.
             pub mod #field {
@@ -105,8 +105,11 @@ pub(crate) fn modules(analysis: &Analysis, served: &BTreeSet<String>) -> TokenSt
                 pub struct #resource { inner: #raw::#resource }
                 impl #resource { #(#functions)* }
                 /// Acquire the object under the importing call's principal.
-                pub async fn get(key: __tembra_alloc::vec::Vec<__tembra_alloc::string::String>) -> ::core::result::Result<#resource, __tembra_alloc::string::String> {
-                    #raw::get(key).await.map(|inner| #resource { inner })
+                pub async fn get(key: __tembra_alloc::vec::Vec<__tembra_alloc::string::String>) -> ::core::result::Result<::core::result::Result<#resource, __tembra_alloc::string::String>, ::#facade::ContextError> {
+                    if !super::tembra::guest::context::available() {
+                        return ::core::result::Result::Err(::#facade::ContextError::Outside);
+                    }
+                    ::core::result::Result::Ok(#raw::get(key).await.map(|inner| #resource { inner }))
                 }
             }
         })
@@ -120,6 +123,7 @@ fn function(
     values: &Values<'_>,
     raw: &TokenStream,
     keyed: bool,
+    facade: &syn::Ident,
 ) -> TokenStream {
     let method = keyed
         || matches!(
@@ -184,9 +188,12 @@ fn function(
     };
     quote! {
         /// Call the imported WIT operation using its declared ABI.
-        pub async fn #name(#receiver #(#parameters),*) -> #result {
+        pub async fn #name(#receiver #(#parameters),*) -> ::core::result::Result<#result, ::#facade::ContextError> {
+            if !super::tembra::guest::context::available() {
+                return ::core::result::Result::Err(::#facade::ContextError::Outside);
+            }
             #(#conversions)*
-            #body
+            ::core::result::Result::Ok(#body)
         }
     }
 }

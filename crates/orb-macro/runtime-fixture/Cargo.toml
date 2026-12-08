@@ -26,7 +26,7 @@ rpc-consumer = ["dep:tembra"]
 codec-provider = ["dep:tembra"]
 codec-consumer = ["dep:tembra"]
 packet-reader = ["dep:tembra"]
-typed-state = ["dep:tembra"]
+wit-state = ["dep:tembra"]
 consumed-state = ["dep:tembra"]
 keywords = ["dep:tembra"]
 authored = ["dep:tembra"]
@@ -65,7 +65,7 @@ sdk = { package = "tembra", path = "../../tembra", default-features = false, fea
   "macros",
 ], optional = true }
 dlmalloc = { version = "0.2.12", features = ["global"], optional = true }
-# Selected author types derive Serde independently of the typed state representation.
+# Selected author types derive Serde independently of the WIT state representation.
 serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
 serde_json = { version = "1", default-features = false, features = ["alloc"] }
 

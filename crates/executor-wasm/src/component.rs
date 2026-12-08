@@ -424,7 +424,8 @@ mod state_tests {
                 variant change { keep, set(u64) }
                 record patch { total: change }
                 variant commit { stored(cursor), retained(snapshot) }
-                variant refusal { outside, cancelled, unavailable(string) }
+                record failure { code: string, reason: string, message: string }
+                variant refusal { outside, cancelled, unavailable(failure) }
                 current: func() -> result<cursor, refusal>;
                 read: func() -> result<snapshot, refusal>;
                 apply: func(expected: cursor, change: patch) -> result<commit, refusal>;
@@ -635,7 +636,14 @@ mod context_tests {
                 .iter()
                 .map(|function| function.name.as_str())
                 .collect::<Vec<_>>(),
-            ["object", "principal", "cancelled", "cancel", "log"]
+            [
+                "available",
+                "object",
+                "principal",
+                "cancelled",
+                "cancel",
+                "log"
+            ]
         );
     }
 }

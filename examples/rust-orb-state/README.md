@@ -56,7 +56,7 @@ accepts the value it inherits; a refusal fails the reload and the running revisi
 Without the marker, a function named `validate` is ordinary Rust, and a reload still checks that
 the inherited value reads as a `Count`.
 
-The generated world imports a typed state interface and exports its typed initializer. Their
+The generated world imports a wit state interface and exports its typed initializer. Their
 records contain `total: s64` and `steps: u32`, including the values used to initialize, read,
 patch and validate state. Checked metadata associates these interfaces with the counter service.
 The executor serves the state import itself: the installer requires and grants nothing.
@@ -78,7 +78,7 @@ The summary names the state next to the service:
 ```text
 exports, the services of counter:
   counter::example:counter/counter@1.0.0  methods: add, read
-kernel-managed typed state: example:counter/counter@1.0.0, version 1 (example:counter/state-counter@1.0.0)
+kernel-managed WIT state: example:counter/counter@1.0.0, version 1 (example:counter/state-counter@1.0.0)
 imports: none; the installer grants nothing
 ```
 

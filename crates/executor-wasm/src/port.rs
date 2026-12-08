@@ -366,12 +366,14 @@ impl PortEvents {
                 id,
                 packet,
                 asynchronous,
+                coded,
                 reply,
             } => Some(PortEvent::Host {
                 packet,
                 asynchronous,
                 reply: PortReply {
                     reply,
+                    coded,
                     limit: self.packet_bytes,
                     refused: (id, self.refused.clone()),
                 },
@@ -416,6 +418,7 @@ impl Drop for PortEvents {
 
 /// A response can settle only its original request, including after the guest stops observing it.
 pub struct PortReply {
+    coded: bool,
     reply: tokio::sync::oneshot::Sender<std::result::Result<String, String>>,
     limit: usize,
     /// The request's id and its exchange's refusals, which keep a refusal of this request.
@@ -431,7 +434,9 @@ impl PortReply {
                 .expect("refusals")
                 .insert(*request, error.clone());
         }
-        self.reply.send(worker::encode(result, self.limit)).is_ok()
+        self.reply
+            .send(worker::encode_reply(result, self.limit, self.coded))
+            .is_ok()
     }
 }
 

@@ -5,9 +5,9 @@
 #![cfg_attr(all(target_arch = "wasm32", feature = "no-std"), no_std)]
 extern crate alloc;
 
-#[cfg(feature = "typed-state")]
-#[path = "../../native-fixture/src/typed_state.rs"]
-mod typed_state;
+#[cfg(feature = "wit-state")]
+#[path = "../../native-fixture/src/wit_state.rs"]
+mod wit_state;
 
 #[cfg(feature = "rpc-consumer")]
 #[path = "../../native-fixture/src/rpc_consumer.rs"]
@@ -209,7 +209,8 @@ mod guest {
                         position.moves += 1;
                     }
                 })
-                .expect("a call of the owner updates it")
+                .expect("a call of the owner updates it");
+                Position::read().expect("a call of the owner reads it")
             }
 
             /// How many of the moves differ from one another: hashed with std, ordered without it.
@@ -272,7 +273,11 @@ mod guest {
     /// derives for the attribute's `import("example:counters/counter@1.0.0", keyed)`.
     pub mod keyed {
         use super::counter_ref;
-        use alloc::{format, string::String, vec};
+        use alloc::{
+            format,
+            string::{String, ToString},
+            vec,
+        };
 
         #[service]
         pub struct Counting;
@@ -283,22 +288,37 @@ mod guest {
             /// and another key's object counts on its own. A key the provider refuses is the
             /// error.
             pub async fn count(key: String, other: String, amount: u32) -> Result<String, String> {
-                let first = counter_ref::get(vec![key.clone()]).await?;
-                let again = counter_ref::get(vec![key]).await?;
-                let second = counter_ref::get(vec![other]).await?;
+                let first = counter_ref::get(vec![key.clone()])
+                    .await
+                    .map_err(|error| error.to_string())??;
+                let again = counter_ref::get(vec![key])
+                    .await
+                    .map_err(|error| error.to_string())??;
+                let second = counter_ref::get(vec![other])
+                    .await
+                    .map_err(|error| error.to_string())??;
                 let added = [
-                    first.add(amount).await,
-                    again.add(amount).await,
-                    second.add(amount).await,
+                    first.add(amount).await.map_err(|error| error.to_string())?,
+                    again.add(amount).await.map_err(|error| error.to_string())?,
+                    second
+                        .add(amount)
+                        .await
+                        .map_err(|error| error.to_string())?,
                 ];
-                let (one, two) = (first.read().await, second.read().await);
+                let (one, two) = (
+                    first.read().await.map_err(|error| error.to_string())?,
+                    second.read().await.map_err(|error| error.to_string())?,
+                );
                 Ok(format!("{added:?} {} {}", tally(&one), tally(&two)))
             }
 
             /// The tally of the object of `key`, the provider's own record, which the view's module
             /// names and this interface `use`s from the provider's.
             pub async fn read(key: String) -> Result<counter_ref::Tally, String> {
-                Ok(counter_ref::get(vec![key]).await?.read().await)
+                let reference = counter_ref::get(vec![key])
+                    .await
+                    .map_err(|error| error.to_string())??;
+                reference.read().await.map_err(|error| error.to_string())
             }
         }
 
@@ -336,7 +356,7 @@ mod guest {
         }
 
         /// The last tally a readings object took, and how many readings it made, kept by the
-        /// kernel through the typed state contract, including the provider's record.
+        /// kernel through the WIT state contract, including the provider's record.
         #[state]
         #[derive(Default, serde::Serialize, serde::Deserialize)]
         pub struct Recorded {
@@ -350,8 +370,12 @@ mod guest {
         impl Readings {
             /// Add `amount` to the provider's count, read its tally and keep it.
             pub async fn read(amount: u32, note: String) -> Reading {
-                counter::add(amount).await;
-                let tally = counter::read().await;
+                counter::add(amount)
+                    .await
+                    .expect("an admitted callback can import");
+                let tally = counter::read()
+                    .await
+                    .expect("an admitted callback can import");
                 Recorded::update(|recorded| {
                     recorded.last = Some(SavedTally {
                         key: tally.key.clone(),
@@ -407,13 +431,21 @@ mod guest {
             /// Append the job's word to its builder and return the length of the text; the
             /// builder is consumed.
             pub async fn spell_job(job: Job) -> u32 {
-                job.builder.append(job.word).await
+                job.builder
+                    .append(job.word)
+                    .await
+                    .expect("an admitted callback can import")
             }
 
             /// Spell `word` into a builder of the Orb's own, started through the import and
             /// dropped with the call, and return the length of its text.
             pub async fn spell(word: String) -> u32 {
-                texts::Builder::new(String::new()).await.append(word).await
+                texts::Builder::new(String::new())
+                    .await
+                    .expect("an admitted callback can import")
+                    .append(word)
+                    .await
+                    .expect("an admitted callback can import")
             }
         }
     }
@@ -475,7 +507,11 @@ mod guest {
 
         pub mod lending {
             use super::super::{shelf, shelf_ref};
-            use alloc::{string::String, vec, vec::Vec};
+            use alloc::{
+                string::{String, ToString},
+                vec,
+                vec::Vec,
+            };
 
             /// Lends books to the shelves of another keeper of `example:shelves/shelf@1.0.0`, the
             /// interface this Orb implements, selected by key. The world imports the interface only
@@ -489,10 +525,15 @@ mod guest {
                 /// and return how many books that shelf holds. A key the keeper refuses is the
                 /// error.
                 pub async fn lend(key: String, books: Vec<shelf::Book>) -> Result<u32, String> {
-                    let shelf = shelf_ref::get(vec![key]).await?;
+                    let shelf = shelf_ref::get(vec![key])
+                        .await
+                        .map_err(|error| error.to_string())??;
                     let mut held = 0;
                     for book in books {
-                        held = shelf.shelve(lent(book)).await;
+                        held = shelf
+                            .shelve(lent(book))
+                            .await
+                            .map_err(|error| error.to_string())?;
                     }
                     Ok(held)
                 }

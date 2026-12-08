@@ -1,6 +1,6 @@
 //! Borrowed state values become exact native JSON values without author serialization.
 use super::Codec;
-use crate::typed_state::Ty;
+use crate::wit_state::Ty;
 use proc_macro2::TokenStream;
 use quote::quote;
 
@@ -16,7 +16,7 @@ impl Codec<'_> {
                     ::#facade::serde_json::Number::from_f64(number)
                         .map(::#facade::serde_json::Value::Number)
                         .ok_or_else(|| ::std::string::String::from(
-                            "typed state cannot store NaN or infinite floats"
+                            "state cannot store NaN or infinite floats"
                         ))
                 }
             },

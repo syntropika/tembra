@@ -21,11 +21,13 @@ pub mod gate {
 
         impl Admissions {
             /// Run the hook over a fresh admission of the value.
-            pub async fn admit(value: i32) -> Admission {
+            pub async fn admit(value: i32) -> Result<Admission, String> {
                 Guard::run(Admission {
                     value,
                     blocked: false,
-                }).await
+                })
+                .await
+                .map_err(|error| error.to_string())
             }
         }
     }

@@ -30,9 +30,13 @@ pub mod tally {
         impl Counter {
             /// Add `by` to the count and say who added it and what the count is.
             pub fn add(by: u32) -> String {
-                let count = Count::update(|count| count.total += by)
-                    .expect("a call of the owner updates it");
-                format!("{} counts {}", context::principal(), count.total)
+                Count::update(|count| count.total += by).expect("a call of the owner updates it");
+                let count = Count::read().expect("a call of the owner reads it");
+                format!(
+                    "{} counts {}",
+                    context::principal().expect("an admitted callback has context"),
+                    count.total
+                )
             }
 
             /// Start the count over and return what it was.

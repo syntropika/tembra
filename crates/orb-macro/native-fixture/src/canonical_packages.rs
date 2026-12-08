@@ -62,7 +62,9 @@ pub mod consumer {
             /// Return the imported model in a derived record.
             pub async fn describe() -> Session {
                 Session {
-                    model: agent::describe().await,
+                    model: agent::describe()
+                        .await
+                        .expect("an admitted callback can import"),
                 }
             }
         }

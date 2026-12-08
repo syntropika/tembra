@@ -168,7 +168,7 @@ fn dependencies(
 }
 
 impl Contract {
-    /// Attach explicit typed state roles before deriving service and provider metadata.
+    /// Attach explicit WIT state roles before deriving service and provider metadata.
     pub fn with_states(
         mut self,
         roles: &std::collections::BTreeMap<String, crate::StateRole>,

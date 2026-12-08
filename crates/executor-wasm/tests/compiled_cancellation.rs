@@ -38,7 +38,7 @@ const PROBE: &str = "polite::example:polite/probe@1.0.0";
 /// strings are the areas the principal and the update fill, side by side at 16 and 24.
 const MODULE: &str = r#"(module
   (import "tembra:guest/context@1.0.0" "principal" (func $principal (param i32)))
-  (import "tembra:guest/context@1.0.0" "cancel" (func $cancel))
+  (import "tembra:guest/context@1.0.0" "cancel" (func $cancel (param i32)))
   (import "tembra:guest/state@1.0.0" "read" (func $read (param i32)))
   (import "tembra:guest/state@1.0.0" "update" (func $update (param i32 i32 i32)))
   (memory (export "memory") 1)
@@ -67,9 +67,9 @@ const MODULE: &str = r#"(module
     (i32.store (i32.const 160) (i32.const 0))
     i32.const 160)
   (func (export "example:polite/probe@1.0.0#late") (param $value i32) (param $len i32) (result i32)
-    call $cancel
-    i32.const 16 call $principal
-    call $cancel
+    i32.const 512 call $cancel
+    i32.const 12 call $principal
+    i32.const 512 call $cancel
     local.get $value local.get $len i32.const 24 call $update
     i32.const 16)
   (func (export "example:polite/probe@1.0.0#read") (result i32)

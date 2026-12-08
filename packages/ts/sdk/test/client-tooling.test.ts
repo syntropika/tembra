@@ -267,7 +267,7 @@ test("a generated client forwards context and arguments and returns a checked re
 });
 
 test(
-  "the WIT emitted by a Rust Orb generates a typed stateful reference",
+  "the WIT emitted by a Rust Orb generates a stateful reference",
   async () => {
     const root = await mkdtemp(
       path.join(process.env.TEMBRA_TEST_ARTIFACTS ?? tmpdir(), "tembra-state-client-"),

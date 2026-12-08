@@ -1,7 +1,7 @@
 //! Convert named records and enum cases at their declaring scopes.
 use super::Conversion;
-use crate::typed_state::{Case, NodeKind};
 use crate::wit;
+use crate::wit_state::{Case, NodeKind};
 use heck::ToUpperCamelCase;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};

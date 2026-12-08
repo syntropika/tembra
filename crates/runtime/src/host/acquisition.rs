@@ -124,14 +124,21 @@ impl Host {
                 );
             } else if acquired.activate {
                 self.ensure_orb(acquired.orb)?;
-                let before = self
+                let deferred = self
                     .0
                     .orbs
                     .borrow()
                     .get(&acquired.orb)
-                    .and_then(|services| services.get(service))
-                    .and_then(|implementation| implementation.before_create.clone());
-                if let Some(before) = before {
+                    .and_then(|services| {
+                        let implementation = services.get(service)?;
+                        (implementation.before_create.is_some()
+                            || matches!(
+                                implementation.factory,
+                                crate::orb::ServiceFactory::Async(_)
+                            ))
+                        .then(|| implementation.before_create.clone())
+                    });
+                if let Some(before) = deferred {
                     self.activate_deferred(&acquired, service.to_owned(), before)?;
                     return Ok(());
                 }

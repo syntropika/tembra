@@ -29,10 +29,10 @@ mod audit {
         impl Auditor {
             /// The call's principal and the address of the object running it; a log record too.
             pub fn whoami() -> Caller {
-                let object = context::object();
-                context::log(context::Level::Info, "whoami was asked");
+                let object = context::object().expect("an admitted callback has context");
+                context::log(context::Level::Info, "whoami was asked").expect("an admitted callback has context");
                 Caller {
-                    principal: context::principal(),
+                    principal: context::principal().expect("an admitted callback has context"),
                     key: object.key,
                     owner: object.principal,
                 }
@@ -40,13 +40,13 @@ mod audit {
 
             /// Write a message to the host's log, at level warn, attributed to this Orb by the host.
             pub fn warn(message: String) {
-                context::log(context::Level::Warn, &message);
+                context::log(context::Level::Warn, &message).expect("an admitted callback has context");
             }
 
             /// Cancel the current call from inside, then report whether the kernel sees it cancelled.
             pub fn give_up() -> bool {
-                context::cancel();
-                context::cancelled()
+                context::cancel().expect("an admitted callback has context");
+                context::cancelled().expect("an admitted callback has context")
             }
         }
     }

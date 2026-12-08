@@ -1,3 +1,4 @@
+import { observedState } from "./state-reference.ts";
 import { expect, test } from "bun:test";
 import { jsonCodec } from "../src/codec.ts";
 import { RemoteHost, type Transport } from "../src/rpc.ts";
@@ -55,7 +56,7 @@ test("an oversized Get never reaches transport or closes the channel and frees i
     expect(wire.closed).toHaveLength(0);
     const valid = remote.get("fixture.reader", "main");
     wire.reply(2, 1);
-    expect((await valid).state.value).toEqual({ value: 7 });
+    expect(observedState(await valid).value).toEqual({ value: 7 });
     expect(wire.sent).toHaveLength(1);
     expect(wire.closed).toHaveLength(0);
   } finally {
@@ -75,7 +76,7 @@ test("a serialization failure preserves existing references and frees its pendin
     ).rejects.toMatchObject({ code: "invalid", reason: "json_value" });
     expect(wire.sent).toHaveLength(1);
     expect(wire.closed).toHaveLength(0);
-    expect(reference.state.value).toEqual({ value: 7 });
+    expect(observedState(reference).value).toEqual({ value: 7 });
     const next = remote.get("fixture.reader", "next");
     wire.reply(3, 2);
     expect((await next).status).toBe("live");

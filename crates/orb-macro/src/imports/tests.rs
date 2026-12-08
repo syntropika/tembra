@@ -35,10 +35,12 @@ fn component_imports_wrap_sync_bindings_without_adding_an_await_or_a_yield() {
         .unwrap();
     assert!(normalize.sig.asyncness.is_some());
     let body = &normalize.block;
-    assert_eq!(
-        quote!(#body).to_string(),
-        "{ super :: example :: protocol :: codec :: normalize (value) }"
+    let body = quote!(#body).to_string();
+    assert!(body.contains("context :: available ()"));
+    assert!(
+        body.contains("Result :: Ok (super :: example :: protocol :: codec :: normalize (value))")
     );
+    assert!(!body.contains("await"));
     let generated = quote!(#source).to_string();
     assert!(generated.contains("pub async fn new"));
     assert!(generated.contains("pub async fn zero"));

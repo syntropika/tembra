@@ -132,7 +132,7 @@ fn guarded_patches_require_wit_state_and_its_own_invocation() {
     let mut pool = LocalPool::new();
     let host = Host::new(pool.spawner());
     let kept: Rc<RefCell<Option<State<Wire>>>> = Rc::default();
-    let typed = Service::new("typed", {
+    let wire = Service::new("wire", {
         let kept = kept.clone();
         move |declaration| {
             let state = declaration.state(Wire(json!({"count":0,"items":[1]})))?;
@@ -144,8 +144,8 @@ fn guarded_patches_require_wit_state_and_its_own_invocation() {
     .method("read", |state, _, (): ()| async move {
         Ok(state.read()?.0.clone())
     });
-    let untyped = Service::new("untyped", |declaration| {
-        declaration.internal_state(json!({"items":"invalid typed shape"}), 1, |_| Ok(()))
+    let plain = Service::new("plain", |declaration| {
+        declaration.internal_state(json!({"items":"invalid wire shape"}), 1, |_| Ok(()))
     })
     .method(
         "foreign",
@@ -154,22 +154,22 @@ fn guarded_patches_require_wit_state_and_its_own_invocation() {
             async move { apply(&state, &context, revision, patch) }
         },
     );
-    host.install(vec![Orb::new("guards", 1).service(typed).service(untyped)])
+    host.install(vec![Orb::new("guards", 1).service(wire).service(plain)])
         .unwrap();
-    let typed = Rc::new(host.get("typed", vec!["main".into()], "host").unwrap());
-    let untyped = Rc::new(host.get("untyped", vec!["main".into()], "host").unwrap());
-    pool.run_until(typed.ready()).unwrap();
-    pool.run_until(untyped.ready()).unwrap();
-    let foreign = call(&mut pool, &host, &untyped, "foreign", 0, patch()).unwrap_err();
+    let wire = Rc::new(host.get("wire", vec!["main".into()], "host").unwrap());
+    let plain = Rc::new(host.get("plain", vec!["main".into()], "host").unwrap());
+    pool.run_until(wire.ready()).unwrap();
+    pool.run_until(plain.ready()).unwrap();
+    let foreign = call(&mut pool, &host, &plain, "foreign", 0, patch()).unwrap_err();
     assert_eq!(foreign.code, Code::Forbidden);
     assert_eq!(foreign.reason, "state_owner");
     assert_eq!(
-        typed.state::<Wire>().unwrap().value().unwrap().0,
+        wire.state::<Wire>().unwrap().value().unwrap().0,
         json!({"count":0,"items":[1]})
     );
-    assert_eq!(untyped.state::<Wire>().err().unwrap().reason, "state");
-    assert_eq!(untyped.state_snapshot().unwrap_err().reason, "state");
-    typed.release().unwrap();
-    untyped.release().unwrap();
+    assert_eq!(plain.state::<Wire>().err().unwrap().reason, "state");
+    assert_eq!(plain.state_snapshot().unwrap_err().reason, "state");
+    wire.release().unwrap();
+    plain.release().unwrap();
     pool.run_until(host.close()).unwrap();
 }

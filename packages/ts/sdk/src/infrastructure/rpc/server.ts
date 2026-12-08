@@ -112,7 +112,7 @@ export function serve(
               throw new TembraError(Errors.Forbidden.Service);
             if (references.size >= channel.maxPending)
               throw new TembraError(Errors.Exhausted.RemoteReferences);
-            const reference = await host.get(payload.service, payload.key, {
+            const reference = await host.get(payload.service as string, payload.key, {
               principal: options.principal,
             });
             if (channel.closed || request.cancelled) {
@@ -124,7 +124,7 @@ export function serve(
             const methods = new Set(handle.methods);
             const object = host.session.objects.get(handle.object);
             const typed = object?.versions.get(object.orb)?.state?.options.schema !== undefined;
-            // Checked typed state uses Number only for WIT floats; custom codecs keep domain values.
+            // Checked WIT state uses Number only for WIT floats; custom codecs keep domain values.
             const observation = (value: unknown) =>
               typed && channel.codec === jsonCodec ? new StateObservation(value) : value;
             const record: Claim = {
@@ -137,6 +137,7 @@ export function serve(
             references.set(referenceId, record);
             let snapshot: { state?: unknown } = {};
             try {
+              if (!("state" in reference)) return { reference: referenceId, methods: [...methods] };
               snapshot = { state: observation(reference.state.value) };
               let initial = true;
               record.detach = reference.state.subscribe((value) => {

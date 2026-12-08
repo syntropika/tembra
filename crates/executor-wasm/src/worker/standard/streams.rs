@@ -1018,7 +1018,7 @@ impl<T: Send + 'static> Promise<T> {
         }))
     }
 
-    /// Recover the typed state of a writable future entry.
+    /// Recover the WIT state of a writable future entry.
     pub(super) fn of(state: Arc<dyn Promised>) -> wasmtime::Result<Shared<Self>> {
         let state: Arc<dyn std::any::Any + Send + Sync> = state;
         state

@@ -1,3 +1,4 @@
+import { observedState } from "./state-reference.ts";
 import { expect, test } from "bun:test";
 import { createHost } from "../src/node.ts";
 import { orb } from "../src/orb.ts";
@@ -203,8 +204,9 @@ for (const codec of [undefined, messagePackCodec])
     serve(host, server, { ...options, principal: "authenticated" });
     const remote = new RemoteHost(client, options);
     const ref = await remote.get("counter", "main");
+    const state = observedState<{ value: bigint }>(ref);
     const values: bigint[] = [];
-    const detach = ref.state
+    const detach = state
       .select<bigint>((value) => value.value)
       .subscribe((value) => values.push(value));
     expect(await ref.add(1n << 100n)).toBe(1n << 100n);
@@ -222,9 +224,9 @@ for (const codec of [undefined, messagePackCodec])
       big: 2n,
     });
     await Promise.resolve();
-    expect(ref.state.value.value).toBe(1n << 100n);
+    expect(state.value.value).toBe(1n << 100n);
     expect(values).toEqual([0n, 1n << 100n]);
-    expect(Object.isFrozen(ref.state.value)).toBe(true);
+    expect(Object.isFrozen(state.value)).toBe(true);
     detach();
     remote.close();
     expect(ref.status).toBe("gone");
