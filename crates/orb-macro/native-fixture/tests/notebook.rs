@@ -123,9 +123,8 @@ fn each_object_is_built_once_by_its_create() {
         ["create a/alice", "create a/bob", "create b/alice"]
     );
     pool.run_until_stalled();
-    for (object, label) in [(0, "a/alice"), (2, "b/alice"), (3, "a/bob")] {
-        let state = objects[object].state::<String>().unwrap().value().unwrap();
-        assert_eq!(*state, label);
+    for object in &objects {
+        assert_eq!(object.state::<String>().err().unwrap().reason, "state");
     }
     assert_eq!(
         reported(&events, "open "),

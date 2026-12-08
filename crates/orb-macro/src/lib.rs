@@ -2962,6 +2962,14 @@ fn analyze(options: Options, mut module: ItemMod) -> syn::Result<Analysis> {
             })
             .collect::<String>();
         wit.insert_str(at, &bindings);
+        let roles = state_roles(&package, &states, &state_schemas)
+            .into_iter()
+            .map(|(service, role)| {
+                let role = serde_json::to_string(&role).expect("a serializable state role");
+                format!("/// @tembra-state {service} {role}\n")
+            })
+            .collect::<String>();
+        wit.insert_str(world_at + 1, &roles);
     }
     if let Some(inline) = parsed.inline() {
         wit.push_str(inline);
@@ -3730,23 +3738,31 @@ fn manifest(analysis: &Analysis) -> EmbeddedManifest {
             .filter_map(|service| Some((service.identity(&analysis.package), service.role()?)))
             .collect(),
         references: keyed::manifest(&analysis.package, &analysis.views),
-        states: analysis
-            .states
-            .iter()
-            .zip(&analysis.state_schemas)
-            .map(|(state, schema)| {
-                (
-                    state.identity.clone(),
-                    StateRole {
-                        binding: schema.binding_identity(&analysis.package),
-                        init: schema.init_identity(&analysis.package),
-                        version: state.version,
-                    },
-                )
-            })
-            .collect(),
+        states: state_roles(&analysis.package, &analysis.states, &analysis.state_schemas),
         wit: analysis.options.wit.clone(),
     }
+}
+
+/// Bind service state to the same checked roles in WIT and component metadata.
+fn state_roles(
+    package: &str,
+    states: &[State],
+    schemas: &[typed_state::Schema],
+) -> BTreeMap<String, StateRole> {
+    states
+        .iter()
+        .zip(schemas)
+        .map(|(state, schema)| {
+            (
+                state.identity.clone(),
+                StateRole {
+                    binding: schema.binding_identity(package),
+                    init: schema.init_identity(package),
+                    version: state.version,
+                },
+            )
+        })
+        .collect()
 }
 
 /// Refuse a hook declaration whose callback does not fit its composition, and a service policy the
@@ -3822,7 +3838,6 @@ fn resolved(analysis: &Analysis) -> syn::Result<tembra_contracts::Contract> {
         }
         None => tembra_contracts::Contract::from_source(&file, &analysis.wit, Some(&world)),
     }
-    .and_then(|contract| contract.with_states(&manifest(analysis).states))
     .map_err(|error| {
         syn::Error::new(
             Span::call_site(),

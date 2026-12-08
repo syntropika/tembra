@@ -121,12 +121,13 @@ impl Reference {
 
     pub(crate) fn rpc_state(&self) -> Result<Option<crate::Readable<Value>>> {
         self.status()?;
-        match self.host.kernel().snapshot(self.object) {
-            Ok(_) => Ok(Some(crate::Readable::portable(
+        match self.host.kernel().state_is_typed(self.object) {
+            Ok(true) => Ok(Some(crate::Readable::portable(
                 self.host.clone(),
                 self.object,
                 self.released.clone(),
             ))),
+            Ok(false) => Ok(None),
             Err(error) if error.code == core::Code::Gone && error.reason == "state" => Ok(None),
             Err(error) => Err(error),
         }

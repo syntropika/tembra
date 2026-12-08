@@ -50,7 +50,12 @@ export class Values {
   }
 }
 
-const protectedValues = new WeakSet<object>();
+const protectedValues = new WeakMap<object, boolean>();
+
+/** Identify frozen data with enumerable fields and dense arrays for checked readers. */
+export function isProtectedData(value: object): boolean {
+  return protectedValues.get(value) === true;
+}
 
 /** Freezes new plain-data branches once. An externally shallow-frozen value is still traversed. */
 export function protect<T>(value: T): Readonly<T> {
@@ -65,20 +70,30 @@ export function protect<T>(value: T): Readonly<T> {
     if (protectedValues.has(value)) return;
     if (visiting.has(value)) refuse(Errors.Invalid.StateCycle, "State cannot contain cycles");
     const proto = Object.getPrototypeOf(value);
-    if (!Array.isArray(value) && proto !== Object.prototype && proto !== null)
+    const array = Array.isArray(value);
+    if (!array && proto !== Object.prototype && proto !== null)
       refuse(Errors.Invalid.StateValue, "State requires plain objects and arrays");
+    const keys = Reflect.ownKeys(value);
+    // Array indices precede length. Dense arrays have exactly those indices and length.
+    let plain =
+      !array ||
+      (proto === Array.prototype &&
+        keys.length === value.length + 1 &&
+        keys[value.length] === "length" &&
+        (value.length === 0 || keys[value.length - 1] === String(value.length - 1)));
     visiting.add(value);
-    for (const key of Reflect.ownKeys(value)) {
+    for (const key of keys) {
       if (typeof key !== "string")
         refuse(Errors.Invalid.StateValue, "State cannot contain symbol properties");
       const descriptor = Object.getOwnPropertyDescriptor(value, key)!;
       if (!Object.hasOwn(descriptor, "value"))
         refuse(Errors.Invalid.StateValue, "State cannot contain accessors");
+      if (!descriptor.enumerable && !(array && key === "length")) plain = false;
       visit(descriptor.value);
     }
     visiting.delete(value);
     Object.freeze(value);
-    protectedValues.add(value);
+    protectedValues.set(value, plain);
   }
   visit(value);
   return value;

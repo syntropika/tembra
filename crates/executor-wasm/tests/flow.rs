@@ -77,15 +77,7 @@ fn real_interpreter_flow() {
         .boxed_local()
     }))
     .unwrap();
-    assert_eq!(
-        reference
-            .state::<Value>()
-            .unwrap()
-            .value()
-            .unwrap()
-            .as_i64(),
-        Some(12)
-    );
+    assert_eq!(reference.state::<Value>().err().unwrap().reason, "state");
     reference.release().unwrap();
     pool.run_until(host.close()).unwrap();
     assert_eq!(engine.instances(), 0);

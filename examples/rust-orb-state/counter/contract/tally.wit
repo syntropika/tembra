@@ -38,6 +38,7 @@ interface state-counter-init {
   validate: func(value: value) -> result<_, string>;
 }
 
+/// @tembra-state example:counter/counter@1.0.0 {"binding":"example:counter/state-counter@1.0.0","init":"example:counter/state-counter-init@1.0.0","version":1}
 world tally {
   import state-counter;
   export state-counter-init;

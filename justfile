@@ -153,7 +153,7 @@ test-hook-lifecycle: build-node build-wasm build-sdk
 
 # Exchange actual SDK RPC frames with native and compiled Rust-hosted providers.
 test-native-rpc:
-    cargo build --locked -p tembra --features rpc --example rpc
+    cargo build --locked -p tembra --features rpc,authoring,typed-state --example rpc
     TEMBRA_NATIVE_RPC="$(realpath "${CARGO_TARGET_DIR:-target}")/debug/examples/rpc" bun test packages/ts/sdk/test/rpc-native.test.ts
     just test-rpc-resources
 

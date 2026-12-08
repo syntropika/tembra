@@ -642,7 +642,8 @@ subscription callback.
 
 ## Reactive state and deadlines
 
-`State::readable` and `Reference::state::<T>` expose immutable native snapshots.
+`State::readable` exposes immutable snapshots to the state owner.
+`Reference::state::<Value>` observes a service's WIT state.
 `Readable::select` caches projections and uses `PartialEq` to retain equal results.
 `subscribe` delivers the current value immediately and returns an `Observation` that
 detaches on drop. A reference-bound view becomes invalid and all its observations stop
@@ -670,10 +671,9 @@ elements. The shared contract checks patch shapes, the author applies its busine
 canonical data, and the kernel owns revision checks, adoption and publication.
 
 A reload requires the same structural state schema and version, then decodes and validates the
-retained value again. Changing an integer field to a string, renaming a field, or crossing between
-typed generated state and the low-level legacy JSON state interface requires an explicit migration
-outside this API. There is no automatic migration or recovery of previously rounded integers.
-Source Orb state remains dynamic.
+retained value again. State schema changes require migrating retained data explicitly.
+See [native state migration](state.md#migrate-a-native-rust-orb) for replacing `Declaration::state`
+with `typed_state` or limiting state access to its implementation with `internal_state`.
 
 The native host drives kernel clock ticks and keeps one timer for the next deadline,
 including idle/linger expiry. `Host::with_clock` permits a supplied monotonic `Clock`
@@ -683,7 +683,7 @@ it does not require Tokio. Custom clocks can override `Clock::now` for fractiona
 the native clock origin, so subsequent native operations never move time backwards.
 
 Run `cargo run --locked -p tembra --example composition` for managed dependencies,
-shared orb data and reference-bound selected state.
+shared orb data and an owner-bound state selection.
 
 ## Capability boundary
 

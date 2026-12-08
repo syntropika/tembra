@@ -165,7 +165,7 @@ mod tests {
         host.install(vec![
             Orb::new("state", 1).service(
                 crate::Service::new("state", |declaration| {
-                    declaration.state(0_u32, 1, |_| Ok(()))
+                    declaration.internal_state(0_u32, 1, |_| Ok(()))
                 })
                 .lifetime(core::Lifetime::Host, 0),
             ),
@@ -175,11 +175,13 @@ mod tests {
             for _ in 0..100 {
                 let reference = host.get("state", vec!["main".into()], "host").unwrap();
                 pool.run_until(reference.ready()).unwrap();
-                let observation = reference
-                    .state::<u32>()
-                    .unwrap()
-                    .subscribe(|_| Ok(()))
-                    .unwrap();
+                let observation = crate::Readable::<u32>::new(
+                    host.clone(),
+                    reference.object,
+                    Some(reference.released.clone()),
+                )
+                .subscribe(|_| Ok(()))
+                .unwrap();
                 assert_eq!(host.0.observers.borrow()[&reference.object()].len(), 1);
                 if explicit_detach {
                     observation.detach();

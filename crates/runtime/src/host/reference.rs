@@ -26,16 +26,9 @@ impl Reference {
         if self.status()? != core::Status::Live {
             return Err(Error::invalid(Reason::NotReady, "reference is not live"));
         }
+        self.check_observable_state()?;
         let snapshot = self.host.kernel().snapshot(self.object)?;
         Ok((snapshot, self.host.portable_value(snapshot.value)?))
-    }
-
-    /// Whether this live reference observes a schema-driven portable state boundary.
-    pub fn state_is_typed(&self) -> Result<bool> {
-        if self.status()? != core::Status::Live {
-            return Err(Error::invalid(Reason::NotReady, "reference is not live"));
-        }
-        self.host.kernel().state_is_typed(self.object)
     }
 
     /// Read this reference's kernel identity.
@@ -413,11 +406,25 @@ impl Drop for Reference {
 }
 
 impl Reference {
+    /// Require WIT state before creating an observer or encoding a reference snapshot.
+    fn check_observable_state(&self) -> Result<()> {
+        if self.host.kernel().state_is_typed(self.object)? {
+            Ok(())
+        } else {
+            Err(Error::new(
+                core::Code::Gone,
+                Reason::State,
+                "service has no WIT state",
+            ))
+        }
+    }
+
     /// Read native typed state and bind all its observers to this claim's lifetime.
     pub fn state<T: 'static>(&self) -> Result<crate::Readable<T>> {
         if self.status()? != core::Status::Live {
             return Err(Error::invalid(Reason::NotReady, "reference is not live"));
         }
+        self.check_observable_state()?;
         let view =
             crate::Readable::new(self.host.clone(), self.object, Some(self.released.clone()));
         view.value()?;

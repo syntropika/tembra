@@ -136,7 +136,7 @@ world counters {
                     let name = format!("{}/{}", address.key.join("/"), address.principal);
                     counter.events.borrow_mut().push(format!("create {name}"));
                     let limit = (counter.limit)(&address);
-                    let count = declaration.state(0, 1, move |count: &u32| {
+                    let count = declaration.internal_state(0, 1, move |count: &u32| {
                         if *count <= limit {
                             Ok(())
                         } else {
@@ -376,11 +376,7 @@ fn session(orb: fn(&Events) -> Orb) -> (Vec<String>, Vec<String>) {
         }))
         .unwrap();
     answers.extend(called);
-    let state = references[0]
-        .state::<u32>()
-        .and_then(|state| state.value())
-        .unwrap();
-    answers.push(format!("a/alice state: {state}"));
+    assert_eq!(references[0].state::<u32>().err().unwrap().reason, "state");
     for reference in &references {
         reference.release().unwrap();
     }

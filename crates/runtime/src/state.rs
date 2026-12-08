@@ -1,5 +1,4 @@
 use crate::{Context, Error, Host, Result, core};
-use serde::Serialize;
 use std::{marker::PhantomData, rc::Rc};
 
 pub(crate) type StateEncoder<T> = Rc<dyn Fn(&T) -> Result<serde_json::Value>>;
@@ -11,7 +10,7 @@ pub struct State<T> {
     host: Host,
     object: core::Id,
     validate: Validator<T>,
-    encode: StateEncoder<T>,
+    encode: Option<StateEncoder<T>>,
     marker: PhantomData<T>,
 }
 impl<T> Clone for State<T> {
@@ -26,7 +25,7 @@ impl<T> Clone for State<T> {
         }
     }
 }
-impl<T: Serialize + 'static> State<T> {
+impl<T: 'static> State<T> {
     /// Bind typed state access to one kernel object.
     pub(crate) fn new(
         host: Host,
@@ -35,18 +34,7 @@ impl<T: Serialize + 'static> State<T> {
         version: u32,
         validate: impl Fn(&T) -> Result<()> + 'static,
     ) -> Result<Self> {
-        Self::new_encoded(
-            host,
-            object,
-            initial,
-            version,
-            None,
-            validate,
-            Rc::new(|value| {
-                serde_json::to_value(value)
-                    .map_err(|error| Error::invalid(core::Reason::Serialization, error.to_string()))
-            }),
-        )
+        Self::new_encoded(host, object, initial, version, None, validate, None)
     }
 
     /// Bind an immutable schema and the codec used by portable observations.
@@ -57,7 +45,7 @@ impl<T: Serialize + 'static> State<T> {
         version: u32,
         schema: Option<String>,
         validate: impl Fn(&T) -> Result<()> + 'static,
-        encode: StateEncoder<T>,
+        encode: Option<StateEncoder<T>>,
     ) -> Result<Self> {
         validate(&initial)?;
         if let Ok(snapshot) = host.kernel().snapshot(object) {

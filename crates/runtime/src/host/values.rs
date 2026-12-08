@@ -66,22 +66,22 @@ impl Host {
         encoder()
     }
 
-    /// Retain a value with a schema-aware lazy portable projection.
+    /// Retain a value and its schema-aware projection when declared portable.
     pub(crate) fn store_encoded<T: 'static>(
         &self,
         value: T,
-        encode: crate::state::StateEncoder<T>,
+        encode: Option<crate::state::StateEncoder<T>>,
     ) -> Result<core::Id> {
         let id = self.kernel().allocate_handle()?;
         let value = Rc::new(value);
-        let serialized = value.clone();
-        self.0.values.borrow_mut().insert(
-            id,
-            ValueRecord {
-                value,
-                portable: Some(Rc::new(move || encode(&serialized))),
-            },
-        );
+        let portable = encode.map(|encode| {
+            let value = value.clone();
+            Rc::new(move || encode(&value)) as Encoder
+        });
+        self.0
+            .values
+            .borrow_mut()
+            .insert(id, ValueRecord { value, portable });
         Ok(id)
     }
 

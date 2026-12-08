@@ -78,7 +78,7 @@ fn native_typed_values_validation_and_cleanup() {
             },
         )?;
         Ok((
-            self_.state(0_i32, 1, |value| {
+            self_.internal_state(0_i32, 1, |value| {
                 if (0..=100).contains(value) {
                     Ok(())
                 } else {

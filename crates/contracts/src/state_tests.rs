@@ -72,6 +72,32 @@ fn keep() -> Value {
 }
 
 #[test]
+fn the_selected_wit_world_carries_checked_state_roles() {
+    let role = format!(
+        "/// @tembra-state {SERVICE} {}\n",
+        serde_json::to_string(&roles().states[SERVICE]).unwrap()
+    );
+    let parse = |annotation: &str| {
+        let source = WIT.replace("world orb", &format!("{annotation}world orb"));
+        Contract::from_source("state.wit", &source, Some("orb"))
+    };
+    let contract = parse(&role).unwrap();
+    let state = &contract.states()[SERVICE];
+    assert_eq!(state.binding, BINDING);
+    assert_eq!(state.init, INIT);
+    assert_eq!(state.version, 1);
+    assert!(
+        parse(&role.repeat(2))
+            .err()
+            .unwrap()
+            .0
+            .contains("duplicate")
+    );
+    let invalid = role.replace(BINDING, "test:typed/missing@1.0.0");
+    assert!(parse(&invalid).err().unwrap().0.contains(SERVICE));
+}
+
+#[test]
 fn typed_roles_bind_without_providers_and_hide_callbacks() {
     let contract = prepared(WIT);
     let providers = contract

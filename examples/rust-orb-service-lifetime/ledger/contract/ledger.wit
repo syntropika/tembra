@@ -83,6 +83,9 @@ interface state-passing-init {
   validate: func(value: value) -> result<_, string>;
 }
 
+/// @tembra-state example:ledger/lingering@1.0.0 {"binding":"example:ledger/state-lingering@1.0.0","init":"example:ledger/state-lingering-init@1.0.0","version":1}
+/// @tembra-state example:ledger/passing@1.0.0 {"binding":"example:ledger/state-passing@1.0.0","init":"example:ledger/state-passing-init@1.0.0","version":1}
+/// @tembra-state example:ledger/pinned@1.0.0 {"binding":"example:ledger/state-pinned@1.0.0","init":"example:ledger/state-pinned-init@1.0.0","version":1}
 world ledger {
   import state-pinned;
   export state-pinned-init;

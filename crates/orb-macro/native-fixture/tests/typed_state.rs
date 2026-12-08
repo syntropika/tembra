@@ -324,7 +324,7 @@ fn reload_refuses_changed_types_names_and_legacy_state_without_reinterpretation(
         tembra::Service::new(
             "calculator::example:state-schema/ledger@1.0.0",
             |declaration| {
-                declaration.state(json!({"amount": 42, "label": "stable"}), 1, |_| Ok(()))
+                declaration.internal_state(json!({"amount": 42, "label": "stable"}), 1, |_| Ok(()))
             },
         )
         .signature(signature)

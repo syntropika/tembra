@@ -10,7 +10,7 @@ pub const READ: &str = "read";
 pub fn counter() -> Orb {
     // 1. Declare one state value for each counter object.
     let service = Service::new(COUNTER, |declaration| {
-        declaration.state(0_u32, 1, |value| {
+        declaration.internal_state(0_u32, 1, |value| {
             // 2. Reject invalid candidates without changing the current state.
             if *value <= 100 {
                 Ok(())

@@ -189,7 +189,7 @@ fn guarded_patches_require_typed_retained_state_and_its_own_invocation() {
         Ok((*state.value()?).clone())
     });
     let untyped = Service::new("untyped", |declaration| {
-        declaration.state(json!({"items":"invalid typed shape"}), 1, |_| Ok(()))
+        declaration.internal_state(json!({"items":"invalid typed shape"}), 1, |_| Ok(()))
     })
     .method(
         "patch",
@@ -234,10 +234,8 @@ fn guarded_patches_require_typed_retained_state_and_its_own_invocation() {
         *typed.state::<Value>().unwrap().value().unwrap(),
         json!({"count":0,"items":[1]})
     );
-    assert_eq!(
-        *untyped.state::<Value>().unwrap().value().unwrap(),
-        json!({"items":"invalid typed shape"})
-    );
+    assert_eq!(untyped.state::<Value>().err().unwrap().reason, "state");
+    assert_eq!(untyped.state_snapshot().unwrap_err().reason, "state");
     typed.release().unwrap();
     untyped.release().unwrap();
     pool.run_until(host.close()).unwrap();

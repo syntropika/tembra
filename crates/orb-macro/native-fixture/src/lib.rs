@@ -895,7 +895,7 @@ pub mod notebook {
                 let address = declaration.address()?;
                 let object = format!("{}/{}", address.key.join("/"), address.principal);
                 inputs.events.borrow_mut().push(format!("create {object}"));
-                declaration.state(object.clone(), 1, |_| Ok(()))?;
+                declaration.internal_state(object.clone(), 1, |_| Ok(()))?;
                 let (opened, closed) = (inputs.events.clone(), inputs.events.clone());
                 let label = object.clone();
                 let journal = declaration.resource(
@@ -1533,7 +1533,7 @@ pub mod counters {
                 let name = format!("{}/{}", address.key.join("/"), address.principal);
                 inputs.events.borrow_mut().push(format!("create {name}"));
                 let limit = (inputs.limit)(&address);
-                let count = declaration.state(0, 1, move |count: &u32| {
+                let count = declaration.internal_state(0, 1, move |count: &u32| {
                     if *count <= limit {
                         Ok(())
                     } else {

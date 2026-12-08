@@ -185,6 +185,23 @@ impl Contract {
         explicit: Option<&BTreeSet<String>>,
     ) -> Result<Self, Error> {
         let (prepared, lowered) = crate::prepare::world(&resolve, world, explicit)?;
+        let mut states = std::collections::BTreeMap::new();
+        if let Some(docs) = &resolve.worlds[world].docs.contents {
+            for line in docs.lines() {
+                let Some(role) = line.trim().strip_prefix("@tembra-state ") else {
+                    continue;
+                };
+                let (service, role) = role.split_once(' ').ok_or_else(|| {
+                    Error("a @tembra-state declaration needs a service and a JSON role".into())
+                })?;
+                let role = serde_json::from_str::<crate::StateRole>(role)
+                    .map_err(|error| Error(format!("invalid @tembra-state role: {error}")))?;
+                if states.insert(service.to_owned(), role).is_some() {
+                    return Err(Error(format!("duplicate @tembra-state role for {service}")));
+                }
+            }
+        }
+        let prepared = prepared.with_states(&states)?;
         Ok(Self {
             resolve,
             world,

@@ -2,7 +2,6 @@
 import { Code } from "../../bridge/identifiers.ts";
 import { TembraError } from "../../error.ts";
 import { Errors } from "../../errors.ts";
-import { encode } from "../../interpreter/codec.ts";
 import { ResourceOwner } from "../../interpreter/component/resources.ts";
 import type { CapturedInvocation } from "../../runtime/adapters.ts";
 import type { WitClientBackend, WitClientSchema } from "../../runtime/wit-client.ts";
@@ -80,6 +79,7 @@ export function resourceBackend(remote: RemoteDelivery, schema: WitClientSchema)
         owner.take(remote.identity, owner.nominal);
       capture.arguments?.accept();
       try {
+        let output: string | undefined;
         await remote.request(
           {
             reference: receiver?.reference ?? remote.reference,
@@ -110,10 +110,11 @@ export function resourceBackend(remote: RemoteDelivery, schema: WitClientSchema)
                   () => remote.release(item),
                 ),
             );
-            capture.output = encode(JSON.parse(result.output) as unknown);
+            output = result.output;
           },
           ctx?.signal,
         );
+        return output;
       } catch (error) {
         for (const item of owned) remote.release(item);
         throw error;

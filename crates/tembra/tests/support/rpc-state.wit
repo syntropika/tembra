@@ -1,0 +1,34 @@
+package example:rpc@1.0.0;
+
+interface counter {
+  read: func() -> s32;
+  set: func(count: s32) -> s32;
+}
+
+interface state-counter {
+  record value { count: s32, started: bool, blob: string, owner-id: u64 }
+  record cursor { owner: u64, revision: u64 }
+  record snapshot { cursor: cursor, value: value }
+  variant count-change { keep, set(s32) }
+  variant started-change { keep, set(bool) }
+  variant blob-change { keep, set(string) }
+  variant owner-id-change { keep, set(u64) }
+  record patch { count: count-change, started: started-change, blob: blob-change, owner-id: owner-id-change }
+  variant commit { stored(cursor), retained(snapshot) }
+  current: func() -> cursor;
+  read: func() -> snapshot;
+  apply: func(expected: cursor, change: patch) -> commit;
+}
+
+interface state-counter-init {
+  use state-counter.{value};
+  initial: func() -> value;
+  validate: func(value: value) -> result<_, string>;
+}
+
+/// @tembra-state example:rpc/counter@1.0.0 {"binding":"example:rpc/state-counter@1.0.0","init":"example:rpc/state-counter-init@1.0.0","version":1}
+world provider {
+  import state-counter;
+  export state-counter-init;
+  export counter;
+}

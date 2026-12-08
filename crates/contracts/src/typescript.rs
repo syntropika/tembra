@@ -3,7 +3,7 @@ mod functions;
 mod resources;
 mod types;
 
-use crate::{Contract, Error, Interface, Item, javascript_name};
+use crate::{Contract, Error, Interface, Item, Ty, javascript_name};
 use functions::{parameters, render_functions};
 use resources::resources;
 use serde::Serialize;
@@ -72,6 +72,11 @@ impl Contract {
                 signature: signatures.get(identity).map(String::as_str),
                 resources: &interface.resources,
                 functions: &description["exports"][index]["functions"],
+                state: self.states().get(identity).map(|state| {
+                    self.state_function(state.initial)
+                        .result
+                        .expect("checked state has a result")
+                }),
                 types: &description["types"],
                 javascript_names: &description["javascriptNames"],
                 imports: self
@@ -115,9 +120,16 @@ struct Schema<'a> {
     signature: Option<&'a str>,
     resources: &'a BTreeMap<String, u32>,
     functions: &'a Value,
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "state_type")]
+    state: Option<Ty>,
     types: &'a Value,
     javascript_names: &'a Value,
     imports: Vec<Import<'a>>,
+}
+
+/// Write a state reference using the same graph identities as function results.
+fn state_type<S: serde::Serializer>(ty: &Option<Ty>, serializer: S) -> Result<S::Ok, S::Error> {
+    ty.map(crate::describe::describe_ty).serialize(serializer)
 }
 
 /// The import binding and optional interface identity used by the runtime schema.
@@ -152,12 +164,16 @@ fn render_module(
     occupied.insert(service.clone());
 
     let mut resources = resources(contract, &interface.resources, identity, &mut occupied)?;
-    let roots = interface.functions.iter().flat_map(|function| {
-        parameters(function)
-            .iter()
-            .map(|param| param.ty)
-            .chain(function.result)
-    });
+    let roots = interface
+        .functions
+        .iter()
+        .flat_map(|function| {
+            parameters(function)
+                .iter()
+                .map(|param| param.ty)
+                .chain(function.result)
+        })
+        .chain(schema.state);
     let resource_types = resources
         .definitions
         .iter()
@@ -173,6 +189,10 @@ fn render_module(
         &mut types,
     )?;
 
+    let state = match schema.state {
+        Some(ty) => types.render(ty)?,
+        None => "never".into(),
+    };
     let mut declarations = types.declarations()?;
     for resource in resources.definitions.values() {
         declarations.push_str(&format!(
@@ -208,7 +228,7 @@ export const IDENTITY = {identity_literal};
 /** One object's `{identity}`, with the values a host sends and receives. */
 export interface {service} {{
   /** The acquired reference: its readiness, status, state and `release()`. */
-  readonly reference: ReferenceBase;
+  readonly reference: ReferenceBase<{state}>;
 {signatures}}}
 
 /** Acquire the service of `orb` under `key` through a `Host` or a `Context`. */
@@ -225,10 +245,10 @@ export async function get(
 ): Promise<{service}> {{
   const reference = await scope.get(`${{address.orb}}::${{IDENTITY}}`, address.key, options);
   let calls;
-  try {{ calls = witClient(reference, schema); }}
+  try {{ calls = witClient<{state}>(reference, schema); }}
   catch (error) {{ reference.release(); throw error; }}
   const client: {service} = {{
-    reference,
+    reference: calls.reference,
 {members}  }};
   return client;
 }}

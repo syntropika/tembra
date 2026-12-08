@@ -84,7 +84,7 @@ impl Environment {
                             |_| Ok(()),
                         )?
                     }
-                    None => declaration.state(initial, version, |_| Ok(()))?,
+                    None => declaration.internal_state(initial, version, |_| Ok(()))?,
                 };
                 if let Some(callback) = validate {
                     let check_state = state.clone();
@@ -260,9 +260,7 @@ impl Environment {
                     known.as_deref(),
                     || Ok(value),
                 )?;
-                if reference.state_is_typed()? {
-                    reply["portable"] = Value::Bool(true);
-                }
+                reply["portable"] = Value::Bool(true);
                 Ok(reply)
             }
             Request::ResourceDeclare {

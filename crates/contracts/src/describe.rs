@@ -113,7 +113,7 @@ fn describe_function(function: &Function) -> Value {
     value
 }
 
-fn describe_ty(ty: Ty) -> Value {
+pub(crate) fn describe_ty(ty: Ty) -> Value {
     let name = match ty {
         Ty::Bool => "bool",
         Ty::U8 => "u8",

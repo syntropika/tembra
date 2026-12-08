@@ -21,13 +21,19 @@ export function isDescriptor(value: unknown): value is ErrorDescriptor {
 export class TembraError extends Error {
   readonly code: Code;
   readonly reason: string;
+  readonly path?: string;
 
   /** Preserve the error code and reason with a readable message. */
-  constructor(error: ErrorDescriptor, message = error.message, options?: ErrorOptions) {
+  constructor(
+    error: ErrorDescriptor,
+    message = error.message,
+    options?: ErrorOptions & { path?: string },
+  ) {
     super(message, options);
     this.name = "TembraError";
     this.code = error.code;
     this.reason = error.reason;
+    if (options?.path !== undefined) this.path = options.path;
   }
 }
 

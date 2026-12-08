@@ -5,8 +5,7 @@ use futures::{
     channel::{mpsc, oneshot},
     executor::{LocalPool, block_on},
 };
-use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     cell::Cell,
     io::{self, BufRead, Read, Write},
@@ -17,9 +16,13 @@ use std::{
         mpsc as output_queue,
     },
 };
-use tembra::{Error, Host, Orb, Result, Service, rpc};
+use tembra::{
+    Context, Error, Host, Orb, Result, Service, State, TypedStateContract, contracts::Contract, rpc,
+};
 
 const COUNTER: &str = "example.counter";
+const TYPED_COUNTER: &str = "rpc-example::example:rpc/counter@1.0.0";
+const COUNTER_CONTRACT: &str = "example:rpc/counter@1.0.0";
 const PRINCIPAL: &str = "trusted-client";
 const MAX_FRAME: usize = 65_536;
 const QUEUE_CAPACITY: usize = 8;
@@ -34,78 +37,85 @@ const METHODS: [&str; 7] = [
     "oversize",
 ];
 
-#[derive(Clone, Serialize)]
-struct Snapshot {
-    value: i64,
-    started: bool,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    blob: String,
+/// Update the WIT state record under the admitted call.
+async fn set(state: Rc<State<Value>>, context: Context, (count,): (i32,)) -> Result<i32> {
+    state.update(&context, |previous| {
+        let mut next = previous.clone();
+        next["count"] = json!(count);
+        Ok(next)
+    })?;
+    Ok(count)
+}
+
+/// Return the count represented by the checked state field.
+async fn read(state: Rc<State<Value>>, _: Context, _: Value) -> Result<i64> {
+    Ok(state.value()?["count"].as_i64().expect("checked count"))
 }
 
 /// Declare the methods and state served by this example's connection.
 fn counter() -> Orb {
     let cancellations = Rc::new(Cell::new(0_u32));
     let waiting = cancellations.clone();
-    let service = Service::new(COUNTER, |declaration| {
-        declaration.state(
-            Snapshot {
-                value: 0,
-                started: false,
-                blob: String::new(),
-            },
-            1,
+    let contract = Contract::from_source(
+        "rpc-state.wit",
+        include_str!("../../crates/tembra/tests/support/rpc-state.wit"),
+        None,
+    )
+    .expect("valid example WIT");
+    let schema = TypedStateContract::from_prepared(contract.prepared().clone(), COUNTER_CONTRACT)
+        .expect("checked state role");
+    let signature = contract
+        .service_signatures()
+        .expect("valid service signatures")
+        .remove(COUNTER_CONTRACT);
+    let create = move |declaration: tembra::Declaration| {
+        declaration.typed_state(
+            json!({"count": 0, "started": false, "blob": "", "ownerId": u64::MAX}),
+            schema.clone(),
             |_| Ok(()),
         )
-    })
-    .method("set", |state, context, (value,): (i64,)| async move {
-        Ok(state
-            .update(&context, |previous| {
-                Ok(Snapshot {
-                    value,
-                    ..previous.clone()
-                })
-            })?
-            .value)
-    })
-    .method(
-        "read",
-        |state, _, _: ()| async move { Ok(state.value()?.value) },
-    )
-    .method("echo", |_, _, (value,): (Value,)| async move { Ok(value) })
-    .method("principal", |_, context, _: ()| async move {
-        context.principal()
-    })
-    .method("wait", move |state, context, _: ()| {
-        let cancellations = waiting.clone();
-        async move {
-            let signal = context.signal();
+    };
+    let typed = Service::new(TYPED_COUNTER, create.clone())
+        .signature(signature)
+        .contract(COUNTER_CONTRACT, &contract.prepared().encode())
+        .method("set", set)
+        .method("read", read);
+    let service = Service::new(COUNTER, create)
+        .method("set", set)
+        .method("read", read)
+        .method("echo", |_, _, (value,): (Value,)| async move { Ok(value) })
+        .method("principal", |_, context, _: ()| async move {
+            context.principal()
+        })
+        .method("wait", move |state, context, _: ()| {
+            let cancellations = waiting.clone();
+            async move {
+                let signal = context.signal();
+                state.update(&context, |previous| {
+                    let mut next = previous.clone();
+                    next["started"] = json!(true);
+                    Ok(next)
+                })?;
+                signal.cancelled().await;
+                cancellations.set(cancellations.get() + 1);
+                // Cancellation does not permit another state write with the expired context.
+                signal.check()?;
+                Ok(())
+            }
+        })
+        .method("cancelled", move |_, _, _: ()| {
+            let cancellations = cancellations.clone();
+            async move { Ok(cancellations.get()) }
+        })
+        .method("oversize", |state, context, _: ()| async move {
             state.update(&context, |previous| {
-                Ok(Snapshot {
-                    started: true,
-                    ..previous.clone()
-                })
+                let mut next = previous.clone();
+                next["blob"] = json!("x".repeat(MAX_FRAME));
+                Ok(next)
             })?;
-            signal.cancelled().await;
-            cancellations.set(cancellations.get() + 1);
-            // Cancellation does not permit another state write with the expired context.
-            signal.check()?;
             Ok(())
-        }
-    })
-    .method("cancelled", move |_, _, _: ()| {
-        let cancellations = cancellations.clone();
-        async move { Ok(cancellations.get()) }
-    })
-    .method("oversize", |state, context, _: ()| async move {
-        state.update(&context, |previous| {
-            Ok(Snapshot {
-                blob: "x".repeat(MAX_FRAME),
-                ..previous.clone()
-            })
-        })?;
-        Ok(())
-    })
-    .method("hidden", |_, _, _: ()| async move { Ok("private") });
+        })
+        .method("hidden", |_, _, _: ()| async move { Ok("private") });
     let service = service.access(|principal| {
         if principal == PRINCIPAL {
             METHODS.into_iter().map(str::to_owned).collect()
@@ -113,7 +123,7 @@ fn counter() -> Orb {
             Default::default()
         }
     });
-    Orb::new("rpc-example", 1).service(service)
+    Orb::new("rpc-example", 1).service(service).service(typed)
 }
 
 /// Report transport failures through the same typed error boundary as native RPC.
@@ -136,7 +146,8 @@ fn main() -> Result<()> {
     let host = Host::new(executor.spawner());
     host.install(vec![counter()])?;
     let mut options = rpc::Options::new(PRINCIPAL.to_owned(), |service, key| {
-        service == COUNTER && key.is_none_or(|key| key.first().is_some_and(|part| part != "denied"))
+        matches!(service, COUNTER | TYPED_COUNTER)
+            && key.is_none_or(|key| key.first().is_some_and(|part| part != "denied"))
     });
     options.max_frame = MAX_FRAME;
     let (output, output_frames) = output_queue::sync_channel::<Vec<u8>>(QUEUE_CAPACITY);

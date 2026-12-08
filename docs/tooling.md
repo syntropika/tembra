@@ -364,6 +364,10 @@ import { client } from "@syntropika/tembra-sdk/tooling";
 await client({ wit: "contract.wit", world: "calculator", out: "src/clients" });
 ```
 
+Generated clients expose WIT state as `ReferenceBase<State>`. The client validates state
+snapshots, observations and method results against the embedded WIT graph. See the [state
+migration guide](state.md#update-typescript-consumers) for the returned values and error fields.
+
 For a Rust Orb, add `ts_client = "src/clients"` to `#[tembra::orb]` to run the same generator
 when Cargo builds the Orb's primary library. The path is relative to the Orb's `Cargo.toml`.
 

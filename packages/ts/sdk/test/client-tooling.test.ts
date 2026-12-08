@@ -194,7 +194,7 @@ test(
   CHECKER,
 );
 
-test("a generated client acquires the kebab-case service and forwards each call unchanged", async () => {
+test("a generated client forwards context and arguments and returns a checked result", async () => {
   const root = await mkdtemp(
     path.join(process.env.TEMBRA_TEST_ARTIFACTS ?? tmpdir(), "tembra-client-"),
   );
@@ -217,10 +217,20 @@ test("a generated client acquires the kebab-case service and forwards each call 
     };
     expect(IDENTITY).toBe("example:values/shapes@1.0.0");
     const acquisitions: unknown[] = [];
+    const calls: unknown[][] = [];
     const reference = {
-      "kebab-name": (...args: unknown[]) => Promise.resolve(args),
-      numbers: (...args: unknown[]) => Promise.resolve(args.length),
-      nothing: (...args: unknown[]) => Promise.resolve(args.length),
+      "kebab-name": (...args: unknown[]) => {
+        calls.push(args);
+        return true;
+      },
+      numbers: (...args: unknown[]) => {
+        calls.push(args);
+        return "42";
+      },
+      nothing: (...args: unknown[]) => {
+        calls.push(args);
+      },
+      state: { value: { raw: true } },
       release: () => {},
     };
     const scope = {
@@ -233,24 +243,80 @@ test("a generated client acquires the kebab-case service and forwards each call 
     expect(acquisitions).toEqual([
       ["values::example:values/shapes@1.0.0", ["team", "a"], { principal: "p" }],
     ]);
-    expect(shapes.reference).toBe(reference);
-    expect(await shapes.kebabName(7, true, [{ tag: "none" }])).toEqual([
-      7,
-      true,
-      [{ tag: "none" }],
-    ]);
+    expect(() => shapes.reference.state).toThrow("The WIT service declares no state");
+    expect(await shapes.kebabName(7, true, [{ tag: "none" }])).toBe(true);
     const context = { marker: "a trailing context travels with the arguments" };
-    expect(await shapes.numbers(1, 2, 3, 4n, context)).toBe(5);
-    expect(await shapes.numbers(1, 2, 3, 4n)).toBe(4);
-    // A caller that forwards an optional context passes `undefined`, which is not an argument.
+    expect(await shapes.numbers(1, 2, 3, 4n, context)).toBe(42n);
     const forward = (context?: unknown) => shapes.numbers(1, 2, 3, 4n, context);
-    expect(await forward()).toBe(4);
-    expect(await shapes.nothing(undefined)).toBe(0);
+    expect(await forward()).toBe(42n);
+    expect(await shapes.nothing(undefined)).toBeUndefined();
+    expect(calls).toEqual([
+      [7, true, [{ tag: "none" }]],
+      [1, 2, 3, 4n, context],
+      [1, 2, 3, 4n],
+      [],
+    ]);
     expect(shapes["kebab-name"]).toBeUndefined();
   } finally {
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test(
+  "the WIT emitted by a Rust Orb generates a generic state reference",
+  async () => {
+    const root = await mkdtemp(
+      path.join(process.env.TEMBRA_TEST_ARTIFACTS ?? tmpdir(), "tembra-state-client-"),
+    );
+    try {
+      const wit = new URL(
+        "../../../../examples/rust-orb-state/counter/contract/tally.wit",
+        import.meta.url,
+      );
+      const files = await client({ wit: wit.pathname, out: root });
+      const file = path.join(root, "example-counter-counter.ts");
+      expect(files).toEqual([file]);
+      expect(await readFile(file, "utf8")).toContain("readonly reference: ReferenceBase<Value>;");
+      const site = path.join(root, "site.ts");
+      await writeFile(
+        site,
+        `
+import type { ReferenceBase } from "@syntropika/tembra-sdk";
+import { get, type Value } from "./example-counter-counter.ts";
+export async function consume(scope: Parameters<typeof get>[0]) {
+  const counter = await get(scope, { orb: "calculator", key: "main" });
+  const reference: ReferenceBase<Value> = counter.reference;
+  const total: bigint = reference.state.value.total;
+  return { total, steps: reference.state.select(state => state.steps) };
+}
+`,
+      );
+      expect([...diagnostics([file, site]).values()]).toEqual([[], []]);
+
+      await mkdir(path.join(root, "node_modules/@syntropika"), { recursive: true });
+      await symlink(sdk, path.join(root, "node_modules/@syntropika/tembra-sdk"), "dir");
+      const { get } = (await import(file)) as {
+        get: (
+          scope: unknown,
+          address: unknown,
+        ) => Promise<{ reference: { state: { value: unknown } } }>;
+      };
+      const counter = await get(
+        {
+          get: () =>
+            Promise.resolve({
+              state: { value: Object.freeze({ total: "9223372036854775807", steps: 3 }) },
+            }),
+        },
+        { orb: "calculator", key: "main" },
+      );
+      expect(counter.reference.state.value).toEqual({ total: 9223372036854775807n, steps: 3 });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+  CHECKER,
+);
 
 test("client generation supports resources and refuses a silent world and a non-WIT entry", async () => {
   const root = await mkdtemp(

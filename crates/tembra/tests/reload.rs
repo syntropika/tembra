@@ -6,14 +6,16 @@ use tembra::{Host, Orb, Service, core::Lifetime};
 /// Build two implementations with the same contract and state schema.
 fn counter(offset: u32) -> Orb {
     Orb::new("counter", 1).service(
-        Service::new("counter", |self_| self_.state(0_u32, 1, |_| Ok(())))
-            .method("read", move |state, _, (): ()| async move {
-                Ok(*state.value()? + offset)
-            })
-            .method("set", |state, context, value: u32| async move {
-                state.update(&context, |_| Ok(value))?;
-                Ok(())
-            }),
+        Service::new("counter", |self_| {
+            self_.internal_state(0_u32, 1, |_| Ok(()))
+        })
+        .method("read", move |state, _, (): ()| async move {
+            Ok(*state.value()? + offset)
+        })
+        .method("set", |state, context, value: u32| async move {
+            state.update(&context, |_| Ok(value))?;
+            Ok(())
+        }),
     )
 }
 
@@ -74,7 +76,7 @@ fn failed_native_validation_restores_the_current_version() {
     pool.run_until(reference.ready()).unwrap();
     let bad = Orb::new("counter", 1).service(
         Service::new("counter", |self_| {
-            self_.state(0_u32, 1, |_| {
+            self_.internal_state(0_u32, 1, |_| {
                 Err(tembra::Error::invalid("validation", "candidate refused"))
             })
         })
@@ -107,7 +109,10 @@ fn aborted_replacement_cannot_add_state_to_a_live_object() {
     pool.run_until(reference.ready()).unwrap();
     assert!(reference.state::<u32>().is_err());
     let candidate = Orb::new("counter", 1).service(
-        Service::new("counter", |self_| self_.state(99_u32, 1, |_| Ok(()))).method(
+        Service::new("counter", |self_| {
+            self_.internal_state(99_u32, 1, |_| Ok(()))
+        })
+        .method(
             "read",
             |state, _, (): ()| async move { Ok(*state.value()?) },
         ),

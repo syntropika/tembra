@@ -11,6 +11,9 @@ use tembra::{
     rpc::{Connection, Options, serve},
 };
 
+#[path = "support/state.rs"]
+mod fixtures;
+
 #[path = "rpc/resources.rs"]
 mod resources;
 
@@ -18,6 +21,13 @@ mod resources;
 mod window;
 
 type Frames = Rc<RefCell<Vec<Value>>>;
+
+/// The RPC state frame retains the exact 64-bit value in its portable envelope.
+fn observed(count: i32, text: &str) -> Value {
+    let mut snapshot = fixtures::snapshot(count, text);
+    snapshot["ownerId"] = json!({"$tembra":["bigint",u64::MAX.to_string()]});
+    snapshot
+}
 
 fn connection(host: &Host, options: Options) -> (Rc<Connection>, Frames) {
     let frames = Rc::new(RefCell::new(Vec::new()));
@@ -70,16 +80,52 @@ fn call(connection: &Connection, id: u64, reference: u64, method: &str, argument
 }
 
 #[test]
+fn rpc_cannot_read_or_subscribe_to_internal_state() {
+    let mut pool = LocalPool::new();
+    let host = Host::new(pool.spawner());
+    host.install(vec![
+        Orb::new("internal", 1).service(
+            Service::new("internal", |declaration| {
+                declaration.internal_state(0, 1, |_| Ok(()))
+            })
+            .method("set", |state, context, (next,): (i32,)| async move {
+                state.update(&context, |_| Ok(next))?;
+                Ok(next)
+            }),
+        ),
+    ])
+    .unwrap();
+    let (connection, frames) = connection(&host, options());
+    get(&connection, 1, "internal");
+    pool.run_until_stalled();
+    let acquired = response(&frames, 1);
+    assert!(acquired["ok"].get("state").is_none());
+    let reference = acquired["ok"]["reference"].as_u64().unwrap();
+    call(&connection, 2, reference, "set", json!([7]));
+    pool.run_until_stalled();
+    assert_eq!(response(&frames, 2)["ok"], 7);
+    assert!(
+        frames
+            .borrow()
+            .iter()
+            .all(|frame| frame["event"] != "state")
+    );
+    connection.close();
+    pool.run_until(host.close()).unwrap();
+}
+
+#[test]
 fn get_call_state_and_release_share_one_native_object() {
     let mut pool = LocalPool::new();
     let host = Host::new(pool.spawner());
     host.install(vec![
         Orb::new("counter", 1).service(
             Service::new("counter", |declaration| {
-                declaration.state(0_i32, 1, |_| Ok(()))
+                fixtures::state(&declaration, 0, "")
             })
             .method("set", |state, ctx, (value,): (i32,)| async move {
-                Ok(*state.update(&ctx, |_| Ok(value))?)
+                state.update(&ctx, |_| Ok(fixtures::snapshot(value, "")))?;
+                Ok(value)
             }),
         ),
     ])
@@ -90,7 +136,7 @@ fn get_call_state_and_release_share_one_native_object() {
     let acquired = response(&frames, 1);
     let reference = acquired["ok"]["reference"].as_u64().unwrap();
     assert_eq!(acquired["ok"]["methods"], json!(["set"]));
-    assert_eq!(acquired["ok"]["state"], 0);
+    assert_eq!(acquired["ok"]["state"], observed(0, ""));
     call(&connection, 2, reference, "set", json!([7]));
     pool.run_until_stalled();
     assert_eq!(response(&frames, 2)["ok"], 7);
@@ -102,7 +148,9 @@ fn get_call_state_and_release_share_one_native_object() {
         .collect();
     assert_eq!(
         events,
-        vec![json!({"event": "state", "payload": {"reference": reference, "value": 7}})]
+        vec![
+            json!({"event": "state", "payload": {"reference": reference, "value": observed(7, "")}})
+        ]
     );
     request(&connection, 3, "release", json!({"reference": reference}));
     pool.run_until_stalled();
@@ -125,13 +173,13 @@ fn reentrant_sender_mutation_publishes_the_latest_state_after_the_get_reply() {
             Service::new("counter", {
                 let retained = state.clone();
                 move |declaration| {
-                    let state = declaration.state(0_i32, 1, |_| Ok(()))?;
+                    let state = fixtures::state(&declaration, 0, "")?;
                     *retained.borrow_mut() = Some(state.clone());
                     Ok(state)
                 }
             })
             .method("set", |state, ctx, (value,): (i32,)| async move {
-                state.update(&ctx, |_| Ok(value))?;
+                state.update(&ctx, |_| Ok(fixtures::snapshot(value, "")))?;
                 Ok(())
             }),
         ),
@@ -150,8 +198,8 @@ fn reentrant_sender_mutation_publishes_the_latest_state_after_the_get_reply() {
         sent.borrow_mut().push(frame);
         if acquired {
             let state = state.borrow().as_ref().unwrap().clone();
-            state.update(&context, |_| Ok(7))?;
-            state.update(&context, |_| Ok(8))?;
+            state.update(&context, |_| Ok(fixtures::snapshot(7, "")))?;
+            state.update(&context, |_| Ok(fixtures::snapshot(8, "")))?;
         }
         Ok(())
     });
@@ -161,12 +209,12 @@ fn reentrant_sender_mutation_publishes_the_latest_state_after_the_get_reply() {
     pool.run_until_stalled();
     let acquired = response(&frames, 1);
     let reference = acquired["ok"]["reference"].as_u64().unwrap();
-    assert_eq!(acquired["ok"]["state"], 0);
+    assert_eq!(acquired["ok"]["state"], observed(0, ""));
     assert_eq!(frames.borrow().len(), 2);
     assert_eq!(frames.borrow()[0]["id"], 1);
     assert_eq!(
         frames.borrow()[1],
-        json!({"event": "state", "payload": {"reference": reference, "value": 8}})
+        json!({"event": "state", "payload": {"reference": reference, "value": observed(8, "")}})
     );
     host.kernel().finish_call(invocation.id).unwrap();
     host.kernel().end_root(root).unwrap();
@@ -434,7 +482,7 @@ fn oversized_initial_state_returns_a_bounded_error_without_retaining_a_claim() {
     host.install(vec![
         Orb::new("state", 1)
             .service(Service::new("large", |declaration| {
-                declaration.state("x".repeat(1024), 1, |_| Ok(()))
+                fixtures::state(&declaration, 0, &"x".repeat(1024))
             }))
             .service(Service::new("small", |_| Ok(()))),
     ])
@@ -467,17 +515,15 @@ fn oversized_initial_state_returns_a_bounded_error_without_retaining_a_claim() {
 fn oversized_live_state_closes_with_the_frame_limit_cause() {
     let mut pool = LocalPool::new();
     let host = Host::new(pool.spawner());
-    host.install(vec![
-        Orb::new("state", 1).service(
-            Service::new("state", |declaration| {
-                declaration.state(String::new(), 1, |_| Ok(()))
-            })
-            .method("grow", |state, ctx, (): ()| async move {
-                state.update(&ctx, |_| Ok("x".repeat(1024)))?;
+    host.install(vec![Orb::new("state", 1).service(
+        Service::new("state", |declaration| fixtures::state(&declaration, 0, "")).method(
+            "grow",
+            |state, ctx, (): ()| async move {
+                state.update(&ctx, |_| Ok(fixtures::snapshot(0, &"x".repeat(1024))))?;
                 Ok(())
-            }),
+            },
         ),
-    ])
+    )])
     .unwrap();
     let mut limits = options();
     limits.max_frame = 256;
@@ -843,11 +889,11 @@ fn assert_shared_state_failure_isolated(failure: SharedStateFailure) {
         Orb::new("example", 1)
             .service(
                 Service::new("shared", |declaration| {
-                    declaration.state("initial".to_owned(), 1, |_| Ok(()))
+                    fixtures::state(&declaration, 0, "initial")
                 })
                 .method("set", |state, ctx, (value,): (String,)| async move {
                     let length = value.len();
-                    state.update(&ctx, |_| Ok(value))?;
+                    state.update(&ctx, |_| Ok(fixtures::snapshot(0, &value)))?;
                     Ok(length)
                 }),
             )
@@ -914,7 +960,10 @@ fn assert_shared_state_failure_isolated(failure: SharedStateFailure) {
     broken_frames.borrow_mut().clear();
     get(&broken, 1, "shared");
     pool.run_until_stalled();
-    assert_eq!(response(&broken_frames, 1)["ok"]["state"], "initial");
+    assert_eq!(
+        response(&broken_frames, 1)["ok"]["state"],
+        observed(0, "initial")
+    );
     get(&broken, 2, "pending");
     pool.run_until_stalled();
     let pending_reference = response(&broken_frames, 2)["ok"]["reference"]
@@ -971,8 +1020,8 @@ fn assert_shared_state_failure_isolated(failure: SharedStateFailure) {
     assert_eq!(
         states,
         vec![
-            json!({"event": "state", "payload": {"reference": shared_reference, "value": updated}}),
-            json!({"event": "state", "payload": {"reference": shared_reference, "value": "next update"}}),
+            json!({"event": "state", "payload": {"reference": shared_reference, "value": observed(0, &updated)}}),
+            json!({"event": "state", "payload": {"reference": shared_reference, "value": observed(0, "next update")}}),
         ]
     );
     assert_eq!(broken_frames.borrow().len(), 2);

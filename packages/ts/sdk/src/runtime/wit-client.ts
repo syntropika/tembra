@@ -1,11 +1,13 @@
 /** Generated clients use checked WIT delivery on their reference's existing transport. */
 import type { CapturedInvocation, ResourceCapability } from "#tembra-adapters";
-import type { DynamicReference } from "../authoring/types.ts";
+import type { DynamicReference, ReferenceBase } from "../authoring/types.ts";
 import { bindingName } from "../interpreter/component/names.ts";
 import { resourceRoles, resourceDataFunction } from "../interpreter/component/resources.ts";
 import type { GraphFunction, TypeGraph } from "../interpreter/component/values.ts";
 import { encode, VALUE_LIMIT } from "../interpreter/codec.ts";
-import { shapes, lift } from "../interpreter/wit-shape.ts";
+import { shapes } from "../interpreter/wit-shape.ts";
+import { witDecoders, witValueError, type WitDecoder } from "./wit-values.ts";
+import { witReference } from "./wit-state.ts";
 import { Context, context, isContext } from "./context.ts";
 import { referenceOrigin } from "./references.ts";
 import { checkSignal } from "./signals.ts";
@@ -24,10 +26,12 @@ export interface WitClientSchema extends TypeGraph {
   readonly signature: string;
   readonly resources: Readonly<Record<string, number>>;
   readonly functions: Readonly<Record<string, GraphFunction>>;
+  readonly state?: GraphFunction["result"];
 }
 
 /** An awaitable invocation of one generated, precisely typed WIT signature. */
-export interface WitClient {
+export interface WitClient<State> {
+  readonly reference: ReferenceBase<State>;
   call<T>(method: string, args: readonly unknown[]): Promise<T>;
 }
 
@@ -51,7 +55,7 @@ export interface WitClientBackend {
     args: unknown[],
     capture: CapturedInvocation,
     context?: Context,
-  ): Promise<void>;
+  ): Promise<string | undefined>;
 }
 
 const backends = new WeakMap<object, (schema: WitClientSchema) => WitClientBackend>();
@@ -64,21 +68,43 @@ export function bindWitReference(
   backends.set(reference, backend);
 }
 
+const decoders = new WeakMap<WitClientSchema, ReturnType<typeof witDecoders>>();
+
 /** Bind typed wrappers to an SDK reference without creating another capability protocol. */
-export function witClient(reference: DynamicReference, schema: WitClientSchema): WitClient {
-  const remote = backends.get(reference);
-  if (remote) return resourceClient(schema, remote(schema));
-  if (Object.keys(schema.resources).length === 0)
+export function witClient<State>(
+  reference: DynamicReference,
+  schema: WitClientSchema,
+): WitClient<State> {
+  let decode = decoders.get(schema);
+  if (!decode) {
+    decode = witDecoders(schema);
+    decoders.set(schema, decode);
+  }
+  const state = schema.state == null ? undefined : decode(schema.state);
+  const wrapped = witReference<State>(reference, state);
+  const remote = backends.get(reference)?.(schema);
+  if (remote) return { reference: wrapped, call: resourceClient(schema, remote, decode) };
+  if (Object.keys(schema.resources).length === 0) {
+    const results = new Map(
+      Object.entries(schema.functions).map(([name, fn]) => [name, decode(fn.result)]),
+    );
     return {
-      /** Preserve local data values and the reference's existing context and checks. */
+      reference: wrapped,
+      /** Decode the local reference's data result. */
       async call<T>(method: string, args: readonly unknown[]): Promise<T> {
-        if (!Object.hasOwn(schema.functions, method))
-          throw new Error(`Unknown WIT function ${method}`);
-        return reference[method](...args) as Promise<T>;
+        const result = results.get(method);
+        if (!result) throw new Error(`Unknown WIT function ${method}`);
+        return result(await reference[method](...args), "domain") as T;
       },
     };
+  }
+  return { reference: wrapped, call: resourceClient(schema, localBackend(reference), decode) };
+}
+
+/** Keep resource delivery in the local reference's existing physical and cancellation scope. */
+function localBackend(reference: DynamicReference): WitClientBackend {
   const { session, record } = referenceOrigin(reference);
-  return resourceClient(schema, {
+  return {
     identity: session,
     run(supplied, operation) {
       const selected = supplied ? context(supplied, session) : record.context;
@@ -99,19 +125,25 @@ export function witClient(reference: DynamicReference, schema: WitClientSchema):
         ctx!,
         capture,
       );
+      return capture.output?.text;
     },
-  });
+  };
 }
 
 /** Encode, move and decode once for both local and RPC capability delivery. */
-function resourceClient(schema: WitClientSchema, backend: WitClientBackend): WitClient {
+function resourceClient(
+  schema: WitClientSchema,
+  backend: WitClientBackend,
+  decode: (type: GraphFunction["result"]) => WitDecoder,
+): WitClient<never>["call"] {
   const session = backend.identity;
   const compile = shapes(schema);
   const functions = new Map(
     Object.entries(schema.functions).map(([name, fn]) => {
       const roles = resourceRoles(schema, schema.identity, { ...fn, name });
       if (roles.stream) throw new Error("Generated clients do not support stream results");
-      return [name, { roles, shape: compile(resourceDataFunction(fn, roles)), fn }] as const;
+      const data = resourceDataFunction(fn, roles);
+      return [name, { roles, shape: compile(data), decode: decode(data.result), fn }] as const;
     }),
   );
   /** Wrap one existing owner; its methods continue to call on its own admission claim. */
@@ -188,16 +220,22 @@ function resourceClient(schema: WitClientSchema, backend: WitClientBackend): Wit
               }
             : {}),
         };
-        await backend.invoke(name, arguments_ as unknown[], capture, ctx);
+        const text = await backend.invoke(name, arguments_ as unknown[], capture, ctx);
         if (ctx) checkSignal(ctx.signal);
-        if (!capture.output)
+        if (text === undefined)
           throw new Error("Provider does not support the matching WIT capability signature");
-        const value: unknown = lift(shape.result, JSON.parse(capture.output.text));
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          throw witValueError("$", "invalid WIT result JSON");
+        }
+        const value = selected.decode(parsed, "wire");
         const capabilities = capture.capabilities ?? [];
-        const consumed = new Set<number>();
+        const consumed = roles.result ? new Set<number>() : undefined;
         const result = roles.result
           ? roles.result(value, (nominal, index) => {
-              if (typeof index !== "number" || !Number.isInteger(index) || consumed.has(index))
+              if (typeof index !== "number" || !Number.isInteger(index) || consumed!.has(index))
                 throw new Error("An owned result must redeem each attachment exactly once");
               const owner = capabilities[index];
               if (
@@ -206,11 +244,11 @@ function resourceClient(schema: WitClientSchema, backend: WitClientBackend): Wit
                 owner.nominal.name !== nominal.name
               )
                 throw new Error("Resource has another nominal type");
-              consumed.add(index);
+              consumed!.add(index);
               return wrap(owner);
             })
           : value;
-        if (consumed.size !== capabilities.length)
+        if ((consumed?.size ?? 0) !== capabilities.length)
           throw new Error("Unused result capability attachment");
         return selected.fn.result == null ? undefined : result;
       } catch (error) {
@@ -224,5 +262,5 @@ function resourceClient(schema: WitClientSchema, backend: WitClientBackend): Wit
     // cancellation wins the observation race before the provider publishes its result.
     return backend.run(ctx, call);
   };
-  return { call: <T>(name: string, args: readonly unknown[]) => invoke(name, args) as Promise<T> };
+  return <T>(name: string, args: readonly unknown[]) => invoke(name, args) as Promise<T>;
 }

@@ -26,8 +26,8 @@ impl Declaration {
         self.host.kernel().object_address(self.object)
     }
 
-    /// Declare one typed object state owned by this scope.
-    pub fn state<T: Serialize + 'static>(
+    /// Declare object state readable only through the owner's returned handle.
+    pub fn internal_state<T: 'static>(
         &self,
         initial: T,
         version: u32,
@@ -66,7 +66,7 @@ impl Declaration {
                 contract.validate(value)?;
                 validate(value)
             },
-            Rc::new(move |value| encoder.portable(value)),
+            Some(Rc::new(move |value| encoder.portable(value))),
         )?;
         self.draft.state_version.set(Some(version));
         let check = state.clone();
