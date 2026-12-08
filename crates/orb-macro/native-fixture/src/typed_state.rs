@@ -3,7 +3,11 @@
 pub mod typed_state {
     pub mod ledger {
         use super::context;
-        use alloc::{string::String, vec, vec::Vec};
+        use alloc::{
+            string::{String, ToString},
+            vec,
+            vec::Vec,
+        };
         use core::sync::atomic::{AtomicU32, Ordering};
 
         /// A test probe independent of the cancelled state candidate.
@@ -84,7 +88,7 @@ pub mod typed_state {
         impl Ledger {
             /// Return the current typed snapshot.
             pub fn read() -> Book {
-                Book::read()
+                Book::read().expect("a method of the ledger reads its book")
             }
 
             /// Store both integer limits and a record-carrying variant.
@@ -95,6 +99,7 @@ pub mod typed_state {
                     book.phase = Phase::Selected(entry(u64::MAX));
                     book.mutations += 1;
                 })
+                .map_err(|error| error.to_string())
             }
 
             /// Replace one root-list element while keeping the list length.
@@ -103,6 +108,7 @@ pub mod typed_state {
                     book.items[index as usize] = entry(serial);
                     book.mutations += 1;
                 })
+                .map_err(|error| error.to_string())
             }
 
             /// Grow a root list, which needs a structural replacement.
@@ -111,6 +117,7 @@ pub mod typed_state {
                     book.items.push(entry(serial));
                     book.mutations += 1;
                 })
+                .map_err(|error| error.to_string())
             }
 
             /// Change one numeric-list element while retaining exact wide values.
@@ -119,6 +126,7 @@ pub mod typed_state {
                     book.samples[index as usize] = sample;
                     book.mutations += 1;
                 })
+                .map_err(|error| error.to_string())
             }
 
             /// Remove a root-list element.
@@ -127,6 +135,7 @@ pub mod typed_state {
                     book.items.remove(0);
                     book.mutations += 1;
                 })
+                .map_err(|error| error.to_string())
             }
 
             /// Explicitly clear an optional field.
@@ -135,6 +144,7 @@ pub mod typed_state {
                     book.optional = None;
                     book.mutations += 1;
                 })
+                .map_err(|error| error.to_string())
             }
 
             /// Propose a candidate that the author validator refuses.
@@ -143,26 +153,27 @@ pub mod typed_state {
                     book.amount = 0;
                     book.label = String::from("refused");
                 })
+                .map_err(|error| error.to_string())
             }
 
             /// Normalize a finite negative zero before it becomes stored state.
             pub fn negative_zero() -> Result<Book, String> {
-                Book::update(|book| book.ratio = -0.0)
+                Book::update(|book| book.ratio = -0.0).map_err(|error| error.to_string())
             }
 
             /// Preserve a finite integral float outside the exact-integer range.
             pub fn large_finite() -> Result<Book, String> {
-                Book::update(|book| book.ratio = 1e20)
+                Book::update(|book| book.ratio = 1e20).map_err(|error| error.to_string())
             }
 
             /// Let the author validator refuse a finite negative value.
             pub fn negative_finite() -> Result<Book, String> {
-                Book::update(|book| book.ratio = -1.0)
+                Book::update(|book| book.ratio = -1.0).map_err(|error| error.to_string())
             }
 
             /// Propose a nonfinite candidate, which the typed boundary refuses.
             pub fn nonfinite() -> Result<Book, String> {
-                Book::update(|book| book.ratio = f64::INFINITY)
+                Book::update(|book| book.ratio = f64::INFINITY).map_err(|error| error.to_string())
             }
 
             /// Retain the inner commit when an outer candidate becomes stale.
@@ -175,7 +186,8 @@ pub mod typed_state {
                         inner.mutations += 1;
                     });
                     book.amount = 0;
-                })?;
+                })
+                .map_err(|error| error.to_string())?;
                 Ok((calls, retained))
             }
 
@@ -188,19 +200,21 @@ pub mod typed_state {
                     });
                     book.label = String::from("refused");
                 })
+                .map_err(|error| error.to_string())
             }
 
-            /// Report an author refusal even when the call was cancelled.
+            /// Cancel during the change. Cancellation takes precedence over the invalid candidate.
             pub fn cancel_refused() -> Result<Book, String> {
                 LAST_CANCEL_CALLS.store(0, Ordering::Relaxed);
-                context::cancel();
                 Book::update(|book| {
+                    context::cancel();
                     LAST_CANCEL_CALLS.fetch_add(1, Ordering::Relaxed);
                     book.label = String::from("refused");
                 })
+                .map_err(|error| error.to_string())
             }
 
-            /// Report how often a cancelled mutation closure ran and the retained snapshot.
+            /// Ask to mutate after cancelling the call. The kernel refuses before the closure runs.
             pub fn cancel() -> Result<(u32, Book), String> {
                 LAST_CANCEL_CALLS.store(0, Ordering::Relaxed);
                 context::cancel();
@@ -209,7 +223,8 @@ pub mod typed_state {
                     calls += 1;
                     LAST_CANCEL_CALLS.fetch_add(1, Ordering::Relaxed);
                     book.amount = 0;
-                })?;
+                })
+                .map_err(|error| error.to_string())?;
                 Ok((calls, retained))
             }
 

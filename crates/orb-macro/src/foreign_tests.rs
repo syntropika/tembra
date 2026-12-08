@@ -1479,93 +1479,92 @@ fn a_wasi_type_a_consumed_interface_uses_is_refused_as_a_wasi_type() {
     }
 }
 
-/// Typed state rejects external data through every container and local wrapper, rather than
-/// silently falling back to an author's serialization implementation.
+/// A state names a consumed type in any container, in a type of the module and through an alias
+/// of its path: the state's interface `use`s it from the imported interface.
 #[test]
-fn a_state_gives_serde_to_a_consumed_type_in_any_form() {
+fn a_state_holds_a_consumed_type_in_any_form() {
     let dir = consumed("forms", SHOP);
     for (types, field) in [
+        ("", "pub item: catalog::Item"),
         (
             "pub struct Holder { pub item: catalog::Item }",
             "pub held: Holder",
         ),
+        ("", "pub last: Option<catalog::Item>"),
+        ("pub type Entry = catalog::Item;", "pub items: Vec<Entry>"),
         (
-            "pub struct Pair(pub Option<catalog::Item>, pub u32);",
-            "pub pair: Pair",
-        ),
-        ("pub type Items = Vec<catalog::Item>;", "pub items: Items"),
-        (
-            "pub mod model { use super::catalog; pub type Items = Vec<catalog::Item>; }",
-            "pub items: model::Items",
+            "pub mod model { use super::catalog; pub type Entry = catalog::Item; }",
+            "pub items: Vec<model::Entry>",
         ),
         (
-            "pub mod model { use super::catalog; pub type Items = Vec<catalog::Item>; } use model::Items;",
-            "pub items: Items",
-        ),
-        ("", "pub items: [catalog::Item; 2]"),
-        (
-            "pub struct Wrap(pub catalog::Item); pub mod other { pub struct Wrap(pub u32); }",
-            "pub wrap: Wrap",
+            "pub mod model { use super::catalog; pub type Entry = catalog::Item; } use model::Entry;",
+            "pub last: Option<Entry>",
         ),
     ] {
-        let module = format!(
-            "mod shopper {{
-                pub mod shopping {{
-                    use super::catalog;
-                    {types}
-                    #[state]
-                    pub struct Kept {{ {field} }}
-                    #[service]
-                    pub struct Shopping;
-                    impl Shopping {{ pub fn count() -> u32 {{ 0 }} }}
-                }}
-            }}"
+        let module = expanded(
+            shopping(&dir),
+            &format!(
+                "mod shopper {{
+                    pub mod shopping {{
+                        use super::catalog;
+                        {types}
+                        #[state]
+                        #[derive(Default)]
+                        pub struct Kept {{ {field} }}
+                        #[service]
+                        pub struct Shopping;
+                        impl Shopping {{ pub fn price(item: catalog::Item) -> u32 {{ item.price }} }}
+                    }}
+                }}"
+            ),
         );
-        let error = refused(shopping(&dir), &module);
+        let text = resolved(&module, &dir);
         assert!(
-            error.contains("typed state requires locally declared records and enums")
-                || error.contains("typed state fields require owned portable WIT values")
-                || error.contains("which is more than a path: the macro follows an alias")
-                || error.contains("this type has no WIT equivalent"),
-            "{field}\n{error}"
+            text.contains("use example:shop/catalog@1.0.0.{item as state-use-1};"),
+            "{field}\n{text}"
         );
     }
 }
 
-/// Consumed records, flags and resources require an explicit local state representation.
+/// A state holds consumed records, variants, enums and flags, and refuses a resource or a record
+/// that holds a handle, which the kernel cannot keep.
 #[test]
-fn a_state_holds_the_consumed_types_serde_writes() {
+fn a_state_holds_consumed_data_and_refuses_handles() {
     let dir = consumed("state", SHOP);
-    let module = |fields: &str, functions: &str| {
+    let module = |fields: &str| {
         format!(
             "mod shopper {{
                 pub mod shopping {{
                     use super::catalog;
-                    pub struct Shelf {{ pub slots: Vec<catalog::Slot> }}
                     pub struct Rack {{ pub tagged: catalog::Tagged }}
+                    pub struct Shelf {{ pub slots: Vec<catalog::Slot> }}
                     #[state]
+                    #[derive(Default)]
                     pub struct Kept {{ {fields} }}
                     #[service]
                     pub struct Shopping;
-                    impl Shopping {{
-                        pub fn keep(item: catalog::Item) -> u32 {{ 0 }}
-                        {functions}
-                    }}
+                    impl Shopping {{ pub fn price(item: catalog::Item) -> u32 {{ item.price }} }}
                 }}
             }}"
         )
     };
-    for fields in [
-        "pub last: Option<catalog::Item>",
-        "pub all: Vec<catalog::Item>",
-        "pub marks: catalog::Marks",
-        "pub rack: Rack",
-        "pub cart: Option<catalog::Cart>",
-        "pub shelf: Shelf",
+    for (fields, used) in [
+        ("pub all: Vec<catalog::Item>", "item as state-use-1"),
+        ("pub pick: Option<catalog::Pick>", "pick as state-use-1"),
+        ("pub size: Option<catalog::Size>", "size as state-use-1"),
+        ("pub marks: catalog::Marks", "marks as state-use-1"),
+        ("pub rack: Rack", "tagged as state-use-1"),
     ] {
-        let error = refused(shopping(&dir), &module(fields, ""));
+        let text = resolved(&expanded(shopping(&dir), &module(fields)), &dir);
         assert!(
-            error.contains("typed state requires locally declared records and enums"),
+            text.contains(&format!("use example:shop/catalog@1.0.0.{{{used}}};")),
+            "{fields}\n{text}"
+        );
+    }
+    for fields in ["pub cart: Option<catalog::Cart>", "pub shelf: Shelf"] {
+        let error = refused(shopping(&dir), &module(fields));
+        assert!(
+            error.contains("a state holds data only, and the kernel cannot keep a handle"),
             "{fields}\n{error}"
         );
     }
@@ -1589,22 +1588,23 @@ interface lending {
 }
 ";
 
-/// An external state type remains unsupported even beside a local type with a similar name.
+/// A state's field names the consumed type it spells, beside a type of the module with the same
+/// name that a state cannot hold.
 #[test]
-fn a_state_holds_a_type_named_like_one_serde_cannot_write() {
+fn a_state_holds_a_consumed_type_named_like_one_of_the_module() {
     let dir = consumed("namesake", CATALOG);
-    let error = refused(
+    let module = expanded(
         shopping(&dir),
         "mod shopper {
             pub mod shopping {
                 use super::catalog;
                 #[state]
+                #[derive(Default)]
                 pub struct Kept { pub last: Option<catalog::Entry>, pub slot: Option<Slot> }
                 #[wit_resource]
                 pub struct Pen { pub ink: u32 }
                 impl Pen { pub fn ink(&self) -> u32 { self.ink } }
                 pub struct Entry { pub pen: Pen }
-                #[derive(serde::Serialize, Hash)]
                 pub struct Slot { pub shelf: u32 }
                 #[service]
                 pub struct Shopping;
@@ -1615,8 +1615,9 @@ fn a_state_holds_a_type_named_like_one_serde_cannot_write() {
             }
         }",
     );
+    let text = resolved(&module, &dir);
     assert!(
-        error.contains("typed state requires locally declared records and enums"),
-        "{error}"
+        text.contains("use example:shop/catalog@1.0.0.{entry as state-use-1};"),
+        "{text}"
     );
 }

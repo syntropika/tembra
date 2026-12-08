@@ -1,0 +1,5 @@
+error: a state cannot hold a `usize`: its width differs between native and wasm32 builds; use `u32` or `u64`
+ --> tests/ui/state_reaches_usize.rs:7:24
+  |
+7 |             pub total: usize,
+  |                        ^^^^^

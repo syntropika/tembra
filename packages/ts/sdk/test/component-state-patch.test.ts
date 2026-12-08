@@ -123,7 +123,7 @@ function fixture(value = seed()) {
     },
   };
   const signatures = new Map<number, Signature>([
-    [1, { params: undefined, result: initialShape }],
+    [2, { params: { items: [initialShape] }, result: undefined }],
     [5, { params: { items: [cursor, patchShape] }, result: undefined }],
   ]);
   const typed = new ComponentState("ledger", binding, contract, signatures);
@@ -162,7 +162,7 @@ test("issued scalar patches share protected branches and cross only the checked 
   expect(Object.hasOwn(state.requests[0]!, "value")).toBe(false);
   expect(state.validations).toEqual([]);
   state.typed.wire(result);
-  expect(state.validations).toEqual([binding.initial]);
+  expect(state.validations).toEqual([binding.validate]);
 });
 
 test("sparse patches retain untouched element identities and thread issued snapshots", () => {

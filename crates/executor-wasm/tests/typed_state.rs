@@ -105,7 +105,7 @@ fn native_and_compiled_typed_state_keep_exact_values_for_the_same_operations() {
     ] {
         let native_answer = call(&mut pool, &host, &native, method, arguments.clone());
         if matches!(method, "cancel" | "cancel-refused") {
-            // A cancelled mutation must also refresh a cache holding another owner's snapshot.
+            // Prime the cache with another owner before the cancelled call.
             assert_eq!(
                 call(&mut pool, &host, &other, "read", json!([])),
                 other_expected
@@ -113,6 +113,14 @@ fn native_and_compiled_typed_state_keep_exact_values_for_the_same_operations() {
         }
         let compiled_answer = call(&mut pool, &host, &compiled, method, arguments);
         assert_eq!(compiled_answer, native_answer, "{method}");
+        if matches!(method, "cancel" | "cancel-refused") {
+            assert_eq!(
+                compiled_answer,
+                json!({"tag":"err", "val":"the call was cancelled"})
+            );
+        } else if method == "cancel-calls" {
+            assert_eq!(compiled_answer, json!(0));
+        }
         assert_eq!(
             compiled_state.value().unwrap().0,
             native_state.value().unwrap().0,

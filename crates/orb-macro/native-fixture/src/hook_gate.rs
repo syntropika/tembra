@@ -29,7 +29,7 @@ pub mod hook_gate {
         impl Gate {
             /// Compose the guard while retaining the synchronous callback contract.
             pub async fn admit(value: i32) -> (i32, bool) {
-                Calls::with(|calls| calls.count += 1);
+                Calls::with(|calls| calls.count += 1).expect("a call of the owner uses it");
                 let answer = Guard::run(guard::Admission {
                     value,
                     blocked: false,

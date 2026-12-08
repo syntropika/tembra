@@ -173,8 +173,7 @@ impl PreparedContract {
                 let native = if action == "from-portable" {
                     self.state_from_portable(state, &value).map_err(invalid)?
                 } else {
-                    self.from_wire(state.initial, false, value)
-                        .map_err(invalid)?
+                    self.state_from_wire(state, value).map_err(invalid)?
                 };
                 match action.as_str() {
                     "apply" => {
@@ -183,11 +182,10 @@ impl PreparedContract {
                         let candidate = self
                             .apply_state_patch(state, &native, &args[1])
                             .map_err(invalid)?;
-                        self.to_wire(state.initial, false, candidate)
-                            .map_err(invalid)
+                        self.state_to_wire(state, candidate).map_err(invalid)
                     }
                     "portable" => self.state_to_portable(state, &native).map_err(invalid),
-                    "from-portable" => self.to_wire(state.initial, false, native).map_err(invalid),
+                    "from-portable" => self.state_to_wire(state, native).map_err(invalid),
                     _ => Err(invalid("unknown typed state action")),
                 }
             }

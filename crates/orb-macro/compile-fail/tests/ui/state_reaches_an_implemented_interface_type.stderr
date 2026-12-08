@@ -1,0 +1,5 @@
+error: the state `Kept` holds `Entry`, a record of the implemented interface example:counters/book@1.0.0: a component has an import copy and an export copy of it, two Rust types, and a state field names one type in both builds; import the interface's types, or copy the type into a type of the module
+ --> tests/ui/state_reaches_an_implemented_interface_type.rs:9:30
+  |
+9 |             pub last: Option<book::Entry>,
+  |                              ^^^^

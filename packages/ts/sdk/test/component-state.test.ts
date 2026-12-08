@@ -59,20 +59,25 @@ function fixture(onPatch?: () => void) {
     contract,
     new Map([
       [
-        1,
+        // The value's shape is the one parameter of the initializer's `validate`.
+        2,
         {
-          params: undefined,
-          result: {
-            fields: new Map<string, Shape | undefined>([
-              ["amount", "u64"],
-              ["optional", { option: "s64" }],
-              ["items", { list: "u64" }],
-              ["label", undefined],
-              ["bytes", undefined],
-              ["ratio", undefined],
-              ["data", undefined],
-            ]),
+          params: {
+            items: [
+              {
+                fields: new Map<string, Shape | undefined>([
+                  ["amount", "u64"],
+                  ["optional", { option: "s64" }],
+                  ["items", { list: "u64" }],
+                  ["label", undefined],
+                  ["bytes", undefined],
+                  ["ratio", undefined],
+                  ["data", undefined],
+                ]),
+              },
+            ],
           },
+          result: undefined,
         },
       ],
     ]),
@@ -142,8 +147,8 @@ test("typed host tables retain exact protected domain state and emit checked wir
   expect(Object.isFrozen((state.value() as typeof domain).items)).toBe(true);
   const execution = state.scope.exchange({ context: state.context });
   expect(execution.sync({ operation: "state.current", id: state.id })).toEqual({
-    owner: "91",
-    revision: "1",
+    tag: "ok",
+    val: { owner: "91", revision: "1" },
   });
   expect(execution.sync({ operation: "state.read", id: state.id })).toEqual({
     value: wire,
@@ -170,17 +175,23 @@ test("patch commits use the actual owner and revision and stale candidates are n
       expected: { owner, revision },
       change: { amount: "9007199254740993" },
     });
-  expect(apply("91", "1")).toEqual({ tag: "stored", val: { owner: "91", revision: "2" } });
+  expect(apply("91", "1")).toEqual({
+    tag: "ok",
+    val: { tag: "stored", val: { owner: "91", revision: "2" } },
+  });
   expect((state.value() as typeof domain).amount).toBe(9007199254740993n);
   for (const cursor of [
     ["91", "1"],
     ["8", "2"],
   ]) {
     expect(apply(cursor[0]!, cursor[1]!)).toEqual({
-      tag: "retained",
+      tag: "ok",
       val: {
-        cursor: { owner: "91", revision: "2" },
-        value: { ...wire, amount: "9007199254740993" },
+        tag: "retained",
+        val: {
+          cursor: { owner: "91", revision: "2" },
+          value: { ...wire, amount: "9007199254740993" },
+        },
       },
     });
   }
@@ -222,7 +233,7 @@ test("state protocol decodes checked role names and strict cursor envelopes", ()
     ).toThrow("invalid field expected");
 });
 
-test("cancelled typed patches return the authoritative snapshot without running the patch", () => {
+test("cancelled typed patches answer cancelled without running the patch", () => {
   const state = fixture();
   const signal = AbortSignal.abort(new Error("cancelled"));
   const context = {
@@ -233,8 +244,8 @@ test("cancelled typed patches return the authoritative snapshot without running 
   } as unknown as Context;
   const execution = state.scope.exchange({ context });
   expect(execution.sync({ operation: "state.current", id: state.id })).toEqual({
-    owner: "91",
-    revision: "1",
+    tag: "err",
+    val: { tag: "cancelled" },
   });
   expect(execution.sync({ operation: "state.read", id: state.id })).toEqual({
     value: wire,
@@ -250,7 +261,7 @@ test("cancelled typed patches return the authoritative snapshot without running 
       expected: { owner: "91", revision: "1" },
       change: { amount: "4" },
     }),
-  ).toEqual({ tag: "retained", val: { cursor: { owner: "91", revision: "1" }, value: wire } });
+  ).toEqual({ tag: "err", val: { tag: "cancelled" } });
   expect(state.patches()).toBe(0);
   expect(state.value()).toEqual(domain);
 });
@@ -304,8 +315,8 @@ test("cancelled physical state work retains its admitted signal after logical ro
   ended = true;
   expect(execution.sync({ operation: "signal.cancelled" })).toBe(true);
   expect(execution.sync({ operation: "state.current", id: state.id })).toEqual({
-    owner: "91",
-    revision: "1",
+    tag: "err",
+    val: { tag: "cancelled" },
   });
   expect(
     execution.sync({
@@ -314,7 +325,7 @@ test("cancelled physical state work retains its admitted signal after logical ro
       expected: { owner: "91", revision: "1" },
       change: { amount: "0" },
     }),
-  ).toEqual({ tag: "retained", val: { cursor: { owner: "91", revision: "1" }, value: wire } });
+  ).toEqual({ tag: "err", val: { tag: "cancelled" } });
   expect(state.patches()).toBe(0);
   expect(() => execution.sync({ operation: "context.check" })).toThrow("expired root");
 });

@@ -124,7 +124,12 @@ impl PreparedContract {
         let read = self.bind(&role.binding, "read", false)?;
         let apply = self.bind(&role.binding, "apply", false)?;
         let initial_fn = self.state_function(initial);
-        let value = self.state_result(initial_fn, 0)?;
+        self.state_arity(initial_fn, 0)?;
+        let (value, initial_refusal) = self.state_outcome(initial_fn)?;
+        let initial_cases = self.state_cases(initial_refusal, &["value", "rule"])?;
+        for case in initial_cases {
+            self.state_equal(case.ty.ok_or_else(invalid)?, Ty::String)?;
+        }
         self.state_record(value)?;
         self.supported(value, 0)?;
         let validate_fn = self.state_function(validate);
@@ -137,12 +142,20 @@ impl PreparedContract {
             } => self.state_equal(*err, Ty::String)?,
             _ => return Err(invalid()),
         }
-        let cursor = self.state_result(self.state_function(current), 0)?;
+        let current_fn = self.state_function(current);
+        self.state_arity(current_fn, 0)?;
+        let (cursor, refusal) = self.state_outcome(current_fn)?;
+        self.state_refusal(refusal)?;
         self.state_cursor(cursor)?;
-        let snapshot = self.state_result(self.state_function(read), 0)?;
+        let read_fn = self.state_function(read);
+        self.state_arity(read_fn, 0)?;
+        let (snapshot, read_refusal) = self.state_outcome(read_fn)?;
+        self.state_equal(refusal, read_refusal)?;
         self.state_snapshot(snapshot, cursor, value)?;
         let apply_fn = self.state_function(apply);
-        let commit = self.state_result(apply_fn, 2)?;
+        self.state_arity(apply_fn, 2)?;
+        let (commit, apply_refusal) = self.state_outcome(apply_fn)?;
+        self.state_equal(refusal, apply_refusal)?;
         self.state_equal(cursor, apply_fn.params[0].ty)?;
         self.state_patch_shape(value, apply_fn.params[1].ty)?;
         let cases = self.state_cases(commit, &["stored", "retained"])?;
@@ -191,6 +204,17 @@ impl PreparedContract {
         Ok(())
     }
 
+    /// The checked type of one service's state value, returned on successful initialization.
+    pub(crate) fn state_value(&self, state: &StateBinding) -> Result<Ty, Error> {
+        let slot = self
+            .slots()
+            .get(state.initial as usize)
+            .copied()
+            .ok_or_else(invalid)?;
+        self.state_outcome(self.function(slot))
+            .map(|(value, _)| value)
+    }
+
     /// Read a callback only after deriving its slot with `bind`.
     pub(crate) fn state_function(&self, slot: u32) -> &Function {
         self.function(self.slots()[slot as usize])
@@ -210,5 +234,5 @@ impl PreparedContract {
 
 /// Report one stable error for malformed state ABI shapes.
 pub(crate) fn invalid() -> Error {
-    Error("typed state interfaces do not match ABI version 1".into())
+    Error("typed state interfaces do not match ABI version 2".into())
 }

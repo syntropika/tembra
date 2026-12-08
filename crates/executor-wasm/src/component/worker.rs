@@ -1733,53 +1733,70 @@ async fn settle_context(
     store_result(results, lower_result(ty, &value)?)
 }
 
+/// A `resource.read` the kernel answers, or the refusal the executor gives without it.
+enum ResourceAnswer {
+    Pending(oneshot::Receiver<std::result::Result<String, String>>),
+    /// No call of an object or Orb that declares the named resource runs.
+    Outside,
+}
+
 /// Capture the issuing call's authority and publish one `resource.read` for a resource the
 /// component named, the running object's own before the root's; the kernel answers with the
-/// handle the component gave it when it opened.
+/// handle the component gave it when it opened. A call outside every owner of the name publishes
+/// nothing.
 fn resource_request(
     state: &State,
     function: &str,
     params: &[Val],
-) -> wasmtime::Result<oneshot::Receiver<std::result::Result<String, String>>> {
-    let authority = issuing_authority(state, "kernel resources have no admitted invocation")?;
+) -> wasmtime::Result<ResourceAnswer> {
     let ("read", [Val::String(name)]) = (function, params) else {
         return Err(wasmtime::Error::msg("unknown kernel resource function"));
+    };
+    let Ok(authority) = issuing_authority(state, "kernel resources have no admitted invocation")
+    else {
+        return Ok(ResourceAnswer::Outside);
     };
     let (scope, id) = match authority.owned.get(name.as_str()) {
         Some(id) => (authority.environment, id),
         None => match authority.resources.get(name.as_str()) {
             Some(id) => (authority.scope, id),
-            None => {
-                return Err(wasmtime::Error::msg(format!(
-                    "neither this object nor the Orb root declares a resource named {name}"
-                )));
-            }
+            None => return Ok(ResourceAnswer::Outside),
         },
     };
     let packet = json!({"operation": "resource.read", "scope": scope, "id": id}).to_string();
-    synchronous(state, &authority, packet)
+    synchronous(state, &authority, packet).map(ResourceAnswer::Pending)
 }
 
-/// Lower the handle of an open resource; a refusal (not ready, unknown) traps the caller.
-async fn settle_resource(
-    receive: oneshot::Receiver<std::result::Result<String, String>>,
-    results: &mut [Val],
-) -> wasmtime::Result<()> {
-    let text = receive
-        .await
-        .map_err(|_| wasmtime::Error::msg("host callback scope ended"))?
-        .map_err(|message| wasmtime::Error::msg(format!("kernel resource refused: {message}")))?;
-    let handle: Value = serde_json::from_str(&text)?;
-    let handle = handle
-        .as_u64()
-        .and_then(|handle| u32::try_from(handle).ok())
-        .ok_or_else(|| wasmtime::Error::msg("resource handle is not a u32"))?;
+/// Lower the handle of an open resource as `ok(handle)`. A kernel refusal, a resource not yet
+/// open or already closed, answers `err(closed)`.
+async fn settle_resource(answer: ResourceAnswer, results: &mut [Val]) -> wasmtime::Result<()> {
+    let value = match answer {
+        ResourceAnswer::Outside => Err(Val::Enum("outside".to_owned())),
+        ResourceAnswer::Pending(receive) => match receive
+            .await
+            .map_err(|_| wasmtime::Error::msg("host callback scope ended"))?
+        {
+            Ok(text) => {
+                let handle: Value = serde_json::from_str(&text)?;
+                let handle = handle
+                    .as_u64()
+                    .and_then(|handle| u32::try_from(handle).ok())
+                    .ok_or_else(|| wasmtime::Error::msg("resource handle is not a u32"))?;
+                Ok(Val::U32(handle))
+            }
+            Err(_) => Err(Val::Enum("closed".to_owned())),
+        },
+    };
     let Some(result) = results.first_mut() else {
         return Err(wasmtime::Error::msg(
             "kernel resource reads return the handle",
         ));
     };
-    *result = Val::U32(handle);
+    *result = Val::Result(
+        value
+            .map(|value| Some(Box::new(value)))
+            .map_err(|value| Some(Box::new(value))),
+    );
     Ok(())
 }
 

@@ -49,6 +49,7 @@ pub mod port {
             /// The berth this ship moors at: the mooring of the object running the call.
             pub fn berth() -> u32 {
                 Mooring::with(|mooring| mooring.berth)
+                    .expect("a method of the ship reaches its mooring")
             }
 
             /// Load `crates` more onto this ship, and answer how many it carries.
@@ -57,6 +58,7 @@ pub mod port {
                     mooring.cargo += crates;
                     mooring.cargo
                 })
+                .expect("a method of the ship reaches its mooring")
             }
         }
 
@@ -82,7 +84,8 @@ pub mod port {
                     } else {
                         None
                     }
-                });
+                })
+                .map_err(|error| format!("{error}"))?;
                 let Some(berth) = berth else {
                     return Err(String::from("every berth is taken"));
                 };
@@ -97,7 +100,8 @@ pub mod port {
             /// Give the berth back.
             #[close]
             pub fn close(self) {
-                Harbor::with(|harbor| harbor.moored -= 1);
+                Harbor::with(|harbor| harbor.moored -= 1)
+                    .expect("the close of a mooring reaches the harbor");
                 context::log(
                     context::Level::Info,
                     &format!("close mooring at berth {}", self.berth),

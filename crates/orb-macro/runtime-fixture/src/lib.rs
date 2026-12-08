@@ -35,6 +35,8 @@ mod codec_consumer;
 mod codec_provider;
 #[cfg(feature = "configured")]
 mod configured;
+#[cfg(feature = "consumed-state")]
+mod consumed_state;
 #[cfg(feature = "contributor")]
 mod contributor;
 #[cfg(feature = "dock")]
@@ -207,6 +209,7 @@ mod guest {
                         position.moves += 1;
                     }
                 })
+                .expect("a call of the owner updates it")
             }
 
             /// How many of the moves differ from one another: hashed with std, ordered without it.
@@ -220,7 +223,7 @@ mod guest {
 
             /// Whether the walker stands where a fresh one starts, whatever its moves.
             pub fn at_start() -> bool {
-                let position = Position::read();
+                let position = Position::read().expect("a call of the owner reads it");
                 let start = Position {
                     at: Point::default(),
                     facing: Heading::default(),
@@ -231,7 +234,10 @@ mod guest {
 
             /// Where the walker stands, as `Debug` prints it.
             pub fn describe() -> String {
-                format!("{:?}", Position::read())
+                format!(
+                    "{:?}",
+                    Position::read().expect("a call of the owner reads it")
+                )
             }
         }
     }
@@ -353,7 +359,8 @@ mod guest {
                         count: tally.count,
                     });
                     recorded.readings += 1;
-                });
+                })
+                .expect("a call of the owner updates it");
                 Reading { tally, note }
             }
 
@@ -668,7 +675,8 @@ mod guest {
                 Granted::update(|granted| {
                     granted.last = access;
                     granted.grants += 1;
-                });
+                })
+                .expect("a call of the owner updates it");
                 Grant { who, access }
             }
 
@@ -686,7 +694,7 @@ mod guest {
 
             /// What the kernel keeps for this object.
             pub fn kept() -> Granted {
-                Granted::read()
+                Granted::read().expect("a call of the owner reads it")
             }
         }
     }

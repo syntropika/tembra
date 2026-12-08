@@ -171,7 +171,8 @@ pub mod gatehouse {
                         value: admission.value,
                         blocked: admission.blocked,
                     })
-                });
+                })
+                .expect("a call of the owner updates it");
                 admission
             }
 
@@ -186,10 +187,13 @@ pub mod gatehouse {
 
             /// The last admission `admitted` answered, which the state holds.
             pub fn last() -> Option<guard::Admission> {
-                Gate::read().last.map(|admission| guard::Admission {
-                    value: admission.value,
-                    blocked: admission.blocked,
-                })
+                Gate::read()
+                    .expect("a call of the owner reads it")
+                    .last
+                    .map(|admission| guard::Admission {
+                        value: admission.value,
+                        blocked: admission.blocked,
+                    })
             }
 
             /// An admission named through the view of the hook's keyed import, which is the type

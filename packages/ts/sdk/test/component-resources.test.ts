@@ -30,6 +30,13 @@ import type { Host } from "../src/host.ts";
 import { opened } from "../src/interpreter/component/kernel.ts";
 import { contract, host, refusal, type Compiled } from "./compiled-components.ts";
 
+/** The handle a component's `resources.read` gets, or its refusal, `outside` or `closed`, thrown. */
+const handed = (answer: unknown): unknown => {
+  const { tag, val } = answer as { tag: string; val?: unknown };
+  if (tag !== "ok") throw new Error(String(val));
+  return val;
+};
+
 const binding = "test:resources/sessions@1.0.0";
 const nominal = { interface: binding, name: "session" };
 const graph: TypeGraph = {
@@ -642,8 +649,8 @@ const socketsOrb = async (events: string[], root = true, down = false): Promise<
         },
       },
       [PROBE]: {
-        mine: () => resources!.read("y"),
-        shared: () => resources!.read("a"),
+        mine: () => handed(resources!.read("y")),
+        shared: () => handed(resources!.read("a")),
       },
     };
   },
@@ -779,7 +786,7 @@ const desks = async (
       },
       "tembra:guest/state-init@1.0.0": {
         declare: () => {
-          attempt("declare", () => resources!.read("y"));
+          attempt("declare", () => handed(resources!.read("y")));
           return { initial: "{}", version: 1, validated: false };
         },
         validate: () => {},
@@ -800,7 +807,7 @@ const desks = async (
         },
       },
       [DESK]: { stored: () => state!.read() },
-      [COUNTER]: { mine: () => resources!.read("w") },
+      [COUNTER]: { mine: () => handed(resources!.read("w")) },
     };
   },
 });
@@ -833,7 +840,7 @@ describe("the kernel's view of a compiled service object while it opens", () => 
     }
     const refused = "this service object declares no kernel state";
     expect(seen).toEqual([
-      "declare: neither this object nor the Orb root declares a resource named y",
+      "declare: outside",
       `open x: ${refused}`,
       `open y: ${refused}`,
       `close y: ${refused}`,

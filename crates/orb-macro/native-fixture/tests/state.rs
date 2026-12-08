@@ -179,8 +179,8 @@ fn a_refused_update_leaves_the_state_as_it_was() {
 }
 
 /// The kernel refuses the value of a call cancelled before it stores it, and keeps the previous
-/// one: `update` answers with the value kept, as a component's does, so `stumble`, which cancels
-/// its call before it walks, returns where the walker stood and leaves it there.
+/// one: `update` answers `StateError::Cancelled`, as a component's does, so `stumble`, which
+/// cancels its call before it walks, fails and leaves the walker where it stood.
 #[test]
 fn a_cancelled_call_keeps_the_state() {
     let mut pool = LocalPool::new();
@@ -195,11 +195,11 @@ fn a_cancelled_call_keeps_the_state() {
     };
     assert_eq!(
         walk(&mut pool, &host, &main, "walk", vec![Move::Step(2)]),
-        Ok(stood.clone())
+        Ok(stood)
     );
     assert_eq!(
         walk(&mut pool, &host, &main, "stumble", vec![Move::Step(5)]),
-        Ok(stood)
+        Err(tembra::StateError::Cancelled.to_string())
     );
     assert_eq!(
         state.value().unwrap().encode().unwrap(),

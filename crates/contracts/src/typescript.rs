@@ -72,11 +72,11 @@ impl Contract {
                 signature: signatures.get(identity).map(String::as_str),
                 resources: &interface.resources,
                 functions: &description["exports"][index]["functions"],
-                state: self.states().get(identity).map(|state| {
-                    self.state_function(state.initial)
-                        .result
-                        .expect("checked state has a result")
-                }),
+                state: self
+                    .states()
+                    .get(identity)
+                    .map(|state| self.state_value(state))
+                    .transpose()?,
                 types: &description["types"],
                 javascript_names: &description["javascriptNames"],
                 imports: self

@@ -25,7 +25,9 @@ pub mod counting {
         impl Counter {
             /// Add `by` to the count and return the total.
             pub fn add(by: u32) -> u32 {
-                Count::update(|count| count.total += by).total
+                Count::update(|count| count.total += by)
+                    .expect("a call of the owner updates it")
+                    .total
             }
         }
     }
@@ -61,7 +63,8 @@ pub mod counting {
                 let count = Count::update(|count| {
                     count.total += by;
                     count.additions += 1;
-                });
+                })
+                .expect("a call of the owner updates it");
                 count.total
             }
         }

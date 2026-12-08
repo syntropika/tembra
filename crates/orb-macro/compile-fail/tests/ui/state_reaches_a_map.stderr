@@ -1,0 +1,5 @@
+error: a state cannot hold a `BTreeMap`: WIT has no map, and key order and duplicate keys have no defined round trip; use a `Vec<(K, V)>` or a list of entry records
+ --> tests/ui/state_reaches_a_map.rs:9:25
+  |
+9 |             pub counts: BTreeMap<String, u32>,
+  |                         ^^^^^^^^

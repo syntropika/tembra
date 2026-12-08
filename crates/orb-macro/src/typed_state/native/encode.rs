@@ -6,7 +6,7 @@ use quote::quote;
 
 impl Codec<'_> {
     /// Encode one borrowed subtree without requiring author Clone or Serde.
-    pub(super) fn encode(&self, ty: &Ty, value: TokenStream) -> TokenStream {
+    pub(super) fn encode(&self, ty: &Ty, value: TokenStream, scope: usize) -> TokenStream {
         let facade = self.facade;
         match ty {
             Ty::Primitive(name) if matches!(name.as_str(), "f32" | "f64") => quote! {
@@ -47,8 +47,17 @@ impl Codec<'_> {
                 let encode = &self.encode;
                 quote! { (#value).#encode() }
             }
+            Ty::Consumed(index) => {
+                let depth = self.modules[scope].len();
+                let ty = self.schema.consumed_path(*index, depth);
+                let root = crate::supers(depth);
+                let boundary = quote::format_ident!("{}", crate::native::BOUNDARY);
+                quote! {
+                    <#ty as #root #boundary>::encode(::core::clone::Clone::clone(#value))
+                }
+            }
             Ty::Option(inner) => {
-                let item = self.encode(inner, quote! { item });
+                let item = self.encode(inner, quote! { item }, scope);
                 quote! {
                     match #value {
                         ::core::option::Option::Some(item) => #item,
@@ -59,7 +68,7 @@ impl Codec<'_> {
                 }
             }
             Ty::List(inner) => {
-                let item = self.encode(inner, quote! { item });
+                let item = self.encode(inner, quote! { item }, scope);
                 quote! {
                     (#value).iter()
                         .map(|item| #item)
@@ -72,7 +81,7 @@ impl Codec<'_> {
             Ty::Result(ok, err) => {
                 let side = |inner: &Option<Box<Ty>>, tag: &str, variant: TokenStream| {
                     let payload = inner.as_ref().map(|inner| {
-                        let item = self.encode(inner, quote! { item });
+                        let item = self.encode(inner, quote! { item }, scope);
                         quote! {
                             object.insert(::std::string::String::from("val"), #item?);
                         }
@@ -110,7 +119,7 @@ impl Codec<'_> {
             Ty::Tuple(items) => {
                 let items = items.iter().enumerate().map(|(index, ty)| {
                     let index = syn::Index::from(index);
-                    self.encode(ty, quote! { &(#value).#index })
+                    self.encode(ty, quote! { &(#value).#index }, scope)
                 });
                 quote! {
                     ::core::result::Result::<_, ::std::string::String>::Ok(

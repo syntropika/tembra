@@ -214,7 +214,7 @@ pub(super) fn contribution_ident(contribution: &Contribution) -> Ident {
 /// an `Option` when it has one and none when it has none, and the value otherwise. It runs in the
 /// Orb's root, as a component's contribution does: in the scope of the call, which the native
 /// `context` reads, with the `context` option, of the Orb's root resources, with some, and of its
-/// imports, `imported`, but on no object, so it reaches no state. The function is the registry's of
+/// imports, `imported`, but on no object, so its state accessors answer `Outside`. The function is the registry's of
 /// the contribution's module, which `orb(..)` reaches whatever the visibility of the module.
 /// Bind the contribution to the existing native hook plan.
 pub(super) fn contribution(
@@ -232,7 +232,8 @@ pub(super) fn contribution(
             .options
             .context
             .then(|| quote! { self::#root context::__scoped }),
-        state: None,
+        // The root's call is on no object of a service: the state accessors answer `Outside`.
+        state: (!analysis.states.is_empty()).then(|| quote! { self::#root __tembra_state::scoped }),
         object_resources: None,
         resources: (!analysis.resources.is_empty())
             .then(|| quote! { self::#root __tembra_resource::scoped }),

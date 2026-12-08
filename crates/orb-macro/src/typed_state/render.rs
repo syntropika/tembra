@@ -36,12 +36,28 @@ impl Schema {
                 }
             },
             Ty::Named(id) => Self::name(*id),
+            Ty::Consumed(index) => Self::consumed_name(*index),
         }
     }
 
     /// Render the copied state import and its initialization export.
     pub(crate) fn wit(&self) -> String {
         let mut text = format!("\ninterface {} {{\n", self.binding_name());
+        // One `use` per interface, in the order the state first reaches its types.
+        let mut interfaces: Vec<(&str, Vec<String>)> = Vec::new();
+        for (index, consumed) in self.consumed.iter().enumerate() {
+            let named = format!("{} as {}", consumed.name, Self::consumed_name(index));
+            match interfaces
+                .iter_mut()
+                .find(|(identity, _)| *identity == consumed.identity)
+            {
+                Some((_, names)) => names.push(named),
+                None => interfaces.push((&consumed.identity, vec![named])),
+            }
+        }
+        for (identity, names) in interfaces {
+            text.push_str(&format!("  use {identity}.{{{}}};\n", names.join(", ")));
+        }
         for (id, node) in self.nodes.iter().enumerate() {
             let name = Self::name(id);
             match &node.kind {
@@ -111,16 +127,18 @@ impl Schema {
         text.push_str(concat!(
             "  }\n",
             "  variant commit { stored(cursor), retained(snapshot) }\n",
-            "  current: func() -> cursor;\n",
-            "  read: func() -> snapshot;\n",
-            "  apply: func(expected: cursor, change: patch) -> commit;\n",
+            "  variant refusal { outside, cancelled, unavailable(string) }\n",
+            "  current: func() -> result<cursor, refusal>;\n",
+            "  read: func() -> result<snapshot, refusal>;\n",
+            "  apply: func(expected: cursor, change: patch) -> result<commit, refusal>;\n",
             "}\n",
         ));
         text.push_str(&format!(
             concat!(
                 "interface {} {{\n",
                 "  use {}.{{value}};\n",
-                "  initial: func() -> value;\n",
+                "  variant initial-refusal {{ value(string), rule(string) }}\n",
+                "  initial: func() -> result<value, initial-refusal>;\n",
                 "  validate: func(value: value) -> result<_, string>;\n",
                 "}}\n",
             ),

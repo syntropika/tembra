@@ -11,7 +11,7 @@ pub(super) fn code(codec: &Codec<'_>, ident: &Ident, kind: &NodeKind, scope: usi
     let facade = codec.facade;
     let (encode, decode) = match kind {
         NodeKind::Record(fields) => (
-            codec.record_encode(fields, |field| quote! { &self.#field }),
+            codec.record_encode(fields, |field| quote! { &self.#field }, scope),
             codec.record_decode(fields, quote! { Self }, quote! { value }, scope),
         ),
         NodeKind::Enum(cases) if cases.iter().all(|(_, case)| matches!(case, Case::None)) => {
@@ -51,7 +51,7 @@ pub(super) fn code(codec: &Codec<'_>, ident: &Ident, kind: &NodeKind, scope: usi
                     Case::None => (quote! { Self::#case }, None),
                     Case::Value(ty) => (
                         quote! { Self::#case(item) },
-                        Some(codec.encode(ty, quote! { item })),
+                        Some(codec.encode(ty, quote! { item }, scope)),
                     ),
                     Case::Fields(fields) => {
                         let names: Vec<_> = fields
@@ -64,13 +64,17 @@ pub(super) fn code(codec: &Codec<'_>, ident: &Ident, kind: &NodeKind, scope: usi
                         let patterns = names.iter().map(|(field, name)| quote! { #field: #name });
                         (
                             quote! { Self::#case { #(#patterns),* } },
-                            Some(codec.record_encode(fields, |field| {
-                                let (_, name) = names
-                                    .iter()
-                                    .find(|(ident, _)| *ident == field)
-                                    .expect("state payload field");
-                                quote! { #name }
-                            })),
+                            Some(codec.record_encode(
+                                fields,
+                                |field| {
+                                    let (_, name) = names
+                                        .iter()
+                                        .find(|(ident, _)| *ident == field)
+                                        .expect("state payload field");
+                                    quote! { #name }
+                                },
+                                scope,
+                            )),
                         )
                     }
                 };
@@ -153,7 +157,7 @@ pub(super) fn code(codec: &Codec<'_>, ident: &Ident, kind: &NodeKind, scope: usi
     let write_name = &codec.encode;
     let read_name = &codec.decode;
     let copy_name = &codec.duplicate;
-    let (copy, normalize) = codec.node_copy(kind);
+    let (copy, normalize) = codec.node_copy(kind, scope);
     let normalize = normalize.map(|body| {
         let normalize_name = &codec.normalize;
         quote! {

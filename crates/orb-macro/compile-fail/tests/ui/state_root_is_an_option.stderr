@@ -1,0 +1,5 @@
+error: a state is a struct with named fields, whose fields the kernel patches one by one; wrap another value in one, such as `struct Progress { latest: Option<Model> }`
+ --> tests/ui/state_root_is_an_option.rs:8:9
+  |
+8 |         #[state]
+  |         ^

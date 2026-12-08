@@ -49,7 +49,16 @@ impl Conversion<'_> {
                     value
                 }
             }
-            Ty::String => {
+            Ty::Consumed(index) if encode && self.schema.consumed[*index].normalize.is_some() => {
+                let root = crate::supers(self.modules[scope].len());
+                let normalize = self.schema.consumed_normalizer(*index);
+                quote! {{
+                    let mut value = ::core::clone::Clone::clone(#value);
+                    #root #normalize(&mut value)?;
+                    ::core::result::Result::Ok::<_, alloc::string::String>(value)
+                }}
+            }
+            Ty::String | Ty::Consumed(_) => {
                 if encode {
                     quote! { ::core::result::Result::Ok::<_, alloc::string::String>((#value).clone()) }
                 } else {

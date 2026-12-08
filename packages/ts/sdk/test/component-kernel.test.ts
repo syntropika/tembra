@@ -7,6 +7,13 @@ import { compiledDescription, type Described } from "../src/interpreter/componen
 import { query } from "../src/interpreter/types.ts";
 import { contract, host, refusal, type Compiled } from "./compiled-components.ts";
 
+/** The handle a component's `resources.read` gets, or its refusal, `outside` or `closed`, thrown. */
+const handed = (answer: unknown): unknown => {
+  const { tag, val } = answer as { tag: string; val?: unknown };
+  if (tag !== "ok") throw new Error(String(val));
+  return val;
+};
+
 const COUNTER = `package test:counter@1.0.0;
 interface counter {
   add: func(by: s64) -> s64;
@@ -129,7 +136,7 @@ describe("root resources of compiled Orbs", () => {
           close: (name: string, handle: number) => void events.push(`close ${name} ${handle}`),
         },
         "test:journal/journal@1.0.0": {
-          handle: () => resources!.read("entries"),
+          handle: () => handed(resources!.read("entries")),
         },
       }),
     };

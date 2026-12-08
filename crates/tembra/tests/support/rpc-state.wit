@@ -15,14 +15,16 @@ interface state-counter {
   variant owner-id-change { keep, set(u64) }
   record patch { count: count-change, started: started-change, blob: blob-change, owner-id: owner-id-change }
   variant commit { stored(cursor), retained(snapshot) }
-  current: func() -> cursor;
-  read: func() -> snapshot;
-  apply: func(expected: cursor, change: patch) -> commit;
+  variant refusal { outside, cancelled, unavailable(string) }
+  current: func() -> result<cursor, refusal>;
+  read: func() -> result<snapshot, refusal>;
+  apply: func(expected: cursor, change: patch) -> result<commit, refusal>;
 }
 
 interface state-counter-init {
   use state-counter.{value};
-  initial: func() -> value;
+  variant initial-refusal { value(string), rule(string) }
+  initial: func() -> result<value, initial-refusal>;
   validate: func(value: value) -> result<_, string>;
 }
 

@@ -31,7 +31,7 @@ pub mod cellar {
     impl Cache {
         #[open]
         pub fn open() -> Cache {
-            let rows = Db::with(|db| db.rows);
+            let rows = Db::with(|db| db.rows).expect("a call of the owner uses it");
             super::note(format!("open cache, {rows} rows"));
             Cache { rows }
         }
@@ -41,7 +41,8 @@ pub mod cellar {
             let rows = Db::with(|db| {
                 db.rows += self.rows;
                 db.rows
-            });
+            })
+            .expect("a call of the owner uses it");
             super::note(format!("close cache, {rows} rows"));
         }
     }
@@ -81,7 +82,7 @@ pub mod cellar {
         impl Shelf {
             /// The rows the cache holds.
             pub fn rows() -> u32 {
-                Cache::with(|cache| cache.rows)
+                Cache::with(|cache| cache.rows).expect("a call of the owner uses it")
             }
         }
     }

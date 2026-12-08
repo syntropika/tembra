@@ -81,16 +81,38 @@ pub(crate) fn contract(count: Ty, version: u32) -> StateContract {
                 ok: None,
                 err: Some(Ty::String),
             },
+            cases(&[
+                ("outside", None),
+                ("cancelled", None),
+                ("unavailable", Some(Ty::String)),
+            ]),
+            Kind::Result {
+                ok: Some(Ty::Ref(2)),
+                err: Some(Ty::Ref(11)),
+            },
+            Kind::Result {
+                ok: Some(Ty::Ref(3)),
+                err: Some(Ty::Ref(11)),
+            },
+            Kind::Result {
+                ok: Some(Ty::Ref(9)),
+                err: Some(Ty::Ref(11)),
+            },
+            cases(&[("value", Some(Ty::String)), ("rule", Some(Ty::String))]),
+            Kind::Result {
+                ok: Some(Ty::Ref(1)),
+                err: Some(Ty::Ref(15)),
+            },
         ],
         imports: vec![interface(
             BINDING,
             vec![
-                function("current", &[], Some(Ty::Ref(2))),
-                function("read", &[], Some(Ty::Ref(3))),
+                function("current", &[], Some(Ty::Ref(12))),
+                function("read", &[], Some(Ty::Ref(13))),
                 function(
                     "apply",
                     &[("expected", Ty::Ref(2)), ("change", Ty::Ref(8))],
-                    Some(Ty::Ref(9)),
+                    Some(Ty::Ref(14)),
                 ),
             ],
         )],
@@ -98,7 +120,7 @@ pub(crate) fn contract(count: Ty, version: u32) -> StateContract {
             interface(
                 INIT,
                 vec![
-                    function("initial", &[], Some(Ty::Ref(1))),
+                    function("initial", &[], Some(Ty::Ref(16))),
                     function("validate", &[("value", Ty::Ref(1))], Some(Ty::Ref(10))),
                 ],
             ),

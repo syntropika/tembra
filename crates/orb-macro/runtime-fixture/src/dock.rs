@@ -57,7 +57,10 @@ pub mod dock {
 
     pub mod ship {
         use super::Harbor;
-        use alloc::{format, string::String};
+        use alloc::{
+            format,
+            string::{String, ToString},
+        };
 
         /// Moors at a berth of the harbor, tied with a line.
         #[service]
@@ -66,7 +69,7 @@ pub mod dock {
         impl Ship {
             /// The berth this ship moors at.
             pub fn berth() -> u32 {
-                Mooring::with(|mooring| mooring.berth)
+                Mooring::with(|mooring| mooring.berth).expect("a call of the owner uses it")
             }
 
             /// Tie `knots` more in this ship's line, and answer how many it has.
@@ -75,13 +78,18 @@ pub mod dock {
                     line.knots += knots;
                     line.knots
                 })
+                .expect("a call of the owner uses it")
             }
 
             /// Sail once: count the trip in this ship's state, and answer the trip's number with
             /// the knots of the line.
             pub fn sail() -> (u32, u32) {
-                let trips = Trips::update(|trips| trips.count += 1);
-                (trips.count, Line::with(|line| line.knots))
+                let trips = Trips::update(|trips| trips.count += 1)
+                    .expect("a call of the owner updates it");
+                (
+                    trips.count,
+                    Line::with(|line| line.knots).expect("a call of the owner uses it"),
+                )
             }
         }
 
@@ -110,7 +118,7 @@ pub mod dock {
                 format!(
                     "{} at berth {}",
                     self.label,
-                    Mooring::with(|mooring| mooring.berth)
+                    Mooring::with(|mooring| mooring.berth).expect("a call of the owner uses it")
                 )
             }
         }
@@ -129,7 +137,8 @@ pub mod dock {
                     harbor.issued += 1;
                     harbor.moored += 1;
                     harbor.issued
-                });
+                })
+                .expect("a call of the owner uses it");
                 // The context of a service resource's opener: the ship's address.
                 let address = super::super::dock::context::object();
                 super::super::note(format!(
@@ -145,7 +154,8 @@ pub mod dock {
                 let moored = Harbor::with(|harbor| {
                     harbor.moored -= 1;
                     harbor.moored
-                });
+                })
+                .expect("a call of the owner uses it");
                 // The context of a closer: the host's principal, as a component's.
                 super::super::note(format!(
                     "close mooring {}, {moored} moored, by {}",
@@ -165,8 +175,11 @@ pub mod dock {
         impl Line {
             #[open]
             pub fn open() -> Result<Line, String> {
-                let berth = Mooring::with(|mooring| mooring.berth);
-                if berth > Harbor::with(|harbor| harbor.berths) {
+                let berth =
+                    Mooring::with(|mooring| mooring.berth).map_err(|error| error.to_string())?;
+                if berth
+                    > Harbor::with(|harbor| harbor.berths).map_err(|error| error.to_string())?
+                {
                     return Err(format!("no line reaches berth {berth}"));
                 }
                 super::super::note(format!("open line at berth {berth}"));

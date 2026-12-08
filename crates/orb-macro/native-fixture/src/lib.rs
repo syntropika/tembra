@@ -41,6 +41,10 @@ extern crate alloc;
 mod typed_state;
 #[cfg(not(target_arch = "wasm32"))]
 pub use typed_state::typed_state as typed;
+#[cfg(not(target_arch = "wasm32"))]
+mod sessions;
+#[cfg(not(target_arch = "wasm32"))]
+pub use sessions::session;
 pub mod schema_state;
 
 use std::cell::{Cell, RefCell};
@@ -407,16 +411,17 @@ pub mod calculator {
                         position.moves += 1;
                     }
                 })
+                .map_err(|error| error.to_string())
             }
 
             /// Where the walker stands.
             pub fn here() -> Position {
-                Position::read()
+                Position::read().expect("a call of the owner reads it")
             }
 
             /// Cancel the call, then make the moves: the kernel refuses the value of a cancelled
-            /// call and keeps where the walker stood, which `update` answers with, as in a
-            /// component.
+            /// call and keeps where the walker stood, and `update` answers that the call was
+            /// cancelled, as in a component.
             pub fn stumble(path: Vec<moves::Move>) -> Result<Position, String> {
                 context::cancel();
                 Self::walk(path)
@@ -461,11 +466,12 @@ pub mod calculator {
                     memory.value += value;
                     memory.value
                 })
+                .expect("a call of the owner uses it")
             }
 
             /// What the memory holds.
             pub fn recall() -> i64 {
-                Memory::with(|memory| memory.value)
+                Memory::with(|memory| memory.value).expect("a call of the owner uses it")
             }
         }
     }
@@ -660,8 +666,10 @@ pub mod calculator {
                 let memory = super::Memory::with(|memory| {
                     memory.value += self.total.get();
                     memory.value
-                });
-                let stored = Stored::update(|stored| stored.count += 1);
+                })
+                .expect("a call of the owner uses it");
+                let stored = Stored::update(|stored| stored.count += 1)
+                    .expect("a call of the owner updates it");
                 (memory, stored.count)
             }
 
@@ -1184,7 +1192,8 @@ pub mod library {
             /// Shelve a book, count it on this shelf, and return how many books the library holds,
             /// across its shelves.
             pub fn shelve(&self) -> u32 {
-                Shelved::update(|shelved| shelved.books += 1);
+                Shelved::update(|shelved| shelved.books += 1)
+                    .expect("a call of the owner updates it");
                 let books = self.catalogue.books.get() + 1;
                 self.catalogue.books.set(books);
                 books
@@ -1311,12 +1320,14 @@ pub mod meters {
             /// Add the reading to this meter's total and return the total after it.
             pub async fn add(reading: gauge::Reading) -> u64 {
                 let added = u64::from(reading.amount) * u64::from(reading.times);
-                Total::update(|total| total.total += added).total
+                Total::update(|total| total.total += added)
+                    .expect("a call of the owner updates it")
+                    .total
             }
 
             /// This meter's total.
             pub async fn total() -> u64 {
-                Total::read().total
+                Total::read().expect("a call of the owner reads it").total
             }
         }
     }
@@ -1699,6 +1710,7 @@ pub mod abacus {
                     beads.slid += by;
                     beads.slid
                 })
+                .expect("a call of the owner uses it")
             }
         }
     }
@@ -1748,6 +1760,7 @@ pub mod restrung {
                     beads.slid += by;
                     beads.slid
                 })
+                .expect("a call of the owner uses it")
             }
         }
     }
@@ -1786,7 +1799,7 @@ pub mod cistern {
     impl Gauge {
         #[open]
         fn open() -> Self {
-            let read = Tank::with(|tank| tank.level);
+            let read = Tank::with(|tank| tank.level).expect("a call of the owner uses it");
             super::note(format!("gauge 1 open at {read}"));
             Gauge { read }
         }
@@ -1807,7 +1820,7 @@ pub mod cistern {
         impl Meter {
             /// The tank's level the gauge read when it opened.
             pub fn read() -> i64 {
-                Gauge::with(|gauge| gauge.read)
+                Gauge::with(|gauge| gauge.read).expect("a call of the owner uses it")
             }
         }
     }
@@ -1847,7 +1860,7 @@ pub mod refilled {
     impl Gauge {
         #[open]
         fn open() -> Self {
-            let read = Tank::with(|tank| tank.level);
+            let read = Tank::with(|tank| tank.level).expect("a call of the owner uses it");
             super::note(format!("gauge 1 open at {read}"));
             Gauge { read }
         }
@@ -1868,7 +1881,7 @@ pub mod refilled {
         impl Meter {
             /// The tank's level the gauge read when it opened.
             pub fn read() -> i64 {
-                Gauge::with(|gauge| gauge.read)
+                Gauge::with(|gauge| gauge.read).expect("a call of the owner uses it")
             }
         }
     }
@@ -1916,6 +1929,7 @@ pub mod reframed {
                     beads.slid += by;
                     beads.slid
                 })
+                .expect("a call of the owner uses it")
             }
         }
     }
@@ -2180,8 +2194,9 @@ pub mod sketch {
                 Sketch::update(|sketch| {
                     sketch.shape = Shape::Circle { radius };
                     sketch.size.scale = scale;
-                });
-                let sketch = Sketch::read();
+                })
+                .expect("a call of the owner updates it");
+                let sketch = Sketch::read().expect("a call of the owner reads it");
                 match sketch.shape {
                     Shape::Circle { radius } => (radius, sketch.size.scale),
                     Shape::Dot => (0.0, sketch.size.scale),
@@ -2222,7 +2237,8 @@ pub mod hollow {
                 /// A token numbered `n`, counted in the state of the object issuing it.
                 #[constructor]
                 pub fn new(n: u32) -> Token {
-                    super::kept::Issued::update(|issued| issued.count += 1);
+                    super::kept::Issued::update(|issued| issued.count += 1)
+                        .expect("a call of the owner updates it");
                     Token { n }
                 }
 
@@ -2250,7 +2266,9 @@ pub mod hollow {
 
             /// How many tokens this object issued.
             pub fn issued() -> u32 {
-                kept::Issued::read().count
+                kept::Issued::read()
+                    .expect("a call of the owner reads it")
+                    .count
             }
         }
     }
@@ -2294,7 +2312,8 @@ pub mod pier {
                 let ropes = Bollard::with(|bollard| {
                     bollard.ropes += ropes;
                     bollard.ropes
-                });
+                })
+                .expect("a call of the owner uses it");
                 format!("{}: {ropes} ropes", self.name)
             }
         }

@@ -11,10 +11,13 @@
 //! boundary checks; `names` names the types of `checks` through a `use` with `as` and an alias;
 //! `cellar` holds root resources, one depending on the other; and `dock` gives each object of a
 //! service resources of its own, one depending on a root resource and one on the other, and each
-//! raft a buoy whose `#[open]` fails once the root's one buoy is taken. A new
-//! scenario is a module here, or a function of one, and a row of the test's list. The Orb holds nothing a native host
-//! refuses by design, a hook declaration, a synchronous import or a WASI import, and nothing
-//! native only.
+//! raft a buoy whose `#[open]` fails once the root's one buoy is taken; `custody` answers the
+//! typed errors of the state and resource accessors outside their owner, in a cancelled call, in a
+//! reentrant `with` and for a default the rule refuses. A new scenario is a module here, or a
+//! function of one, and a row of the test's list. The Orb holds nothing a native host refuses by
+//! design, a hook declaration, a synchronous import or a WASI import, and nothing native only: a
+//! `#[create]` and a task, which set and update a state through its handle, are native only, and
+//! `native-fixture/tests/session.rs` covers them.
 
 #[tembra::orb(
     package = "example:parity@1.0.0",
@@ -150,6 +153,7 @@ pub mod parity {
                         marks: Marks::default(),
                     };
                 })
+                .expect("a call of the owner updates it")
             }
 
             /// Record a deposit and return the balance after it.
@@ -159,31 +163,33 @@ pub mod parity {
                     book.entries.push(Entry { label, amount });
                     book.last = Some(Movement::Deposit(amount));
                 })
+                .expect("a call of the owner updates it")
                 .balance
             }
 
             /// Move `amount` to `to` and return the balance after it, or why the balance is short.
             pub fn transfer(to: String, amount: u64) -> Result<i64, String> {
-                if Book::read().balance < amount as i64 {
+                if Book::read().map_err(|error| error.to_string())?.balance < amount as i64 {
                     return Err(format!("the balance is short of {amount}"));
                 }
                 Ok(Book::update(|book| {
                     book.balance -= amount as i64;
                     book.last = Some(Movement::Transfer { to, amount });
                 })
+                .map_err(|error| error.to_string())?
                 .balance)
             }
 
             /// Set the marks and return the ones set before.
             pub fn mark(marks: Marks) -> Marks {
-                let before = Book::read().marks;
-                Book::update(|book| book.marks = marks);
+                let before = Book::read().expect("a call of the owner reads it").marks;
+                Book::update(|book| book.marks = marks).expect("a call of the owner updates it");
                 before
             }
 
             /// The book as the kernel keeps it.
             pub fn kept() -> Book {
-                Book::read()
+                Book::read().expect("a call of the owner reads it")
             }
         }
     }
@@ -223,8 +229,9 @@ pub mod parity {
                 Sketch::update(|sketch| {
                     sketch.shape = Shape::Circle { radius };
                     sketch.strokes += 1;
-                });
-                match Sketch::read().shape {
+                })
+                .expect("a call of the owner updates it");
+                match Sketch::read().expect("a call of the owner reads it").shape {
                     Shape::Circle { radius } => radius,
                     Shape::Dot | Shape::Square { .. } => 0,
                 }
@@ -235,8 +242,9 @@ pub mod parity {
                 Sketch::update(|sketch| {
                     sketch.shape = Shape::Square { side };
                     sketch.strokes += 1;
-                });
-                match Sketch::read().shape {
+                })
+                .expect("a call of the owner updates it");
+                match Sketch::read().expect("a call of the owner reads it").shape {
                     Shape::Square { side } => side,
                     Shape::Dot | Shape::Circle { .. } => 0,
                 }
@@ -268,7 +276,8 @@ pub mod parity {
                 /// A token numbered `n`, counted in the state of the object issuing it.
                 #[constructor]
                 pub fn new(n: u32) -> Token {
-                    super::kept::Issued::update(|issued| issued.count += 1);
+                    super::kept::Issued::update(|issued| issued.count += 1)
+                        .expect("a call of the owner updates it");
                     Token { n }
                 }
 
@@ -290,7 +299,9 @@ pub mod parity {
 
             /// How many tokens this object issued.
             pub fn issued() -> u32 {
-                kept::Issued::read().count
+                kept::Issued::read()
+                    .expect("a call of the owner reads it")
+                    .count
             }
         }
     }
@@ -510,7 +521,7 @@ pub mod parity {
             #[open]
             pub fn open() -> Cache {
                 Cache {
-                    seen: Db::with(|db| db.rows.get()),
+                    seen: Db::with(|db| db.rows.get()).expect("a call of the owner uses it"),
                 }
             }
         }
@@ -541,8 +552,12 @@ pub mod parity {
                     let now = Db::with(|db| {
                         db.rows.set(db.rows.get() + rows);
                         db.rows.get()
-                    });
-                    (Cache::with(|cache| cache.seen), now)
+                    })
+                    .expect("a call of the owner uses it");
+                    (
+                        Cache::with(|cache| cache.seen).expect("a call of the owner uses it"),
+                        now,
+                    )
                 }
             }
         }
@@ -578,7 +593,7 @@ pub mod parity {
             impl Ship {
                 /// The berth this ship moors at.
                 pub fn berth() -> u32 {
-                    Mooring::with(|mooring| mooring.berth)
+                    Mooring::with(|mooring| mooring.berth).expect("a call of the owner uses it")
                 }
 
                 /// Tie `knots` more in this ship's line, and answer how many it has.
@@ -587,6 +602,7 @@ pub mod parity {
                         line.knots += knots;
                         line.knots
                     })
+                    .expect("a call of the owner uses it")
                 }
             }
 
@@ -602,7 +618,8 @@ pub mod parity {
                     let berth = Harbor::with(|harbor| {
                         harbor.issued.set(harbor.issued.get() + 1);
                         harbor.issued.get()
-                    });
+                    })
+                    .expect("a call of the owner uses it");
                     Mooring { berth }
                 }
             }
@@ -618,7 +635,8 @@ pub mod parity {
                 #[open]
                 pub fn open() -> Line {
                     Line {
-                        berth: Mooring::with(|mooring| mooring.berth),
+                        berth: Mooring::with(|mooring| mooring.berth)
+                            .expect("a call of the owner uses it"),
                         knots: 0,
                     }
                 }
@@ -647,7 +665,7 @@ pub mod parity {
             impl Raft {
                 /// The buoy this raft is tied to.
                 pub fn buoy() -> u32 {
-                    Buoy::with(|buoy| buoy.number)
+                    Buoy::with(|buoy| buoy.number).expect("a call of the owner uses it")
                 }
             }
 
@@ -668,6 +686,173 @@ pub mod parity {
                             Ok(Buoy { number: free })
                         }
                     })
+                    .map_err(|error| error.to_string())?
+                }
+            }
+        }
+    }
+
+    pub mod progress {
+        /// Match the native session's initial value and validation rule in the component.
+        #[state]
+        pub struct Progress {
+            pub done: u32,
+        }
+
+        impl Default for Progress {
+            fn default() -> Self {
+                Self { done: 7 }
+            }
+        }
+
+        impl Progress {
+            /// Refuse progress above 100.
+            #[validate]
+            pub fn bounded(&self) -> Result<(), String> {
+                if self.done > 100 {
+                    return Err(format!("{} is above 100", self.done));
+                }
+                Ok(())
+            }
+        }
+
+        #[service]
+        pub struct Tracker;
+
+        impl Tracker {
+            /// Set the same candidate a native session task would submit.
+            pub fn set(done: u32) -> Result<u32, String> {
+                Progress::update(|progress| progress.done = done)
+                    .map(|progress| progress.done)
+                    .map_err(|error| error.to_string())
+            }
+        }
+    }
+
+    /// The typed errors of the accessors: a holder's count, which another service's method reads
+    /// and updates outside its owner, which a cancelled call cannot change, and which
+    /// `#[validate]` bounds; a holder's seal, which a `with` inside its own `with` finds busy; and
+    /// a strict count, whose default the rule refuses, so no object of its service is created.
+    pub mod custody {
+        pub mod holder {
+            use core::cell::Cell;
+
+            /// The count of one holder, at most 10.
+            #[state]
+            #[derive(Default)]
+            pub struct Count {
+                pub value: u32,
+            }
+
+            impl Count {
+                /// Refuse a count above 10.
+                #[validate]
+                pub fn small(&self) -> Result<(), String> {
+                    if self.value > 10 {
+                        return Err(format!("{} is above 10", self.value));
+                    }
+                    Ok(())
+                }
+            }
+
+            /// The seal of one holder, and how often it was used.
+            #[resource]
+            pub struct Seal {
+                pub uses: Cell<u32>,
+            }
+
+            impl Seal {
+                #[open]
+                pub fn open() -> Seal {
+                    Seal { uses: Cell::new(0) }
+                }
+            }
+
+            #[service]
+            pub struct Holder;
+
+            impl Holder {
+                /// Add `by` to the count, or answer why the count was kept.
+                pub fn add(by: u32) -> Result<u32, String> {
+                    Count::update(|count| count.value += by)
+                        .map(|count| count.value)
+                        .map_err(|error| format!("{error:?}"))
+                }
+
+                /// Add `by` to the count once the provider's `hold` answers, which it does once
+                /// the call is cancelled: the update answers `Cancelled` and keeps the count.
+                pub async fn patient(by: u32) -> Result<u32, String> {
+                    super::super::dial::hold().await;
+                    Count::update(|count| count.value += by)
+                        .map(|count| count.value)
+                        .map_err(|error| format!("{error:?}"))
+                }
+
+                /// Use the seal, and use it again inside that use: the inner `with` answers its
+                /// error, and the outer one the uses so far.
+                pub fn nested() -> String {
+                    let answer = Seal::with(|seal| {
+                        seal.uses.set(seal.uses.get() + 1);
+                        format!("{}: {:?}", seal.uses.get(), Seal::with(|_| ()).err())
+                    });
+                    format!("{answer:?}")
+                }
+            }
+        }
+
+        pub mod onlooker {
+            use super::holder::{Count, Seal};
+
+            #[service]
+            pub struct Onlooker;
+
+            impl Onlooker {
+                /// What the holder's count accessors and seal answer in this service.
+                pub fn peek() -> String {
+                    format!(
+                        "read {:?}, update {:?}, with {:?}",
+                        Count::read().err(),
+                        Count::update(|count| count.value = 1).err(),
+                        Seal::with(|seal| seal.uses.get()).err()
+                    )
+                }
+            }
+        }
+
+        pub mod strict {
+
+            /// A count whose default, 99, the rule refuses.
+            #[state]
+            pub struct Strict {
+                pub value: u32,
+            }
+
+            impl Default for Strict {
+                fn default() -> Self {
+                    Strict { value: 99 }
+                }
+            }
+
+            impl Strict {
+                /// Refuse a count above 10.
+                #[validate]
+                pub fn small(&self) -> Result<(), String> {
+                    if self.value > 10 {
+                        return Err(format!("{} is above 10", self.value));
+                    }
+                    Ok(())
+                }
+            }
+
+            #[service]
+            pub struct Strictly;
+
+            impl Strictly {
+                /// The count, which no call reads: the object is never created.
+                pub fn value() -> Result<u32, String> {
+                    Strict::read()
+                        .map(|strict| strict.value)
+                        .map_err(|error| format!("{error:?}"))
                 }
             }
         }

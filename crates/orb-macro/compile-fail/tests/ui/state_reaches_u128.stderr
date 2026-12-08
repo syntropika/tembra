@@ -1,0 +1,5 @@
+error: a state cannot hold a `u128`: WIT has no 128-bit integer; use `(u64, u64)` or a record, and a `String` for a UUID
+ --> tests/ui/state_reaches_u128.rs:7:30
+  |
+7 |             pub last: Option<u128>,
+  |                              ^^^^

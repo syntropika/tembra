@@ -3197,3 +3197,68 @@ fn a_typed_state_contract_is_consumed_both_ways() {
     assert_eq!(engine.instances(), 0);
     module_natively("steady");
 }
+
+/// A state holds the record, variant, enum and flags of an interface the world imports for its
+/// types only, std, freestanding and natively. The state's interface `use`s each type, the kernel
+/// keeps their canonical JSON, and the import binds to nothing.
+#[test]
+#[ignore = "requires TEMBRA_WASM_ORB_MACRO_STD"]
+fn a_state_holds_imported_types_both_ways() {
+    const SHELF: &str = "archive::example:archive/shelf@1.0.0";
+    let engine = Engine::new(Limits::default()).unwrap();
+    for features in ["consumed-state", "consumed-state,no-std"] {
+        let (module, orb) = module_orb(&engine, &module_component(features), "archive");
+        let text = words(&module);
+        assert!(
+            text.contains("interfacestate-shelf{useexample:catalog/entries@1.0.0.{entryasstate-use-1,markasstate-use-2,accessasstate-use-3};"),
+            "{features}: {text}"
+        );
+        let mut pool = LocalPool::new();
+        let host = Host::new(pool.spawner());
+        host.install(vec![orb]).unwrap();
+        let shelf = ready(&mut pool, &host, SHELF);
+        let mut call = |method: &'static str, arguments: Value| {
+            counting_call(&mut pool, &host, &shelf, "alice", method, arguments)
+        };
+        assert_eq!(
+            call("keep", json!(["atlas", 3, 7])),
+            json!({"tag": "ok", "val": 1}),
+            "{features}"
+        );
+        let lent = json!({"label": "atlas", "amount": 3, "place": {"tag": "lent", "val": "bob"}});
+        assert_eq!(
+            call("lend", json!(["bob"])),
+            json!({"tag": "ok", "val": lent}),
+            "{features}"
+        );
+        assert_eq!(
+            call("last", json!([])),
+            json!({"tag": "ok", "val": lent}),
+            "{features}"
+        );
+        assert_eq!(
+            shelf.state::<Canonical>().unwrap().value().unwrap().0,
+            json!({
+                "last": lent,
+                "marks": ["fresh", "kept"],
+                "access": {"read": true, "write": true},
+            }),
+            "{features}"
+        );
+        assert_eq!(
+            counting_call(&mut pool, &host, &shelf, "alice", "weigh", json!([false])),
+            json!({"tag":"err", "val":"typed state cannot store NaN or infinite floats"}),
+            "{features}"
+        );
+        assert_eq!(
+            counting_call(&mut pool, &host, &shelf, "alice", "weigh", json!([true])),
+            json!({"tag":"ok", "val":0}),
+            "{features}"
+        );
+        shelf.release().unwrap();
+        pool.run_until(host.close()).unwrap();
+        assert!(host.errors().is_empty(), "{features}: {:?}", host.errors());
+    }
+    assert_eq!(engine.instances(), 0);
+    module_natively("consumed-state");
+}

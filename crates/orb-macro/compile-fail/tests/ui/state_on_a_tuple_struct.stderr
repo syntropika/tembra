@@ -1,4 +1,4 @@
-error: a state is a struct with named fields
+error: a state is a struct with named fields, whose fields the kernel patches one by one; wrap another value in one, such as `struct Progress { latest: Option<Model> }`
  --> tests/ui/state_on_a_tuple_struct.rs:3:5
   |
 3 |     #[state]

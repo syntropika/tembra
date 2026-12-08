@@ -24,6 +24,7 @@
 import type { Declaration } from "../../authoring/declaration.ts";
 import { Code, Reason } from "../../bridge/identifiers.ts";
 import { TembraError } from "../../error.ts";
+import { Errors } from "../../errors.ts";
 import type { Gate } from "../gate.ts";
 import { encode, VALUE_LIMIT, type Encoded } from "../codec.ts";
 import type { LogLevel } from "../host-protocol.ts";
@@ -297,7 +298,7 @@ export class ComponentKernel {
       if (typed) {
         table.typedState = typed;
         const initial = this.#stateExport(typed, "initial");
-        const value = await this.#call(environment, callback, initial, []);
+        const value = initialValue(await this.#call(environment, callback, initial, []));
         table.state = execution.sync({
           operation: "state.declare",
           initial: typed.initial(value),
@@ -468,7 +469,7 @@ export class ComponentKernel {
       case STATE:
         return serve((name, values, args) => values.toGuest(this.#state(name, args)));
       case RESOURCES:
-        return serve((name, _, args) => this.#resource(name, args));
+        return serve((name, values, args) => values.toGuest(this.#resource(name, args)));
       case CONTEXT:
         return serve((name, values, args) => values.toGuest(this.#contextual(name, args)));
     }
@@ -492,12 +493,24 @@ export class ComponentKernel {
     return exported;
   }
 
-  /** Restrict a typed import to the state of the object serving this callback. */
+  /** The current callback and its kernel access, or `undefined` outside every callback. */
+  #accessed() {
+    try {
+      return this.#current();
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Serve a typed import for the state of the object serving this callback. Code outside a call
+   * of that object, or of an object of another service, gets `outside`.
+   */
   #typedState(state: ComponentState, name: string, args: readonly unknown[]): unknown {
-    const { table, execution } = this.#current();
-    if (table.state === undefined || table.typedState !== state)
-      throw new Error("Typed state import does not belong to this service object");
-    return state.serve(name, args, execution, table.state);
+    const access = this.#accessed();
+    if (!access || access.table.state === undefined || access.table.typedState !== state)
+      return { tag: "err", val: { tag: "outside" } };
+    return state.serve(name, args, access.execution, access.table.state);
   }
 
   /** `state.read` and `state.update` of the state of the object the call runs on. */
@@ -528,20 +541,26 @@ export class ComponentKernel {
 
   /**
    * `resource.read`: the handle the component's opener returned for a resource of the object the
-   * call runs on, else of its root.
+   * call runs on, else of its root. Code outside a call, or one whose object and root declare no
+   * resource of the name, gets `outside`; a resource the kernel does not hold open gets `closed`.
    */
-  #resource(name: string, args: readonly unknown[]): number {
-    const { table, execution } = this.#current();
+  #resource(name: string, args: readonly unknown[]): unknown {
     const [resource] = args;
     if (name !== "read" || args.length !== 1 || typeof resource !== "string")
       throw new Error("unknown kernel resource function");
-    const owner = [table, table.root].find((each) => each.resources.has(resource));
-    if (!owner)
-      throw new Error(`neither this object nor the Orb root declares a resource named ${resource}`);
+    const access = this.#accessed();
+    const owner =
+      access && [access.table, access.table.root].find((each) => each.resources.has(resource));
+    if (!access || !owner) return { tag: "err", val: "outside" };
     const id = owner.resources.get(resource)!;
-    const handle = execution.sync({ operation: "resource.read", scope: owner.scope.id, id });
+    let handle: unknown;
+    try {
+      handle = access.execution.sync({ operation: "resource.read", scope: owner.scope.id, id });
+    } catch {
+      return { tag: "err", val: "closed" };
+    }
     if (!isU32(handle)) throw new Error("resource handle is not a u32");
-    return handle;
+    return { tag: "ok", val: handle };
   }
 
   /** The call's principal and cancellation, the object's address and the Orb's log. */
@@ -680,4 +699,20 @@ export class ComponentKernel {
       release();
     }
   }
+}
+
+/**
+ * The value of an initializer's `result<value, initial-refusal>`. A refusal fails the object's
+ * creation as native `Declaration::state` does: `invalid/state` for the value check and
+ * `invalid/state_validation` for the `#[validate]` rule.
+ */
+function initialValue(answer: unknown): unknown {
+  const { tag, val } = (answer ?? {}) as { tag?: unknown; val?: unknown };
+  if (tag === "ok") return val;
+  if (tag !== "err") throw new Error("the state initializer answered no result");
+  const refusal = (val ?? {}) as { tag?: unknown; val?: unknown };
+  const message = typeof refusal.val === "string" ? refusal.val : "";
+  if (refusal.tag === "value") throw new TembraError(Errors.Invalid.State, message);
+  if (refusal.tag === "rule") throw new TembraError(Errors.Invalid.StateValidation, message);
+  throw new Error("the state initializer answered an unknown refusal");
 }

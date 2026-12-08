@@ -1514,13 +1514,15 @@ pub(crate) enum Kind {
         /// What the runtime refuses of the type in a signature, if anything, as `unsupported`
         /// says it.
         unsupported: Option<String>,
-        /// What the type holds anywhere that the bindings give no `serde` implementation, if
-        /// anything: a flags, which they generate without the derives a state asks for.
-        unwritable: Option<&'static str>,
-        /// The records, variants and enums the type is or holds anywhere, of its package or of
-        /// another, by full name, `ns:name/interface@version/type`: those whose bindings a state
-        /// holding the type needs serde's derives on.
-        serialized: Vec<String>,
+        /// The records and variants the type is or holds anywhere, of its package or of another,
+        /// by full name, `ns:name/interface@version/type`: those whose bindings a state holding
+        /// the type needs `PartialEq` on.
+        compared: Vec<String>,
+        /// Whether the type holds a string or a list anywhere, which the bindings of an imported
+        /// function then take by reference.
+        allocates: bool,
+        /// Whether the type names a record, variant, enum or flags, possibly through aliases.
+        state_data: bool,
     },
 }
 
@@ -1620,8 +1622,15 @@ pub(crate) fn defined<'a>(
                         },
                         carries: crate::keyed::no_data(resolve, ty),
                         unsupported: unsupported(resolve, ty),
-                        unwritable: unwritable(resolve, ty),
-                        serialized: serialized(resolve, ty),
+                        compared: compared(resolve, ty),
+                        allocates: allocates(resolve, ty),
+                        state_data: matches!(
+                            dealias(resolve, ty),
+                            wit_parser::Type::Id(target)
+                                if matches!(resolve.types[target].kind,
+                                    TypeDefKind::Record(_) | TypeDefKind::Variant(_)
+                                        | TypeDefKind::Enum(_) | TypeDefKind::Flags(_))
+                        ),
                     },
                 };
                 let definition = Definition {
@@ -1667,6 +1676,26 @@ fn wasi_origin(resolve: &Resolve, mut ty: wit_parser::Type) -> Option<String> {
         ty = inner;
     }
     None
+}
+
+/// Generate in-place normalization for floats in a consumed binding.
+pub(crate) fn state_normalizer(
+    parsed: &Parsed,
+    identity: &str,
+    name: &str,
+) -> syn::Result<Option<proc_macro2::TokenStream>> {
+    let Some(directory) = parsed.dir() else {
+        return Ok(None);
+    };
+    let resolve = directory.packages()?;
+    let interface = interface(resolve, directory.path(), identity)?;
+    Ok(interface.types.get(name).and_then(|id| {
+        crate::typed_state::consumed::normalize(
+            resolve,
+            wit_parser::Type::Id(*id),
+            quote::quote! { value },
+        )
+    }))
 }
 
 /// What a WIT type holds anywhere that `test` finds, if anything: the first answer of `test`,
@@ -1723,17 +1752,18 @@ pub(crate) fn anywhere<T>(
     walk(resolve, ty, &test, &mut BTreeSet::new())
 }
 
-/// The records, variants and enums a WIT type is or holds anywhere, through aliases, each by the
-/// full name of its definition, `ns:name/interface@version/type`, as the bindings' option
-/// `additional_type_attributes` selects it.
-fn serialized(resolve: &Resolve, ty: wit_parser::Type) -> Vec<String> {
+/// The records and variants a WIT type is or holds anywhere, through aliases, each by the full
+/// name of its definition, `ns:name/interface@version/type`, as the bindings' option
+/// `additional_type_attributes` selects it. The bindings derive `PartialEq` on enums and flags
+/// already.
+fn compared(resolve: &Resolve, ty: wit_parser::Type) -> Vec<String> {
     let found = std::cell::RefCell::new(BTreeSet::new());
     anywhere(resolve, ty, |ty| {
         if let wit_parser::Type::Id(id) = ty
             && let definition = &resolve.types[id]
             && matches!(
                 definition.kind,
-                TypeDefKind::Record(_) | TypeDefKind::Variant(_) | TypeDefKind::Enum(_)
+                TypeDefKind::Record(_) | TypeDefKind::Variant(_)
             )
             && let wit_parser::TypeOwner::Interface(owner) = definition.owner
             && let (Some(identity), Some(name)) = (resolve.id_of(owner), &definition.name)
@@ -1745,26 +1775,16 @@ fn serialized(resolve: &Resolve, ty: wit_parser::Type) -> Vec<String> {
     found.into_inner().into_iter().collect()
 }
 
-/// What a WIT type of a consumed package holds anywhere that its bindings give no `serde`
-/// implementation, if anything, as `unwritable_itself` finds it in each type.
-fn unwritable(resolve: &Resolve, ty: wit_parser::Type) -> Option<&'static str> {
-    anywhere(resolve, ty, |ty| unwritable_itself(resolve, ty))
-}
-
-/// Whether a WIT type of a consumed package is itself one its bindings give no `serde`
-/// implementation, and what: a flags, which they generate as a bitflags type without the derives
-/// a state asks for, or a list of a fixed length beyond those `serde` implements.
-fn unwritable_itself(resolve: &Resolve, ty: wit_parser::Type) -> Option<&'static str> {
-    let wit_parser::Type::Id(id) = ty else {
-        return None;
-    };
-    match &resolve.types[id].kind {
-        TypeDefKind::Flags(_) => Some("a flags"),
-        TypeDefKind::FixedLengthList(_, length) if *length > 32 => {
-            Some("a list of a fixed length above 32")
+/// Whether a WIT type is or holds a string or a list anywhere, through aliases.
+fn allocates(resolve: &Resolve, ty: wit_parser::Type) -> bool {
+    anywhere(resolve, ty, |ty| match ty {
+        wit_parser::Type::String => Some(()),
+        wit_parser::Type::Id(id) if matches!(resolve.types[id].kind, TypeDefKind::List(_)) => {
+            Some(())
         }
         _ => None,
-    }
+    })
+    .is_some()
 }
 
 /// What the runtime refuses of a WIT type in a signature, if anything, as tembra-contracts'

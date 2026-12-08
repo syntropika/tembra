@@ -35,7 +35,10 @@ pub mod steady {
 
     pub mod counting {
         use super::{Additions, context, counter};
-        use alloc::{format, string::String};
+        use alloc::{
+            format,
+            string::{String, ToString},
+        };
 
         /// The consumed counter's data in this Orb's own state schema.
         #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -60,11 +63,13 @@ pub mod steady {
                 if context::principal() == "mallory" {
                     return Err(format!("{} may not count", context::principal()));
                 }
-                Additions::with(|additions| additions.made.set(additions.made.get() + 1));
+                Additions::with(|additions| additions.made.set(additions.made.get() + 1))
+                    .map_err(|error| error.to_string())?;
                 let kept = Kept::update(|kept| {
                     kept.count.total += by;
                     kept.count.steps += 1;
-                });
+                })
+                .map_err(|error| error.to_string())?;
                 Ok(counter::Count {
                     total: kept.count.total,
                     steps: kept.count.steps,
@@ -72,7 +77,7 @@ pub mod steady {
             }
 
             pub fn read() -> counter::Count {
-                let count = Kept::read().count;
+                let count = Kept::read().expect("a call of the owner reads it").count;
                 counter::Count {
                     total: count.total,
                     steps: count.steps,

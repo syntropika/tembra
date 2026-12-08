@@ -43,6 +43,7 @@ pub mod quay {
                     fender.bumps += 1;
                     fender.bumps
                 })
+                .expect("a call of the owner uses it")
             }
         }
 

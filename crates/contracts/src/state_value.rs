@@ -1,5 +1,5 @@
 //! Shared checked patches and lossless portable projections for typed state.
-use crate::{Error, Kind, PreparedContract, StateBinding, Ty, states::invalid};
+use crate::{Error, Kind, PreparedContract, StateBinding, Ty, states::invalid, validate::Form};
 use serde_json::{Value, json};
 
 impl PreparedContract {
@@ -11,7 +11,7 @@ impl PreparedContract {
         patch: &Value,
     ) -> Result<Value, Error> {
         self.checked_state(state)?;
-        self.validate_slot(state.initial, false, current)?;
+        self.validate_state(state, current)?;
         let checked = self.prepare_state_patch(state, patch)?;
         // A valid base and payload-checked field replacements preserve the checked state graph.
         checked.candidate(current)
@@ -20,12 +20,9 @@ impl PreparedContract {
     /// Project typed wide integers and unsafe integral floats to lossless portable tags.
     pub fn state_to_portable(&self, state: &StateBinding, value: &Value) -> Result<Value, Error> {
         self.checked_state(state)?;
-        self.validate_slot(state.initial, false, value)?;
+        let ty = self.state_value(state)?;
+        self.validate(Form::Native, ty, value, 0)?;
         let mut value = value.clone();
-        let ty = self
-            .state_function(state.initial)
-            .result
-            .ok_or_else(invalid)?;
         self.state_project(ty, &mut value, false)?;
         Ok(value)
     }
@@ -34,12 +31,32 @@ impl PreparedContract {
     pub fn state_from_portable(&self, state: &StateBinding, value: &Value) -> Result<Value, Error> {
         self.checked_state(state)?;
         let mut value = value.clone();
-        let ty = self
-            .state_function(state.initial)
-            .result
-            .ok_or_else(invalid)?;
+        let ty = self.state_value(state)?;
         self.state_project(ty, &mut value, true)?;
-        self.validate_slot(state.initial, false, &value)?;
+        self.validate(Form::Native, ty, &value, 0)?;
+        Ok(value)
+    }
+
+    /// Check a native state value against the service's state type.
+    ///
+    /// WIT `u64`/`s64` positions must hold exact JSON numbers.
+    pub fn validate_state(&self, state: &StateBinding, value: &Value) -> Result<(), Error> {
+        self.validate(Form::Native, self.state_value(state)?, value, 0)
+    }
+
+    /// Check a native state value and spell its WIT `u64`/`s64` positions as wire strings.
+    pub fn state_to_wire(&self, state: &StateBinding, mut value: Value) -> Result<Value, Error> {
+        let ty = self.state_value(state)?;
+        self.validate(Form::Native, ty, &value, 0)?;
+        self.respell(ty, &mut value)?;
+        Ok(value)
+    }
+
+    /// Check a wire state value and spell its WIT `u64`/`s64` positions as exact numbers.
+    pub fn state_from_wire(&self, state: &StateBinding, mut value: Value) -> Result<Value, Error> {
+        let ty = self.state_value(state)?;
+        self.validate(Form::Wire, ty, &value, 0)?;
+        self.respell(ty, &mut value)?;
         Ok(value)
     }
 

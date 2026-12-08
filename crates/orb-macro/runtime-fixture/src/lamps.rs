@@ -55,6 +55,7 @@ pub mod lamps {
                     lamp.lit.set(lamp.lit.get() + 1);
                     lamp.lit.get()
                 })
+                .expect("a call of the owner uses it")
             }
         }
     }
@@ -107,6 +108,7 @@ pub mod lamps {
                     lamp.lit.set(lamp.lit.get() + 1);
                     lamp.lit.get()
                 })
+                .expect("a call of the owner uses it")
             }
         }
     }

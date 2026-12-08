@@ -36,9 +36,11 @@ interface state-init {
 /// goes. The kernel tracks each resource and the handle the component gave it; the value stays
 /// in the component, one per instance, because guest values cannot cross isolated heaps.
 interface resources {
-    /// The handle of the named open resource of the object running the call, else of the root;
-    /// fails before the resource is ready.
-    read: func(name: string) -> u32;
+    /// Why the kernel gives no handle: no call of an object or Orb that declares the resource
+    /// runs (`outside`), or the resource is not open (`closed`).
+    enum refusal { outside, closed }
+    /// The handle of the named open resource of the object running the call, else of the root.
+    read: func(name: string) -> result<u32, refusal>;
 }
 
 /// Exported by a compiled Orb whose root owns resources. The kernel asks for the declarations

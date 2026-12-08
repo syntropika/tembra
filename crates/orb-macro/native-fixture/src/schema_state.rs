@@ -25,7 +25,7 @@ pub mod original {
         impl Ledger {
             /// Describe the retained value without exposing its type in the service contract.
             pub fn describe() -> String {
-                let balance = Balance::read();
+                let balance = Balance::read().expect("a call of the owner reads it");
                 format!("{}:{}", balance.amount, balance.label)
             }
         }
@@ -57,7 +57,7 @@ pub mod changed_type {
         impl Ledger {
             /// Describe the string value with the same public method signature.
             pub fn describe() -> String {
-                let balance = Balance::read();
+                let balance = Balance::read().expect("a call of the owner reads it");
                 format!("{}:{}", balance.amount, balance.label)
             }
         }
@@ -89,7 +89,7 @@ pub mod changed_name {
         impl Ledger {
             /// Describe the renamed value with the same public method signature.
             pub fn describe() -> String {
-                let balance = Balance::read();
+                let balance = Balance::read().expect("a call of the owner reads it");
                 format!("{}:{}", balance.amount, balance.caption)
             }
         }

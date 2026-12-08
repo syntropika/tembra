@@ -270,29 +270,37 @@ export class Scope {
       case "state.current": {
         const selected = this.selected(request.scope);
         void selected.handle(selected.states, request.id, "state").value;
-        return selected.cursor();
+        return authoritySignal(authority)?.aborted
+          ? { tag: "err", val: { tag: "cancelled" } }
+          : { tag: "ok", val: selected.cursor() };
       }
       case "state.apply": {
         const selected = this.selected(request.scope);
         const state = this.handle(selected.states, request.id, "state");
         const typed = this.handle(selected.typedStates, request.id, "typed state");
+        // The answer is the import's `result<commit, refusal>`.
         const retained = () => ({
-          tag: "retained",
-          val: { cursor: selected.cursor(), value: typed.wire(state.value) },
+          tag: "ok",
+          val: {
+            tag: "retained",
+            val: { cursor: selected.cursor(), value: typed.wire(state.value) },
+          },
         });
-        if (selected.cursor().owner !== request.expected.owner) return retained();
+        const cancelled = { tag: "err", val: { tag: "cancelled" } };
         // Logical root cleanup can precede physical completion; a cancelled callback only reads.
-        if (authoritySignal(authority)?.aborted) return retained();
+        if (authoritySignal(authority)?.aborted) return cancelled;
+        if (selected.cursor().owner !== request.expected.owner) return retained();
         try {
           state.updateAt(this.context(authority), request.expected.revision, (current) =>
             typed.apply(current, request.change),
           );
-          return { tag: "stored", val: selected.cursor() };
+          return { tag: "ok", val: { tag: "stored", val: selected.cursor() } };
         } catch (error) {
+          if (isDescriptor(error) && error.code === Code.Cancelled) return cancelled;
           if (
             isDescriptor(error) &&
-            (error.code === Code.Cancelled ||
-              (error.code === Code.Conflict && error.reason === Reason.StateRevision))
+            error.code === Code.Conflict &&
+            error.reason === Reason.StateRevision
           )
             return retained();
           throw error;

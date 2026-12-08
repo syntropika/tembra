@@ -14,7 +14,7 @@ mod plotter {
 
         impl Drawing {
             pub fn draw(at: Point) -> Point {
-                Drawn::update(|drawn| drawn.last = Some(at));
+                let _ = Drawn::update(|drawn| drawn.last = Some(at));
                 at
             }
         }

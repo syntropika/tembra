@@ -27,10 +27,24 @@ impl PreparedContract {
         }
     }
 
-    /// Require the callback's exact parameter count and one result.
-    pub(crate) fn state_result(&self, function: &Function, count: usize) -> Result<Ty, Error> {
-        self.state_arity(function, count)?;
-        function.result.ok_or_else(invalid)
+    /// Require a `result<ok, err>` with both sides and return them.
+    pub(crate) fn state_outcome(&self, function: &Function) -> Result<(Ty, Ty), Error> {
+        match self.state_kind(function.result.ok_or_else(invalid)?)? {
+            Kind::Result {
+                ok: Some(ok),
+                err: Some(err),
+            } => Ok((*ok, *err)),
+            _ => Err(invalid()),
+        }
+    }
+
+    /// Require the refusal of the state import: `outside`, `cancelled` and `unavailable(string)`.
+    pub(crate) fn state_refusal(&self, ty: Ty) -> Result<(), Error> {
+        let cases = self.state_cases(ty, &["outside", "cancelled", "unavailable"])?;
+        if cases[0].ty.is_some() || cases[1].ty.is_some() {
+            return Err(invalid());
+        }
+        self.state_equal(cases[2].ty.ok_or_else(invalid)?, Ty::String)
     }
 
     /// Require structural equality across aliases and independently copied arenas.

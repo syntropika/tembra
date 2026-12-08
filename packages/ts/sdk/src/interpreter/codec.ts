@@ -267,6 +267,12 @@ export function checkedResult(contract: ContractPort, slot: number, text: string
   return check(contract, slot, false, new Encoded(issued, text));
 }
 
+/** Check one captured value as the only argument of a slot, within the value's own size bound. */
+export function checkedArgument(contract: ContractPort, slot: number, value: Encoded): Encoded {
+  check(contract, slot, true, new Encoded(issued, `[${value.text}]`));
+  return value;
+}
+
 /** Host replies preserve an already checked capture rather than decoding and serializing it. */
 export function reply(value: unknown): string {
   return value instanceof Encoded ? value.text : encode(value ?? null).text;

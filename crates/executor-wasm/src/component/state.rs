@@ -1,60 +1,100 @@
 //! Serve checked typed state through the existing invocation and declaration channels.
 use super::*;
 
-/// A pending typed state response and the ABI shape its caller expects.
-pub(super) struct Answer {
-    receive: oneshot::Receiver<std::result::Result<String, String>>,
-    snapshot: bool,
+/// A typed state response and the ABI shape its caller expects.
+pub(super) enum Answer {
+    /// The kernel answers a published request.
+    Pending {
+        receive: oneshot::Receiver<std::result::Result<String, String>>,
+        operation: Operation,
+    },
+    /// The executor answers without the kernel: no object of the binding's service runs the call.
+    Outside,
+    /// The callback channel could not accept an authorized request.
+    Unavailable(String),
 }
 
-/// Capture the physical caller's authority before publishing a typed state operation.
+/// The typed state function a pending answer belongs to.
+#[derive(Clone, Copy)]
+pub(super) enum Operation {
+    Current,
+    Read,
+    Apply,
+}
+
+/// Capture the physical caller's authority before publishing a typed state operation. A call
+/// that no object of the binding's service runs gets `err(outside)` and publishes nothing.
 pub(super) fn request(
     state: &State,
     binding: &str,
     function: &str,
     params: &[Val],
 ) -> wasmtime::Result<Answer> {
-    let authority = issuing_authority(state, "typed state has no admitted invocation")?;
+    let Ok(authority) = issuing_authority(state, "typed state has no admitted invocation") else {
+        return Ok(Answer::Outside);
+    };
     if authority.state_binding.as_deref() != Some(binding) {
-        return Err(wasmtime::Error::msg(
-            "typed state belongs to another service",
-        ));
+        return Ok(Answer::Outside);
     }
-    let id = authority
-        .state
-        .ok_or_else(|| wasmtime::Error::msg("service declares no state"))?;
-    let packet = match (function, params) {
-        ("current", []) => json!({"operation":"state.current", "id":id}),
-        ("read", []) => json!({"operation":"state.read", "id":id}),
-        ("apply", [expected, change]) => json!({
-            "operation":"state.apply", "id":id,
-            "expected":values::lift(expected.clone()).map_err(|error| wasmtime::Error::msg(error.to_string()))?,
-            "change":values::lift(change.clone()).map_err(|error| wasmtime::Error::msg(error.to_string()))?,
-        }),
+    let Some(id) = authority.state else {
+        return Ok(Answer::Outside);
+    };
+    let (packet, operation) = match (function, params) {
+        ("current", []) => (
+            json!({"operation":"state.current", "id":id}),
+            Operation::Current,
+        ),
+        ("read", []) => (json!({"operation":"state.read", "id":id}), Operation::Read),
+        ("apply", [expected, change]) => (
+            json!({
+                "operation":"state.apply", "id":id,
+                "expected":values::lift(expected.clone()).map_err(|error| wasmtime::Error::msg(error.to_string()))?,
+                "change":values::lift(change.clone()).map_err(|error| wasmtime::Error::msg(error.to_string()))?,
+            }),
+            Operation::Apply,
+        ),
         _ => return Err(wasmtime::Error::msg("unknown typed state function")),
     };
-    Ok(Answer {
-        receive: Channel::of(state, &authority).publish(packet.to_string())?,
-        snapshot: function == "read",
-    })
+    Ok(
+        match Channel::of(state, &authority).publish(packet.to_string()) {
+            Ok(receive) => Answer::Pending { receive, operation },
+            Err(error) => Answer::Unavailable(error.to_string()),
+        },
+    )
 }
 
-/// Lower a wire response using the executable component's actual result type.
+/// Lower a wire response using the executable component's actual result type. A kernel refusal
+/// and an ended callback scope answer `err(unavailable(..))`; `state.apply` answers its own
+/// result.
 pub(super) async fn settle(
     answer: Answer,
     ty: &ComponentFunc,
     results: &mut [Val],
 ) -> wasmtime::Result<()> {
-    let text = answer
-        .receive
-        .await
-        .map_err(|_| wasmtime::Error::msg("host callback scope ended"))?
-        .map_err(|message| wasmtime::Error::msg(format!("kernel state refused: {message}")))?;
-    let mut value: Value = serde_json::from_str(&text)?;
-    if answer.snapshot {
-        value = json!({"cursor": {"owner":value["owner"], "revision":value["revision"]}, "value":value["value"]});
-    }
+    let value = match answer {
+        Answer::Outside => json!({"tag":"err", "val":{"tag":"outside"}}),
+        Answer::Unavailable(message) => unavailable(&message),
+        Answer::Pending { receive, operation } => match receive.await {
+            Err(_) => unavailable("host callback scope ended"),
+            Ok(Err(message)) => unavailable(&message),
+            Ok(Ok(text)) => {
+                let value: Value = serde_json::from_str(&text)?;
+                match operation {
+                    Operation::Current | Operation::Apply => value,
+                    Operation::Read => json!({"tag":"ok", "val":{
+                        "cursor": {"owner":value["owner"], "revision":value["revision"]},
+                        "value":value["value"],
+                    }}),
+                }
+            }
+        },
+    };
     store_result(results, lower_result(ty, &value)?)
+}
+
+/// The `err(unavailable(message))` result of a state import.
+fn unavailable(message: &str) -> Value {
+    json!({"tag":"err", "val":{"tag":"unavailable", "val":message}})
 }
 
 /// Initialize one service's state and register its typed reload validator.
@@ -87,7 +127,8 @@ pub(super) async fn declare(
         arguments: None,
     };
     let answer = invoke(engine, store, call, &json!([]), authority, groups).await??;
-    let initial: Value = serde_json::from_str(&answer).map_err(|error| error.to_string())?;
+    let answer: Value = serde_json::from_str(&answer).map_err(|error| error.to_string())?;
+    let initial = initial(answer)?;
     let callback = environments.callback()?;
     environments.callbacks.insert(
         callback,
@@ -113,4 +154,29 @@ pub(super) async fn declare(
         .state_bindings
         .insert(environment, Arc::from(state.binding.as_str()));
     Ok(())
+}
+
+/// The value of an `initial` result. A refusal fails the object as the native declaration does:
+/// `invalid/state` for the value check and `invalid/state_validation` for the owner's rule.
+fn initial(answer: Value) -> std::result::Result<Value, Failure> {
+    let Value::Object(mut answer) = answer else {
+        return Err("the state initializer answered no result".into());
+    };
+    let payload = answer.remove("val").unwrap_or(Value::Null);
+    match answer.get("tag").and_then(Value::as_str) {
+        Some("ok") => Ok(payload),
+        Some("err") => {
+            let reason = match payload.get("tag").and_then(Value::as_str) {
+                Some("value") => tembra::core::Reason::State,
+                Some("rule") => tembra::core::Reason::StateValidation,
+                _ => return Err("the state initializer answered an unknown refusal".into()),
+            };
+            let message = payload
+                .get("val")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            Err(Failed::Coded(tembra::Error::invalid(reason, message)).into())
+        }
+        _ => Err("the state initializer answered no result".into()),
+    }
 }

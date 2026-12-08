@@ -1,6 +1,6 @@
 //! Resolve each state into an independent graph of local portable types.
-use super::{Case, Field, Node, NodeKind, Schema, Ty};
-use crate::{Candidate, Payload, ShapeKind, State, foreign};
+use super::{Case, Consumed, Field, Node, NodeKind, Schema, Ty};
+use crate::{Candidate, Payload, ShapeKind, State, foreign, wit};
 use std::collections::{BTreeMap, BTreeSet};
 use syn::{Ident, Type, spanned::Spanned};
 
@@ -19,6 +19,7 @@ pub(crate) fn analyze(
                 nodes: Vec::new(),
                 ids: BTreeMap::new(),
                 active: BTreeSet::new(),
+                consumed: Vec::new(),
             };
             builder.node(&state.ident, state.scope)?;
             let fields = match &builder.nodes[0].kind {
@@ -28,6 +29,7 @@ pub(crate) fn analyze(
             Ok(Schema {
                 fields,
                 nodes: builder.nodes,
+                consumed: builder.consumed,
                 service: state.service.clone().expect("resolved state owner"),
             })
         })
@@ -41,6 +43,7 @@ struct Builder<'a> {
     nodes: Vec<Node>,
     ids: BTreeMap<(usize, String), usize>,
     active: BTreeSet<(usize, String)>,
+    consumed: Vec<Consumed>,
 }
 
 impl Builder<'_> {
@@ -62,12 +65,7 @@ impl Builder<'_> {
             .candidates
             .iter()
             .find(|candidate| candidate.ident == *ident && candidate.scope == scope)
-            .ok_or_else(|| {
-                syn::Error::new(
-                    ident.span(),
-                    "typed state requires locally declared records and enums; resources, maps, external types and free JSON are unsupported",
-                )
-            })?;
+            .ok_or_else(|| unsupported(ident.span(), &ident.to_string()))?;
         crate::unconditional(&candidate.item)?;
         let shape = candidate.translate(self.modules)?;
 
@@ -122,6 +120,12 @@ impl Builder<'_> {
 
     /// Resolve portable containers and locally declared types without a Serde fallback.
     fn ty(&mut self, ty: &Type, scope: usize) -> syn::Result<Ty> {
+        if let Type::Path(path) = ty
+            && let Some(last) = path.path.segments.last()
+            && refused(&last.ident.to_string())
+        {
+            return Err(unsupported(ty.span(), &last.ident.to_string()));
+        }
         self.modules.resolved(ty, scope)?;
 
         if let Type::Tuple(tuple) = ty {
@@ -224,9 +228,72 @@ impl Builder<'_> {
             return self.node(&ident, scope).map(Ty::Named);
         }
 
-        Err(syn::Error::new_spanned(
-            ty,
-            "typed state requires locally declared records and enums; resources, maps, external types and free JSON are unsupported",
-        ))
+        // `foreign` checks the type in its interface: its role there and the data it holds.
+        if let Some(named) = self.modules.named(ty, scope) {
+            let identity = &named.interface.identity;
+            let index = match self.consumed.iter().position(|consumed| {
+                consumed.identity == *identity && consumed.ident == named.ident
+            }) {
+                Some(index) => index,
+                None => {
+                    self.consumed.push(Consumed {
+                        identity: identity.clone(),
+                        module: named.module.clone(),
+                        ident: named.ident.clone(),
+                        name: wit::kebab(&named.ident),
+                        allocates: true,
+                        normalize: None,
+                    });
+                    self.consumed.len() - 1
+                }
+            };
+            return Ok(Ty::Consumed(index));
+        }
+
+        Err(unsupported(ty.span(), &name))
     }
+}
+
+/// Whether `name` is a common Rust type a state cannot hold, refused before its path resolves.
+fn refused(name: &str) -> bool {
+    matches!(
+        name,
+        "HashMap"
+            | "BTreeMap"
+            | "IndexMap"
+            | "HashSet"
+            | "BTreeSet"
+            | "u128"
+            | "i128"
+            | "usize"
+            | "isize"
+            | "Box"
+            | "Rc"
+            | "Arc"
+    )
+}
+
+/// The refusal of a type that a state cannot hold, with the alternative for the common shapes.
+fn unsupported(span: proc_macro2::Span, name: &str) -> syn::Error {
+    let message = match name {
+        "HashMap" | "BTreeMap" | "IndexMap" | "HashSet" | "BTreeSet" => format!(
+            "a state cannot hold a `{name}`: WIT has no map, and key order and duplicate keys have no defined round trip; use a `Vec<(K, V)>` or a list of entry records"
+        ),
+        "u128" | "i128" => format!(
+            "a state cannot hold a `{name}`: WIT has no 128-bit integer; use `(u64, u64)` or a record, and a `String` for a UUID"
+        ),
+        "usize" | "isize" => format!(
+            "a state cannot hold a `{name}`: its width differs between native and wasm32 builds; use `u32` or `u64`"
+        ),
+        "Value" => String::from(
+            "a state cannot hold free JSON: it has no structural schema and no typed TypeScript value; hold the JSON text in a `String`",
+        ),
+        "Box" | "Rc" | "Arc" => format!(
+            "a state cannot hold a `{name}`: WIT has no recursive or shared values; use a list of records with indices"
+        ),
+        _ => String::from(
+            "a state holds the records, variants and enums of its module, those of an interface the world imports, and portable WIT values; this type is none of them",
+        ),
+    };
+    syn::Error::new(span, message)
 }

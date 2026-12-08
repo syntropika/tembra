@@ -747,7 +747,7 @@ fn a_root_resource_is_opened_and_closed_by_its_marked_functions() {
     );
     let generated = tokens(&module);
     assert!(
-        generated.contains("__TEMBRA_RESOURCE_COUNTS . open (Counts :: open ()) ;"),
+        generated.contains("__TEMBRA_RESOURCE_COUNTS . open (Counts :: open ())"),
         "{generated}"
     );
     assert!(generated.contains("{ value . close () ; }"), "{generated}");
@@ -759,7 +759,7 @@ fn a_root_resource_is_opened_and_closed_by_its_marked_functions() {
             .replace("fn close(self) {}", "pub fn stop(self) {}"),
     ));
     assert!(
-        renamed.contains("__TEMBRA_RESOURCE_COUNTS . open (Counts :: start ()) ;"),
+        renamed.contains("__TEMBRA_RESOURCE_COUNTS . open (Counts :: start ())"),
         "{renamed}"
     );
     assert!(renamed.contains("{ value . stop () ; }"), "{renamed}");
@@ -6718,7 +6718,7 @@ fn generated_code_names_prelude_items_by_their_paths() {
         "fn check (amount : i64) -> :: core :: result :: Result < i64 , __tembra_alloc :: string :: String >",
         ":: core :: result :: Result :: Ok (item) => :: core :: result :: Result :: Ok (:: core :: convert :: Into :: into (item))",
         "fn validate (value :",
-        "pub fn update (change : impl :: core :: ops :: FnOnce (& mut Self)) -> :: core :: result :: Result < Self , __tembra_state :: String >",
+        "pub fn update (change : impl :: core :: ops :: FnOnce (& mut Self) ,) -> :: core :: result :: Result < Self , :: tembra :: StateError >",
         "if let :: core :: option :: Option :: Some (value) = __TEMBRA_RESOURCE_COUNTS . close ()",
     ] {
         assert!(generated.contains(expected), "{expected}\n{generated}");
@@ -7680,16 +7680,14 @@ fn an_async_method_of_a_wit_resource_holds_its_self_natively() {
     }
 }
 
-/// A state natively: the factory of the service that owns it declares it, with the version and the
-/// rule of the state, before the create runs, and keeps it beside the object's environment, a unit
-/// or what the create builds; the state sits in its service's module or, as `Kept`, in a module
-/// below it. Each method's future, local ones too, runs in the scope of its object, where the
-/// state's `read` and `update` reach it, from a service's module through `super::`, and
-/// so do the futures of a function issuing a WIT resource of the service and of that resource's
-/// functions, which the service's registration hands the way to the object's state. The
-/// component's `read` and `update`, over the bindings' import, are a component build's only, and a
-/// native host gets its own in the same module, which the state's accessors call in both. A service
-/// that owns no state is registered as without one.
+/// A state natively: the service that owns it registers its contract once. Its factory runs the
+/// create first, outside every call, and declares the default value when the create declared no
+/// state. Each method's future, local ones too, the futures of a function issuing a WIT resource
+/// and of that resource's functions, and those of every other service of the module run in the
+/// scope of their call, where the state's `read` and `update` ask the call's context for the
+/// handle. The component's `read` and `update`, over the bindings' import, are a component
+/// build's only, and a native host gets its own in the same module, which the state's accessors
+/// call in both.
 #[test]
 fn the_factory_of_its_service_declares_a_state_natively() {
     let module = expanded(
@@ -7742,59 +7740,62 @@ fn the_factory_of_its_service_declares_a_state_natively() {
             }
         }",
     );
-    let stated = ":: tembra :: State < super :: ledger :: Total >";
     let ledger = native(&module, &["ledger"]);
     for expected in [
-        format!("pub (crate) fn __tembra_service_ledger (orb : & str) -> :: tembra :: Service < (() , {stated}) >"),
-        "let __tembra_state_contract = :: tembra :: StateContract :: new (super :: __TEMBRA_CONTRACT , \"example:book/ledger@1.0.0\" , \"example:book/state-ledger@1.0.0\" , \"example:book/state-ledger-init@1.0.0\" , 1u32 ,) ;".to_owned(),
-        "move | declaration | { REFUSAL :: core :: result :: Result :: Ok ((() , state)) }".replace("REFUSAL ", REFUSAL),
-        ":: core :: result :: Result :: Ok (contract) => service . state :: < super :: ledger :: Total > (contract) ,".to_owned(),
-        format!(". method_with (\"count\" , move | __tembra_object : :: std :: rc :: Rc < (() , {stated}) > , __tembra_context : :: tembra :: Context , () : () | self :: super :: __tembra_state :: scoped (__tembra_context . clone () , __tembra_object . 1 . clone () , async move {{ __tembra_context . check () ? ; :: core :: result :: Result :: Ok (Ledger :: count ()) }}) , __TEMBRA_CODEC_COUNT ,)"),
-        format!(". payload_method (\"issue\" , move | __tembra_object : :: std :: rc :: Rc < (() , {stated}) > , __tembra_context : :: tembra :: Context , mut __tembra_payload : :: tembra :: portable :: Payload | self :: super :: __tembra_state :: scoped (__tembra_context . clone () , __tembra_object . 1 . clone () , async move {{"),
-        format!(", | object : & (() , {stated}) | object . 1 . clone ())"),
-        "pub (crate) fn __tembra_resource_ticket < E : 'static , S : 'static > (service : :: tembra :: Service < E > , __tembra_state_of : fn (& E) -> :: tembra :: State < S >) -> :: tembra :: Service < E >".to_owned(),
-        ". payload_method (\"[constructor]ticket\" , move | __tembra_object : :: std :: rc :: Rc < E > , __tembra_context : :: tembra :: Context , mut __tembra_payload : :: tembra :: portable :: Payload | self :: super :: __tembra_state :: scoped (__tembra_context . clone () , __tembra_state_of (& __tembra_object) , async move {".to_owned(),
-        ". payload_method (\"[method]ticket.sum\" , move | __tembra_object : :: std :: rc :: Rc < E > , __tembra_context : :: tembra :: Context , mut __tembra_payload : :: tembra :: portable :: Payload | self :: super :: __tembra_state :: scoped (__tembra_context . clone () , __tembra_state_of (& __tembra_object) , async move {".to_owned(),
+        "pub (crate) fn __tembra_service_ledger (orb : & str) -> :: tembra :: Service < () >",
+        "let __tembra_state_contract = :: tembra :: StateContract :: new (super :: __TEMBRA_CONTRACT , \"example:book/ledger@1.0.0\" , \"example:book/state-ledger@1.0.0\" , \"example:book/state-ledger-init@1.0.0\" , 1u32 ,) ;",
+        "move | declaration : :: tembra :: Declaration | { REFUSAL let __tembra_built = () ; if ! declaration . has_state () { declaration . state (< super :: ledger :: Total as :: core :: default :: Default > :: default ()) ? ; } :: core :: result :: Result :: Ok (__tembra_built) }",
+        ":: core :: result :: Result :: Ok (contract) => service . state :: < super :: ledger :: Total > (contract) ,",
+        ". method_with (\"count\" , move | _ , __tembra_context : :: tembra :: Context , () : () | self :: super :: __tembra_state :: scoped (:: core :: option :: Option :: Some (__tembra_context . clone ()) , async move { __tembra_context . check () ? ; :: core :: result :: Result :: Ok (Ledger :: count ()) }) , __TEMBRA_CODEC_COUNT ,)",
+        ". payload_method (\"issue\" , move | _ , __tembra_context : :: tembra :: Context , mut __tembra_payload : :: tembra :: portable :: Payload | self :: super :: __tembra_state :: scoped (:: core :: option :: Option :: Some (__tembra_context . clone ()) , async move {",
+        "pub (crate) fn __tembra_resource_ticket < E : 'static > (service : :: tembra :: Service < E >) -> :: tembra :: Service < E >",
+        ". payload_method (\"[constructor]ticket\" , move | _ , __tembra_context : :: tembra :: Context , mut __tembra_payload : :: tembra :: portable :: Payload | self :: super :: __tembra_state :: scoped (:: core :: option :: Option :: Some (__tembra_context . clone ()) , async move {",
+        ". payload_method (\"[method]ticket.sum\" , move | _ , __tembra_context : :: tembra :: Context , mut __tembra_payload : :: tembra :: portable :: Payload | self :: super :: __tembra_state :: scoped (:: core :: option :: Option :: Some (__tembra_context . clone ()) , async move {",
     ] {
+        let expected = expected.replace("REFUSAL ", REFUSAL);
         assert!(ledger.contains(&expected), "{expected}\n{ledger}");
     }
+    // A service without state still runs in the scope of its call: its state accessors answer
+    // `Outside` there.
     let shelf = native(&module, &["shelf"]);
     for expected in [
         "pub (crate) fn __tembra_service_shelf (orb : & str) -> :: tembra :: Service < () >",
-        ". method_with (\"size\" , | _ , __tembra_context : :: tembra :: Context , () : () | async move { __tembra_context . check () ? ; :: core :: result :: Result :: Ok (Shelf :: size ()) } , __TEMBRA_CODEC_SIZE ,)",
+        ". method_with (\"size\" , move | _ , __tembra_context : :: tembra :: Context , () : () | self :: super :: __tembra_state :: scoped (:: core :: option :: Option :: Some (__tembra_context . clone ()) , async move { __tembra_context . check () ? ; :: core :: result :: Result :: Ok (Shelf :: size ()) }) , __TEMBRA_CODEC_SIZE ,)",
     ] {
         assert!(shelf.contains(expected), "{expected}\n{shelf}");
     }
-    let stated = ":: tembra :: State < super :: notes :: kept :: Kept >";
     let notes = native(&module, &["notes"]);
     for expected in [
-        format!("-> :: tembra :: Service < (Notes , {stated}) >"),
-        "let __tembra_state_contract = :: tembra :: StateContract :: new (super :: __TEMBRA_CONTRACT , \"example:book/notes@1.0.0\" , \"example:book/state-notes@1.0.0\" , \"example:book/state-notes-init@1.0.0\" , 2u32 ,) ;".to_owned(),
-        "move | declaration | { REFUSAL :: core :: result :: Result :: Ok ((Notes :: create (& inputs , & declaration) ? , state)) }".replace("REFUSAL ", REFUSAL),
-        format!(". method_with (\"title\" , move | __tembra_object : :: std :: rc :: Rc < (Notes , {stated}) > , __tembra_context : :: tembra :: Context , () : () | self :: super :: __tembra_state :: scoped (__tembra_context . clone () , __tembra_object . 1 . clone () , async move {{ __tembra_context . check () ? ; :: core :: result :: Result :: Ok (Notes :: title (& __tembra_object . 0)) }}) , __TEMBRA_CODEC_TITLE ,)"),
-        format!(". local_method (\"kept\" , move | __tembra_object : :: std :: rc :: Rc < (Notes , {stated}) > , __tembra_context : :: tembra :: Context , () : () | self :: super :: __tembra_state :: scoped (__tembra_context . clone () , __tembra_object . 1 . clone () , async move {{ __tembra_context . check () ? ; :: core :: result :: Result :: Ok (Notes :: kept ()) }}) ,)"),
+        "-> :: tembra :: Service < Notes >",
+        "let __tembra_state_contract = :: tembra :: StateContract :: new (super :: __TEMBRA_CONTRACT , \"example:book/notes@1.0.0\" , \"example:book/state-notes@1.0.0\" , \"example:book/state-notes-init@1.0.0\" , 2u32 ,) ;",
+        // The create runs first, outside every call, and may declare the state itself.
+        "move | declaration : :: tembra :: Declaration | { REFUSAL let __tembra_built = self :: super :: __tembra_state :: outside (|| Notes :: create (& inputs , & declaration)) ? ; if ! declaration . has_state () { declaration . state (< super :: notes :: kept :: Kept as :: core :: default :: Default > :: default ()) ? ; } :: core :: result :: Result :: Ok (__tembra_built) }",
+        ". method_with (\"title\" , move | __tembra_self : :: std :: rc :: Rc < Notes > , __tembra_context : :: tembra :: Context , () : () | self :: super :: __tembra_state :: scoped (:: core :: option :: Option :: Some (__tembra_context . clone ()) , async move { __tembra_context . check () ? ; :: core :: result :: Result :: Ok (Notes :: title (& * __tembra_self)) }) , __TEMBRA_CODEC_TITLE ,)",
+        ". local_method (\"kept\" , move | _ , __tembra_context : :: tembra :: Context , () : () | self :: super :: __tembra_state :: scoped (:: core :: option :: Option :: Some (__tembra_context . clone ()) , async move { __tembra_context . check () ? ; :: core :: result :: Result :: Ok (Notes :: kept ()) }) ,)",
     ] {
+        let expected = expected.replace("REFUSAL ", REFUSAL);
         assert!(notes.contains(&expected), "{expected}\n{notes}");
     }
     let generated = tokens(&module);
     assert!(
-        generated.contains("pub (crate) fn __tembra_state_guest_read () -> Self"),
+        generated.contains("pub (crate) fn __tembra_state_guest_read () -> :: core :: result :: Result < Self , :: tembra :: StateError >"),
         "{generated}"
     );
     let state = native(&module, &["__tembra_state"]);
     for expected in [
-        "pub (crate) fn scoped < T : 'static , F : :: core :: future :: Future > (context : :: tembra :: Context , state : :: tembra :: State < T > , future : F ,) -> impl :: core :: future :: Future < Output = F :: Output > {",
-        "pub fn read < T : :: tembra :: WitState > () -> T {",
-        "pub fn mutate < T : :: tembra :: WitState >",
-        "object . state . replace_at (& object . context , expected ,",
-        "declaration . state (T :: default ())",
+        "pub (crate) fn scoped < F : :: core :: future :: Future > (context : :: core :: option :: Option < :: tembra :: Context > , future : F ,) -> impl :: core :: future :: Future < Output = F :: Output > {",
+        "pub (crate) fn outside < T > (run : impl :: core :: ops :: FnOnce () -> T) -> T {",
+        "pub fn read < T : :: tembra :: WitState > () -> :: core :: result :: Result < T , :: tembra :: StateError > {",
+        "pub fn update < T : :: tembra :: WitState > (change : impl :: core :: ops :: FnOnce (& mut T) ,) -> :: core :: result :: Result < T , :: tembra :: StateError > {",
+        "let state = context . state :: < T > () . map_err (| _ | :: tembra :: StateError :: Outside) ? ;",
+        "state . update (& context , change) . map_err (refused) ? ;",
     ] {
         assert!(state.contains(expected), "{expected}\n{state}");
     }
 }
 
 /// The refusal of a state contract that each factory of a stateful service returns first.
-const REFUSAL: &str = "if let :: core :: option :: Option :: Some (error) = & __tembra_state_refusal { return :: core :: result :: Result :: Err (error . clone ()) ; } let state = self :: super :: __tembra_state :: declare (& declaration) ? ; ";
+const REFUSAL: &str = "if let :: core :: option :: Option :: Some (error) = & __tembra_state_refusal { return :: core :: result :: Result :: Err (error . clone ()) ; } ";
 
 /// The resources of the Orb's root natively: `orb_named` builds a table of them for the Orb, which
 /// the Orb's create fills, declaring each with its version, its dependencies, none here, `#[open]`,
@@ -7883,18 +7884,18 @@ fn the_orbs_create_declares_its_root_resources_natively() {
     }
     let generated = tokens(&module);
     assert!(
-        generated.contains(":: tembra :: __guest ! { impl Counts { # [doc = \" Use the resource `counts` of this Orb's root, opened by the kernel at activation; the kernel confirms it is open, the value lives in this component.\"] pub fn with < R > (use_ : impl :: core :: ops :: FnOnce (& mut Self) -> R) -> R { let _handle = self :: tembra :: guest :: resources :: read (\"counts\") ;"),
+        generated.contains(":: tembra :: __guest ! { impl Counts { # [doc = \" Use the resource `counts` of this Orb's root, opened by the kernel at activation; the kernel confirms it is open, the value lives in this component.\"] pub fn with < R > (use_ : impl :: core :: ops :: FnOnce (& mut Self) -> R ,) -> :: core :: result :: Result < R , :: tembra :: ResourceError > { self :: tembra :: guest :: resources :: read (\"counts\") . map_err (__tembra_resource :: refused) ? ;"),
         "{generated}"
     );
     let resources = native(&module, &["__tembra_resource"]);
     for expected in [
         "pub struct Resources { counts : :: core :: cell :: OnceCell < :: tembra :: Resource < Slot < super :: Counts >> > , banner : :: core :: cell :: OnceCell < :: tembra :: Resource < Slot < super :: banner :: Banner >> > , }",
-        "let dependencies = [] ; let table = :: std :: rc :: Rc :: downgrade (self) ; let closing = :: std :: rc :: Weak :: clone (& table) ; let resource = declaration . resource_async (\"counts\" , 1u32 , & dependencies , move | __tembra_context | { :: std :: boxed :: Box :: pin (in_context (__tembra_context , async move { let _entered = table . upgrade () . map (Entered :: enter) ; let slot = Slot :: new () ; slot . open (super :: Counts :: open ()) ; :: core :: result :: Result :: Ok (slot) })) } , move | slot , __tembra_context | { :: std :: boxed :: Box :: pin (in_context (__tembra_context , async move { let _entered = closing . upgrade () . map (Entered :: enter) ; if let :: core :: option :: Option :: Some (value) = slot . close () { value . close () ; } :: core :: result :: Result :: Ok (()) })) } ,) ? ; let _ = self . counts . set (resource) ;",
-        "let dependencies = [] ; let table = :: std :: rc :: Rc :: downgrade (self) ; let closing = :: std :: rc :: Weak :: clone (& table) ; let resource = declaration . resource_async (\"counts\" , 1u32 , & dependencies , move | __tembra_context | { :: std :: boxed :: Box :: pin (in_context (__tembra_context , async move { let _entered = table . upgrade () . map (Entered :: enter) ; let slot = Slot :: new () ; slot . open (super :: Counts :: open ()) ; :: core :: result :: Result :: Ok (slot) })) } , move | slot , __tembra_context | { :: std :: boxed :: Box :: pin (in_context (__tembra_context , async move { let _entered = closing . upgrade () . map (Entered :: enter) ; if let :: core :: option :: Option :: Some (value) = slot . close () { value . close () ; } :: core :: result :: Result :: Ok (()) })) } ,) ? ; let _ = self . counts . set (resource) ; let dependencies = [] ; let table = :: std :: rc :: Rc :: downgrade (self) ; let closing = :: std :: rc :: Weak :: clone (& table) ; let resource = declaration . resource_async (\"banner\" , 2u32 , & dependencies , move | __tembra_context | { :: std :: boxed :: Box :: pin (in_context (__tembra_context , async move { let _entered = table . upgrade () . map (Entered :: enter) ; let slot = Slot :: new () ; slot . open (super :: banner :: Banner :: open ()) ; :: core :: result :: Result :: Ok (slot) })) } , move | slot , __tembra_context | { :: std :: boxed :: Box :: pin (in_context (__tembra_context , async move { let _entered = closing . upgrade () . map (Entered :: enter) ; slot . close () ; :: core :: result :: Result :: Ok (()) })) } ,) ? ; let _ = self . banner . set (resource) ;",
+        "let dependencies = [] ; let table = :: std :: rc :: Rc :: downgrade (self) ; let closing = :: std :: rc :: Weak :: clone (& table) ; let resource = declaration . resource_async (\"counts\" , 1u32 , & dependencies , move | __tembra_context | { :: std :: boxed :: Box :: pin (in_context (__tembra_context , async move { let _entered = table . upgrade () . map (Entered :: enter) ; let slot = Slot :: new () ; slot . open (super :: Counts :: open ()) . map_err (| error | { :: tembra :: Error :: invalid (:: tembra :: core :: Reason :: Resource , error) }) ? ; :: core :: result :: Result :: Ok (slot) })) } , move | slot , __tembra_context | { :: std :: boxed :: Box :: pin (in_context (__tembra_context , async move { let _entered = closing . upgrade () . map (Entered :: enter) ; if let :: core :: option :: Option :: Some (value) = slot . close () { value . close () ; } :: core :: result :: Result :: Ok (()) })) } ,) ? ; let _ = self . counts . set (resource) ;",
+        "let dependencies = [] ; let table = :: std :: rc :: Rc :: downgrade (self) ; let closing = :: std :: rc :: Weak :: clone (& table) ; let resource = declaration . resource_async (\"counts\" , 1u32 , & dependencies , move | __tembra_context | { :: std :: boxed :: Box :: pin (in_context (__tembra_context , async move { let _entered = table . upgrade () . map (Entered :: enter) ; let slot = Slot :: new () ; slot . open (super :: Counts :: open ()) . map_err (| error | { :: tembra :: Error :: invalid (:: tembra :: core :: Reason :: Resource , error) }) ? ; :: core :: result :: Result :: Ok (slot) })) } , move | slot , __tembra_context | { :: std :: boxed :: Box :: pin (in_context (__tembra_context , async move { let _entered = closing . upgrade () . map (Entered :: enter) ; if let :: core :: option :: Option :: Some (value) = slot . close () { value . close () ; } :: core :: result :: Result :: Ok (()) })) } ,) ? ; let _ = self . counts . set (resource) ; let dependencies = [] ; let table = :: std :: rc :: Rc :: downgrade (self) ; let closing = :: std :: rc :: Weak :: clone (& table) ; let resource = declaration . resource_async (\"banner\" , 2u32 , & dependencies , move | __tembra_context | { :: std :: boxed :: Box :: pin (in_context (__tembra_context , async move { let _entered = table . upgrade () . map (Entered :: enter) ; let slot = Slot :: new () ; slot . open (super :: banner :: Banner :: open ()) . map_err (| error | { :: tembra :: Error :: invalid (:: tembra :: core :: Reason :: Resource , error) }) ? ; :: core :: result :: Result :: Ok (slot) })) } , move | slot , __tembra_context | { :: std :: boxed :: Box :: pin (in_context (__tembra_context , async move { let _entered = closing . upgrade () . map (Entered :: enter) ; slot . close () ; :: core :: result :: Result :: Ok (()) })) } ,) ? ; let _ = self . banner . set (resource) ;",
         "fn typed (& self) -> :: tembra :: Result < () > { if let :: core :: option :: Option :: Some (error) = self . counts . get () . and_then (| resource | resource . value () . err ()) . filter (| error | error . reason == :: tembra :: core :: Reason :: RustType . as_str ()) { return :: core :: result :: Result :: Err (error) ; } if let :: core :: option :: Option :: Some (error) = self . banner . get () . and_then (| resource | resource . value () . err ()) . filter (| error | error . reason == :: tembra :: core :: Reason :: RustType . as_str ()) { return :: core :: result :: Result :: Err (error) ; } :: core :: result :: Result :: Ok (()) }",
         "pub (crate) fn scoped < T , F : :: core :: future :: Future < Output = :: tembra :: Result < T >> > (resources : :: std :: rc :: Rc < Resources > , future : F ,) -> impl :: core :: future :: Future < Output = :: tembra :: Result < T >> { let mut future = :: std :: boxed :: Box :: pin (future) ; async move { resources . typed () ? ; :: core :: future :: poll_fn (| cx | {",
         "impl super :: Counts {",
-        "pub fn with < R > (use_ : impl :: core :: ops :: FnOnce (& mut Self) -> R) -> R { let slot = current () . counts . get () . and_then (| resource | resource . value () . ok ()) . expect (\"the resource `counts` of the Orb's root is open\") ; slot . with (use_) }",
+        "pub fn with < R > (use_ : impl :: core :: ops :: FnOnce (& mut Self) -> R ,) -> :: core :: result :: Result < R , :: tembra :: ResourceError > { let slot = current () . ok_or (:: tembra :: ResourceError :: Outside) ? . counts . get () . and_then (| resource | resource . value () . ok ()) . ok_or (:: tembra :: ResourceError :: Closed) ? ; slot . with (use_) }",
     ] {
         assert!(resources.contains(expected), "{expected}\n{resources}");
     }
@@ -7936,16 +7937,16 @@ fn an_open_returning_a_result_fails_with_its_error_both_ways() {
     );
     let generated = tokens(&module);
     for expected in [
-        "\"fire\" => match Fire :: open () { :: core :: result :: Result :: Ok (value) => { __TEMBRA_RESOURCE_FIRE . open (value) ; :: core :: result :: Result :: Ok (1) } :: core :: result :: Result :: Err (error) => :: core :: result :: Result :: Err (__tembra_resource :: ToString :: to_string (& error)) , }",
-        "\"wood\" => { __TEMBRA_RESOURCE_WOOD . open (Wood :: open ()) ; :: core :: result :: Result :: Ok (1) }",
+        "\"fire\" => match Fire :: open () { :: core :: result :: Result :: Ok (value) => { __TEMBRA_RESOURCE_FIRE . open (value) } :: core :: result :: Result :: Err (error) => :: core :: result :: Result :: Err (__tembra_resource :: ToString :: to_string (& error)) , }",
+        "\"wood\" => { __TEMBRA_RESOURCE_WOOD . open (Wood :: open ()) }",
         "\"ash\" => match Ash :: open () {",
     ] {
         assert!(generated.contains(expected), "{expected}\n{generated}");
     }
     let resources = native(&module, &["__tembra_resource"]);
     for expected in [
-        "slot . open (match super :: Fire :: open () { :: core :: result :: Result :: Ok (value) => value , :: core :: result :: Result :: Err (error) => { return :: core :: result :: Result :: Err (:: tembra :: Error :: new (:: tembra :: core :: Code :: Unavailable , :: tembra :: core :: Reason :: Resource , :: std :: format ! (\"the resource `fire` did not open: {}\" , :: std :: string :: ToString :: to_string (& error)) ,)) ; } }) ;",
-        "slot . open (super :: Wood :: open ()) ;",
+        "slot . open (match super :: Fire :: open () { :: core :: result :: Result :: Ok (value) => value , :: core :: result :: Result :: Err (error) => { return :: core :: result :: Result :: Err (:: tembra :: Error :: new (:: tembra :: core :: Code :: Unavailable , :: tembra :: core :: Reason :: Resource , :: std :: format ! (\"the resource `fire` did not open: {}\" , :: std :: string :: ToString :: to_string (& error)) ,)) ; } }) . map_err (| error | { :: tembra :: Error :: invalid (:: tembra :: core :: Reason :: Resource , error) }) ? ;",
+        "slot . open (super :: Wood :: open ()) . map_err (| error | { :: tembra :: Error :: invalid (:: tembra :: core :: Reason :: Resource , error) }) ? ;",
         "slot . open (match super :: Ash :: open () {",
     ] {
         assert!(resources.contains(expected), "{expected}\n{resources}");
@@ -8021,7 +8022,7 @@ fn a_resource_in_a_service_module_belongs_to_each_object_of_the_service() {
     for expected in [
         // The root's declaration lists the harbor alone.
         "fn declare () -> __tembra_resource :: Vec < exports :: tembra :: guest :: resources_init :: Declaration > { :: core :: convert :: From :: from ([exports :: tembra :: guest :: resources_init :: Declaration { name : :: core :: convert :: From :: from (\"harbor\") , version : 1u32 , dependencies : :: core :: convert :: From :: from ([]) , }]) }",
-        "\"harbor\" => { __TEMBRA_RESOURCE_HARBOR . open (Harbor :: open ()) ; :: core :: result :: Result :: Ok (1) }",
+        "\"harbor\" => { __TEMBRA_RESOURCE_HARBOR . open (Harbor :: open ()) }",
         // Each service's declaration lists its own, in dependency order.
         "fn declare (service : __tembra_resource :: String ,) -> __tembra_resource :: Vec < exports :: tembra :: guest :: service_resources_init :: Declaration > { match service . as_str () { \"example:book/ship@1.0.0\" => :: core :: convert :: From :: from ([exports :: tembra :: guest :: service_resources_init :: Declaration { name : :: core :: convert :: From :: from (\"mooring\") , version : 1u32 , dependencies : :: core :: convert :: From :: from ([:: core :: convert :: From :: from (\"harbor\")]) , } , exports :: tembra :: guest :: service_resources_init :: Declaration { name : :: core :: convert :: From :: from (\"line\") , version : 1u32 , dependencies : :: core :: convert :: From :: from ([:: core :: convert :: From :: from (\"mooring\")]) , }]) , \"example:book/tug@1.0.0\" => :: core :: convert :: From :: from ([exports :: tembra :: guest :: service_resources_init :: Declaration { name : :: core :: convert :: From :: from (\"berth\") , version : 1u32 , dependencies : :: core :: convert :: From :: from ([]) , }]) , _ => __tembra_resource :: Vec :: new () , } }",
         // An open keeps the object's value in the table and answers its handle; a fallible one
@@ -8038,7 +8039,7 @@ fn a_resource_in_a_service_module_belongs_to_each_object_of_the_service() {
         "let :: core :: option :: Option :: Some (handle) = table . 0 . checked_add (1) else { return :: core :: result :: Result :: Err (",
         "static __TEMBRA_RESOURCE_HARBOR : __tembra_resource :: Slot < Harbor > = __tembra_resource :: Slot :: new () ;",
         // `with` reads the handle of the running object's value from the kernel.
-        "impl ship :: Mooring { # [doc = \" Use the resource `mooring` of the `Ship` object running the current call, opened by the kernel when it created the object; the kernel names the object's value by its handle, the value lives in this component.\"] pub fn with < R > (use_ : impl :: core :: ops :: FnOnce (& mut Self) -> R) -> R { let handle = self :: tembra :: guest :: resources :: read (\"mooring\") ; __TEMBRA_RESOURCE_MOORING . with (handle , use_) } }",
+        "impl ship :: Mooring { # [doc = \" Use the resource `mooring` of the `Ship` object running the current call, opened by the kernel when it created the object; the kernel names the object's value by its handle, the value lives in this component.\"] pub fn with < R > (use_ : impl :: core :: ops :: FnOnce (& mut Self) -> R ,) -> :: core :: result :: Result < R , :: tembra :: ResourceError > { let handle = self :: tembra :: guest :: resources :: read (\"mooring\") . map_err (__tembra_resource :: refused) ? ; __TEMBRA_RESOURCE_MOORING . with (handle , use_) } }",
     ] {
         assert!(generated.contains(expected), "{expected}\n{generated}");
     }
@@ -8048,7 +8049,7 @@ fn a_resource_in_a_service_module_belongs_to_each_object_of_the_service() {
     let ship = native(&module, &["ship"]);
     for expected in [
         ") -> :: tembra :: Service < (() , :: std :: rc :: Rc < self :: super :: __tembra_resource :: ShipResources >) >",
-        "let __tembra_root_resources = :: std :: rc :: Rc :: clone (resources) ; move | declaration | { let __tembra_object_resources = :: std :: rc :: Rc :: new (< self :: super :: __tembra_resource :: ShipResources as :: core :: default :: Default > :: default () ,) ; __tembra_object_resources . declare (& __tembra_root_resources , & declaration) ? ; :: core :: result :: Result :: Ok ((() , __tembra_object_resources)) }",
+        "let __tembra_root_resources = :: std :: rc :: Rc :: clone (resources) ; move | declaration : :: tembra :: Declaration | { let __tembra_built = () ; let __tembra_object_resources = :: std :: rc :: Rc :: new (< self :: super :: __tembra_resource :: ShipResources as :: core :: default :: Default > :: default () ,) ; __tembra_object_resources . declare (& __tembra_root_resources , & declaration) ? ; :: core :: result :: Result :: Ok ((__tembra_built , __tembra_object_resources)) }",
         "| __tembra_object : :: std :: rc :: Rc < (() , :: std :: rc :: Rc < self :: super :: __tembra_resource :: ShipResources >) > , __tembra_context : :: tembra :: Context , () : () | self :: super :: __tembra_resource :: scoped (:: std :: rc :: Rc :: clone (& __tembra_resources) , self :: super :: __tembra_resource :: ShipResources :: scoped (:: std :: rc :: Rc :: clone (& __tembra_object . 1) , async move {",
     ] {
         assert!(ship.contains(expected), "{expected}\n{ship}");
@@ -8059,10 +8060,10 @@ fn a_resource_in_a_service_module_belongs_to_each_object_of_the_service() {
         "pub struct ShipResources { mooring : :: core :: cell :: OnceCell < :: tembra :: Resource < Slot < super :: ship :: Mooring >> > , line : :: core :: cell :: OnceCell < :: tembra :: Resource < Slot < super :: ship :: Line >> > , }",
         "pub struct TugResources { berth : :: core :: cell :: OnceCell < :: tembra :: Resource < Slot < super :: tug :: Berth >> > , }",
         // The mooring depends on the root's harbor, the line on the object's mooring.
-        "let dependencies = [root . harbor . get () . expect (\"a resource's dependencies are declared before it\") . key ()] ; let table = :: std :: rc :: Rc :: downgrade (root) ; let object = :: std :: rc :: Rc :: downgrade (self) ;",
-        "let resource = declaration . resource_async (\"mooring\" , 1u32 , & dependencies , move | __tembra_context | { :: std :: boxed :: Box :: pin (in_context (__tembra_context , async move { let _entered = table . upgrade () . map (Entered :: enter) ; let _object = object . upgrade () . map (ShipEntered :: enter) ; let slot = Slot :: new () ; slot . open (match super :: ship :: Mooring :: open () { :: core :: result :: Result :: Ok (value) => value , :: core :: result :: Result :: Err (error) => { return :: core :: result :: Result :: Err (:: tembra :: Error :: new (:: tembra :: core :: Code :: Unavailable , :: tembra :: core :: Reason :: Resource , :: std :: format ! (\"the resource `mooring` did not open: {}\" , :: std :: string :: ToString :: to_string (& error)) ,)) ; } }) ; :: core :: result :: Result :: Ok (slot) })) } , move | slot , __tembra_context | { :: std :: boxed :: Box :: pin (in_context (__tembra_context , async move { let _entered = closing . upgrade () . map (Entered :: enter) ; let _object = closing_object . upgrade () . map (ShipEntered :: enter) ; if let :: core :: option :: Option :: Some (value) = slot . close () { value . close () ; } :: core :: result :: Result :: Ok (()) })) } ,) ? ; let _ = self . mooring . set (resource) ;",
-        "let dependencies = [self . mooring . get () . expect (\"a resource's dependencies are declared before it\") . key ()] ;",
-        "impl super :: ship :: Mooring { # [doc = \" Use the resource `mooring` of the `Ship` object running the current call, which the host opened when it created the object: the closure gets the open value, which lives in the host.\"] pub fn with < R > (use_ : impl :: core :: ops :: FnOnce (& mut Self) -> R) -> R { let slot = CURRENT_SHIP . with (| current | current . borrow () . clone ()) . expect (\"a resource of a service's objects is used inside a method of the service\") . mooring . get () . and_then (| resource | resource . value () . ok ()) . expect (\"the resource `mooring` of the `Ship` object running the call is open\") ; slot . with (use_) } }",
+        "let dependencies = [root . harbor . get () . ok_or_else (|| :: tembra :: Error :: invalid (:: tembra :: core :: Reason :: Resource , \"a resource's dependencies are declared before it\" ,)) ? . key ()] ; let table = :: std :: rc :: Rc :: downgrade (root) ; let object = :: std :: rc :: Rc :: downgrade (self) ;",
+        "let resource = declaration . resource_async (\"mooring\" , 1u32 , & dependencies , move | __tembra_context | { :: std :: boxed :: Box :: pin (in_context (__tembra_context , async move { let _entered = table . upgrade () . map (Entered :: enter) ; let _object = object . upgrade () . map (ShipEntered :: enter) ; let slot = Slot :: new () ; slot . open (match super :: ship :: Mooring :: open () { :: core :: result :: Result :: Ok (value) => value , :: core :: result :: Result :: Err (error) => { return :: core :: result :: Result :: Err (:: tembra :: Error :: new (:: tembra :: core :: Code :: Unavailable , :: tembra :: core :: Reason :: Resource , :: std :: format ! (\"the resource `mooring` did not open: {}\" , :: std :: string :: ToString :: to_string (& error)) ,)) ; } }) . map_err (| error | { :: tembra :: Error :: invalid (:: tembra :: core :: Reason :: Resource , error) }) ? ; :: core :: result :: Result :: Ok (slot) })) } , move | slot , __tembra_context | { :: std :: boxed :: Box :: pin (in_context (__tembra_context , async move { let _entered = closing . upgrade () . map (Entered :: enter) ; let _object = closing_object . upgrade () . map (ShipEntered :: enter) ; if let :: core :: option :: Option :: Some (value) = slot . close () { value . close () ; } :: core :: result :: Result :: Ok (()) })) } ,) ? ; let _ = self . mooring . set (resource) ;",
+        "let dependencies = [self . mooring . get () . ok_or_else (|| :: tembra :: Error :: invalid (:: tembra :: core :: Reason :: Resource , \"a resource's dependencies are declared before it\" ,)) ? . key ()] ;",
+        "impl super :: ship :: Mooring { # [doc = \" Use the resource `mooring` of the `Ship` object running the current call, which the host opened when it created the object: the closure gets the open value, which lives in the host.\"] pub fn with < R > (use_ : impl :: core :: ops :: FnOnce (& mut Self) -> R ,) -> :: core :: result :: Result < R , :: tembra :: ResourceError > { let slot = CURRENT_SHIP . try_with (| current | { current . try_borrow () . ok () . and_then (| current | current . clone ()) }) . ok () . flatten () . ok_or (:: tembra :: ResourceError :: Outside) ? . mooring . get () . and_then (| resource | resource . value () . ok ()) . ok_or (:: tembra :: ResourceError :: Closed) ? ; slot . with (use_) } }",
     ] {
         assert!(resources.contains(expected), "{expected}\n{resources}");
     }
@@ -10196,7 +10197,12 @@ fn typed_state_has_explicit_optional_and_sparse_list_changes() {
         "variant entries-change { keep, replace(list<u64>), update(list<entries-entry>) }",
         "record cursor { owner: u64, revision: u64 }",
         "variant commit { stored(cursor), retained(snapshot) }",
-        "apply: func(expected: cursor, change: patch) -> commit;",
+        "variant refusal { outside, cancelled, unavailable(string) }",
+        "current: func() -> result<cursor, refusal>;",
+        "read: func() -> result<snapshot, refusal>;",
+        "apply: func(expected: cursor, change: patch) -> result<commit, refusal>;",
+        "variant initial-refusal { value(string), rule(string) }",
+        "initial: func() -> result<value, initial-refusal>;",
     ] {
         assert!(text.contains(expected), "{expected}\n{text}");
     }
@@ -10257,10 +10263,12 @@ fn typed_state_refuses_unrepresentable_shapes() {
         ),
         (
             "std::collections::BTreeMap<String, u64>",
-            "`BTreeMap` is declared outside the Orb module",
+            "a state cannot hold a `BTreeMap`",
         ),
-        ("serde_json::Value", "free JSON are unsupported"),
-        ("u128", "typed state"),
+        ("serde_json::Value", "a state cannot hold free JSON"),
+        ("u128", "a state cannot hold a `u128`"),
+        ("usize", "a state cannot hold a `usize`"),
+        ("Box<u64>", "a state cannot hold a `Box`"),
     ] {
         let error = refused(
             "example:typed-state@1.0.0",
@@ -10336,9 +10344,11 @@ fn typed_state_validates_after_structural_encoding() {
         .nth(1)
         .expect("typed guest update");
     let encoded = guest
-        .find("let proposed = value . __tembra_state_to_mirror () ?")
+        .find(
+            "value . __tembra_state_to_mirror () . map_err (:: tembra :: StateError :: Refused) ?",
+        )
         .expect("encode candidate");
-    let validated = guest.find("Self :: __tembra_state_from_mirror (proposed . clone ()) . __tembra_state_guest_validate () ?").expect("validate canonical candidate");
+    let validated = guest.find("Self :: __tembra_state_from_mirror (proposed . clone ()) . __tembra_state_guest_validate () . map_err (:: tembra :: StateError :: Refused) ?").expect("validate canonical candidate");
     let applied = guest.find("bindings :: apply").expect("apply typed patch");
     assert!(encoded < validated && validated < applied, "{guest}");
     assert_eq!(
@@ -10354,56 +10364,20 @@ fn typed_state_validates_after_structural_encoding() {
     );
 
     let native = native(&module, &["__tembra_state"]);
-    let mutate = native
-        .split("pub fn mutate")
+    let update = native.split("pub fn update").nth(1).expect("native update");
+    assert!(update.contains("state . update (& context , change) . map_err (refused) ? ;"));
+    assert!(!update.contains("encode"), "{update}");
+    let refused = native
+        .split("fn refused (error : :: tembra :: Error) -> :: tembra :: StateError")
         .nth(1)
-        .expect("native mutation")
-        .split("pub (crate) fn declare")
-        .next()
-        .expect("native mutation body");
-    // The change runs once on a copy. The runtime's state handle normalizes and validates the
-    // candidate once, and only a candidate that the handle did not take is checked here.
-    let changed = mutate
-        .find("change (& mut next) ;")
-        .expect("one author change");
-    let adopted = mutate
-        .find("object . state . replace_at (& object . context , expected , | _ | { candidate . take ()")
-        .expect("central native adoption");
-    let unadopted = mutate
-        .find("if let :: core :: option :: Option :: Some (mut candidate) = candidate {")
-        .expect("refusal of an unadopted candidate");
-    assert!(changed < adopted && adopted < unadopted, "{mutate}");
-    assert!(!mutate.contains("encode"), "{mutate}");
-    assert_eq!(
-        mutate.matches("WitState :: validate").count(),
-        1,
-        "{mutate}"
-    );
-    assert!(
-        mutate.contains("error . code == :: tembra :: core :: Code :: Cancelled"),
-        "{mutate}"
-    );
-    assert!(mutate.contains("error . code == :: tembra :: core :: Code :: Conflict && error . reason == :: tembra :: core :: Reason :: StateRevision . as_str ()"),"{mutate}");
-    assert!(
-        mutate.contains(
-            "error . reason == :: tembra :: core :: Reason :: StateValidation . as_str ()"
-        ),
-        "{mutate}"
-    );
-    assert!(
-        mutate.contains("} else { error . to_string () }"),
-        "{mutate}"
-    );
-    assert!(!mutate.contains("Result :: Err (_)"), "{mutate}");
-    let declared = native
-        .split("pub (crate) fn declare")
-        .nth(1)
-        .expect("native declaration");
-    assert!(
-        declared.contains("declaration . state (T :: default ())"),
-        "{declared}"
-    );
-    assert!(!declared.contains("validate_on_reload"), "{declared}");
+        .expect("native refusal mapping");
+    for expected in [
+        "if error . code == :: tembra :: core :: Code :: Cancelled { :: tembra :: StateError :: Cancelled }",
+        "error . reason == :: tembra :: core :: Reason :: StateValidation . as_str ()",
+        ":: tembra :: StateError :: Refused (error . message)",
+    ] {
+        assert!(refused.contains(expected), "{expected}\n{refused}");
+    }
     let rule = generated
         .split("impl :: tembra :: WitState for Count")
         .nth(1)

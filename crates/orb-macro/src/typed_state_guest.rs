@@ -2,9 +2,9 @@
 
 use crate::{State, from_root, hook_path, import_module, supers, typed_state};
 use heck::ToUpperCamelCase;
-use proc_macro2::{Span, TokenStream};
+use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use syn::{Ident, LitStr};
+use syn::Ident;
 
 /// Generate one bounded guest cache and the state's scoped accessors.
 pub(crate) fn code(
@@ -25,7 +25,6 @@ pub(crate) fn code(
     let author = from_root(&modules[state.scope], &state.ident);
     let ident = &state.ident;
     let mirror = schema.root_mirror();
-    let name = LitStr::new(&ident.to_string(), Span::call_site());
     let validate = state
         .validator
         .as_ref()
@@ -34,14 +33,14 @@ pub(crate) fn code(
         quote! {
             #author::__tembra_state_from_mirror(proposed.clone())
                 .__tembra_state_guest_validate()
-                .unwrap_or_else(|refusal| {
-                    ::core::panic!("the `{}` initial state is invalid: {}", #name, refusal)
-                });
+                .map_err(exports::#init_ns::#init_package::#init_interface::InitialRefusal::Rule)?;
         }
     });
     let update_validation = state.validator.as_ref().map(|_| {
         quote! {
-            Self::__tembra_state_from_mirror(proposed.clone()).__tembra_state_guest_validate()?;
+            Self::__tembra_state_from_mirror(proposed.clone())
+                .__tembra_state_guest_validate()
+                .map_err(::#facade::StateError::Refused)?;
         }
     });
     let exported_validation = if state.validator.is_some() {
@@ -130,41 +129,73 @@ pub(crate) fn code(
 
                 static CACHE: Slot = Slot(RefCell::new(::core::option::Option::None));
 
-                /// Read the current object snapshot, reusing only an acknowledged mirror.
-                pub(crate) fn snapshot() -> bindings::Snapshot {
-                    let cursor = bindings::current();
-                    if let ::core::option::Option::Some(snapshot) = CACHE.0
-                        .borrow()
-                        .as_ref()
-                        .filter(|snapshot| {
-                            snapshot.cursor.owner == cursor.owner
-                                && snapshot.cursor.revision == cursor.revision
-                        })
-                    {
-                        return snapshot.clone();
+                /// The accessor error of a kernel refusal.
+                pub(crate) fn refused(refusal: bindings::Refusal) -> ::#facade::StateError {
+                    match refusal {
+                        bindings::Refusal::Outside => ::#facade::StateError::Outside,
+                        bindings::Refusal::Cancelled => ::#facade::StateError::Cancelled,
+                        bindings::Refusal::Unavailable(message) => {
+                            ::#facade::StateError::Unavailable(message)
+                        }
                     }
-                    let snapshot = bindings::read();
-                    *CACHE.0.borrow_mut() = ::core::option::Option::Some(snapshot.clone());
-                    snapshot
+                }
+
+                /// Read the current object snapshot, reusing only an acknowledged mirror.
+                pub(crate) fn snapshot(allow_cancelled: bool)
+                    -> ::core::result::Result<bindings::Snapshot, ::#facade::StateError>
+                {
+                    let cursor = match bindings::current() {
+                        ::core::result::Result::Ok(cursor) => cursor,
+                        ::core::result::Result::Err(bindings::Refusal::Cancelled)
+                            if allow_cancelled =>
+                        {
+                            return bindings::read().map_err(refused);
+                        }
+                        ::core::result::Result::Err(error) => {
+                            return ::core::result::Result::Err(refused(error));
+                        }
+                    };
+                    let cached = CACHE.0.try_borrow().ok().and_then(|cache| {
+                        cache
+                            .as_ref()
+                            .filter(|snapshot| {
+                                snapshot.cursor.owner == cursor.owner
+                                    && snapshot.cursor.revision == cursor.revision
+                            })
+                            .cloned()
+                    });
+                    if let ::core::option::Option::Some(snapshot) = cached {
+                        return ::core::result::Result::Ok(snapshot);
+                    }
+                    let snapshot = bindings::read().map_err(refused)?;
+                    if let ::core::result::Result::Ok(mut cache) = CACHE.0.try_borrow_mut() {
+                        *cache = ::core::option::Option::Some(snapshot.clone());
+                    }
+                    ::core::result::Result::Ok(snapshot)
                 }
 
                 /// Keep only a snapshot acknowledged by the authoritative host.
                 pub(crate) fn remember(snapshot: bindings::Snapshot) -> bindings::#mirror {
                     let value = snapshot.value.clone();
-                    *CACHE.0.borrow_mut() = ::core::option::Option::Some(snapshot);
+                    if let ::core::result::Result::Ok(mut cache) = CACHE.0.try_borrow_mut() {
+                        *cache = ::core::option::Option::Some(snapshot);
+                    }
                     value
                 }
             }
 
             impl exports::#init_ns::#init_package::#init_interface::Guest for __TembraExports {
                 /// Encode and validate the author's default as the initial state.
-                fn initial() -> #root_import::#mirror {
+                fn initial() -> ::core::result::Result<
+                    #root_import::#mirror,
+                    exports::#init_ns::#init_package::#init_interface::InitialRefusal,
+                > {
                     let value = <#author as ::core::default::Default>::default();
-                    let proposed = value.__tembra_state_to_mirror().unwrap_or_else(|refusal| {
-                        ::core::panic!("the `{}` initial state is invalid: {}", #name, refusal)
-                    });
+                    let proposed = value
+                        .__tembra_state_to_mirror()
+                        .map_err(exports::#init_ns::#init_package::#init_interface::InitialRefusal::Value)?;
                     #initial_validation
-                    proposed
+                    ::core::result::Result::Ok(proposed)
                 }
 
                 /// Validate a canonical state before the host adopts it on reload.
@@ -186,30 +217,53 @@ pub(crate) fn code(
                 }
 
                 /// Read through a mirror whose owner and revision match the kernel cursor.
-                pub(crate) fn __tembra_state_guest_read() -> Self {
-                    Self::__tembra_state_from_mirror(#root #cache::snapshot().value)
+                pub(crate) fn __tembra_state_guest_read()
+                    -> ::core::result::Result<Self, ::#facade::StateError>
+                {
+                    ::core::result::Result::Ok(Self::__tembra_state_from_mirror(
+                        #root #cache::snapshot(true)?.value,
+                    ))
                 }
 
                 /// Apply a closure once and accept either the stored or retained snapshot.
                 pub(crate) fn __tembra_state_guest_update(
                     change: impl ::core::ops::FnOnce(&mut Self),
-                ) -> ::core::result::Result<Self, #root __tembra_state::String> {
+                ) -> ::core::result::Result<Self, ::#facade::StateError> {
                     extern crate alloc;
                     use #scope_import as bindings;
-                    let base = #root #cache::snapshot();
+                    let base = #root #cache::snapshot(false)?;
                     let mut value = Self::__tembra_state_from_mirror(base.value.clone());
                     change(&mut value);
-                    let proposed = value.__tembra_state_to_mirror()?;
-                    #update_validation
+                    let proposed = (|| {
+                        let proposed = value
+                            .__tembra_state_to_mirror()
+                            .map_err(::#facade::StateError::Refused)?;
+                        #update_validation
+                        ::core::result::Result::Ok(proposed)
+                    })().map_err(|error| {
+                        // Apply checks cancellation for valid candidates. Check refusals here too.
+                        if let ::core::result::Result::Err(bindings::Refusal::Cancelled) =
+                            bindings::current()
+                        {
+                            ::#facade::StateError::Cancelled
+                        } else {
+                            error
+                        }
+                    })?;
                     let patch = bindings::Patch {
                         #(#patches)*
                     };
                     let retained = match bindings::apply(base.cursor, #patch_argument) {
-                        bindings::Commit::Stored(cursor) => bindings::Snapshot {
-                            cursor,
-                            value: proposed,
-                        },
-                        bindings::Commit::Retained(snapshot) => snapshot,
+                        ::core::result::Result::Ok(bindings::Commit::Stored(cursor)) => {
+                            bindings::Snapshot {
+                                cursor,
+                                value: proposed,
+                            }
+                        }
+                        ::core::result::Result::Ok(bindings::Commit::Retained(snapshot)) => snapshot,
+                        ::core::result::Result::Err(refusal) => {
+                            return ::core::result::Result::Err(#root #cache::refused(refusal));
+                        }
                     };
                     ::core::result::Result::Ok(Self::__tembra_state_from_mirror(
                         #root #cache::remember(retained),

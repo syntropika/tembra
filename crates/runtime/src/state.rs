@@ -166,11 +166,13 @@ impl<T: WitState> State<T> {
             return Err(revision_changed());
         }
         let current = self.host.wit_value::<T>(previous.value)?;
-        let mut candidate = change(&current)?;
-        candidate.normalize(&self.contract)?;
-        candidate.validate(&self.contract)?;
+        let candidate = change(&current).and_then(|mut candidate| {
+            candidate.normalize(&self.contract)?;
+            candidate.validate(&self.contract)?;
+            Ok(candidate)
+        });
         context.check()?;
-        let value = self.host.store_wit(candidate, &self.contract)?;
+        let value = self.host.store_wit(candidate?, &self.contract)?;
         if let Err(error) =
             self.host
                 .kernel()

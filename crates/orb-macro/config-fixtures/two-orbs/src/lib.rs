@@ -19,7 +19,7 @@ pub mod tally {
         impl Counter {
             /// Add `by` to the count and return the new count.
             pub fn add(by: i64) -> Count {
-                Count::update(|count| count.total += by)
+                Count::update(|count| count.total += by).expect("a call of the owner updates it")
             }
         }
     }
@@ -42,7 +42,7 @@ pub mod shelf {
         impl Rack {
             /// Put one book on the rack and return its books.
             pub fn put() -> Books {
-                Books::update(|books| books.count += 1)
+                Books::update(|books| books.count += 1).expect("a call of the owner updates it")
             }
         }
     }

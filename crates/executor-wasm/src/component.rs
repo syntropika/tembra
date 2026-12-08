@@ -424,13 +424,15 @@ mod state_tests {
                 variant change { keep, set(u64) }
                 record patch { total: change }
                 variant commit { stored(cursor), retained(snapshot) }
-                current: func() -> cursor;
-                read: func() -> snapshot;
-                apply: func(expected: cursor, change: patch) -> commit;
+                variant refusal { outside, cancelled, unavailable(string) }
+                current: func() -> result<cursor, refusal>;
+                read: func() -> result<snapshot, refusal>;
+                apply: func(expected: cursor, change: patch) -> result<commit, refusal>;
             }
             interface lifecycle {
                 use storage.{value};
-                initial: func() -> value;
+                variant initial-refusal { value(string), rule(string) }
+                initial: func() -> result<value, initial-refusal>;
                 validate: func(value: value) -> result<_, string>;
             }
             interface counter { total: func() -> u64; }

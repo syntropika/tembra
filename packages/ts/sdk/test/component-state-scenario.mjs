@@ -71,10 +71,10 @@ export async function verifyTypedState(host, bytes, name) {
     for (const method of ["cancel", "cancel-refused"]) {
       const beforeCancel = await reference.read();
       const observed = seen.length;
-      // The guest keeps its retained snapshot; the public SDK still reports the cancelled root.
+      // The public SDK reports the cancelled root.
       await assert.rejects(reference[method](), (error) => error.code === "cancelled");
       assert.deepEqual(await reference.read(), beforeCancel);
-      assert.equal(await reference["cancel-calls"](), 1);
+      assert.equal(await reference["cancel-calls"](), method === "cancel" ? 0 : 1);
       assert.equal(seen.length, observed, "cancelled candidate publishes no observer change");
     }
     assert.equal((await other.read()).amount, initial.amount);

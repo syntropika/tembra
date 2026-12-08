@@ -43,11 +43,12 @@ mod tally {
                     count.total += by;
                     count.steps += 1;
                 })
+                .map_err(|error| format!("{error}"))
             }
 
             /// The count so far.
             pub fn read() -> Count {
-                Count::read()
+                Count::read().expect("a method of the counter reads its count")
             }
         }
     }

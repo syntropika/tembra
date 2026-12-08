@@ -9,7 +9,7 @@ impl Codec<'_> {
     pub(super) fn duplicate(&self, ty: &Ty, value: TokenStream) -> TokenStream {
         match ty {
             Ty::Primitive(_) => quote! { *#value },
-            Ty::String => quote! { ::core::clone::Clone::clone(#value) },
+            Ty::String | Ty::Consumed(_) => quote! { ::core::clone::Clone::clone(#value) },
             Ty::Named(_) => {
                 let duplicate = &self.duplicate;
                 quote! { (#value).#duplicate() }
@@ -53,7 +53,7 @@ impl Codec<'_> {
 
     /// Normalize one mutable subtree in place. `value` has type `&mut T`. The expression refuses
     /// a non-finite float and stores negative zero as zero.
-    pub(super) fn normalize(&self, ty: &Ty, value: TokenStream) -> TokenStream {
+    pub(super) fn normalize(&self, ty: &Ty, value: TokenStream, scope: usize) -> TokenStream {
         if !self.floats(ty) {
             return quote! { ::core::result::Result::<(), ::std::string::String>::Ok(()) };
         }
@@ -76,12 +76,17 @@ impl Codec<'_> {
                 }
             },
             Ty::String => quote! { ::core::result::Result::<(), ::std::string::String>::Ok(()) },
+            Ty::Consumed(index) => {
+                let root = crate::supers(self.modules[scope].len());
+                let normalize = self.schema.consumed_normalizer(*index);
+                quote! { #root #normalize(#value) }
+            }
             Ty::Named(_) => {
                 let normalize = &self.normalize;
                 quote! { (#value).#normalize() }
             }
             Ty::Option(inner) => {
-                let item = self.normalize(inner, quote! { item });
+                let item = self.normalize(inner, quote! { item }, scope);
                 quote! {
                     match #value {
                         ::core::option::Option::Some(item) => #item,
@@ -90,13 +95,13 @@ impl Codec<'_> {
                 }
             }
             Ty::List(inner) => {
-                let item = self.normalize(inner, quote! { item });
+                let item = self.normalize(inner, quote! { item }, scope);
                 quote! { (#value).iter_mut().try_for_each(|item| #item) }
             }
             Ty::Result(ok, err) => {
                 let side = |inner: &Option<Box<Ty>>, variant: TokenStream| match inner {
                     Some(inner) => {
-                        let item = self.normalize(inner, quote! { item });
+                        let item = self.normalize(inner, quote! { item }, scope);
                         quote! { #variant(item) => #item, }
                     }
                     None => quote! { #variant(()) => ::core::result::Result::Ok(()), },
@@ -113,7 +118,7 @@ impl Codec<'_> {
             Ty::Tuple(items) => {
                 let items = items.iter().enumerate().map(|(index, ty)| {
                     let index = syn::Index::from(index);
-                    self.normalize(ty, quote! { &mut (#value).#index })
+                    self.normalize(ty, quote! { &mut (#value).#index }, scope)
                 });
                 quote! {
                     {
@@ -130,6 +135,7 @@ impl Codec<'_> {
         match ty {
             Ty::Primitive(name) => matches!(name.as_str(), "f32" | "f64"),
             Ty::String => false,
+            Ty::Consumed(index) => self.schema.consumed[*index].normalize.is_some(),
             Ty::List(inner) | Ty::Option(inner) => self.floats(inner),
             Ty::Tuple(items) => items.iter().any(|item| self.floats(item)),
             Ty::Result(ok, err) => ok.iter().chain(err.iter()).any(|side| self.floats(side)),
@@ -147,7 +153,11 @@ impl Codec<'_> {
 
 impl Codec<'_> {
     /// The bodies of a node's copy and, when it holds a float, of its normalization, over `self`.
-    pub(super) fn node_copy(&self, kind: &NodeKind) -> (TokenStream, Option<TokenStream>) {
+    pub(super) fn node_copy(
+        &self,
+        kind: &NodeKind,
+        scope: usize,
+    ) -> (TokenStream, Option<TokenStream>) {
         let floats = match kind {
             NodeKind::Record(fields) => fields.iter().any(|field| self.floats(&field.ty)),
             NodeKind::Enum(cases) => cases.iter().any(|(_, case)| match case {
@@ -165,7 +175,7 @@ impl Codec<'_> {
                 });
                 let normalized = fields.iter().map(|field| {
                     let ident = &field.ident;
-                    self.normalize(&field.ty, quote! { &mut self.#ident })
+                    self.normalize(&field.ty, quote! { &mut self.#ident }, scope)
                 });
                 (
                     quote! { Self { #(#copied)* } },
@@ -197,14 +207,14 @@ impl Codec<'_> {
                 let normalized = cases.iter().map(|(case, payload)| match payload {
                     Case::None => quote! { Self::#case => ::core::result::Result::Ok(()), },
                     Case::Value(ty) => {
-                        let value = self.normalize(ty, quote! { item });
+                        let value = self.normalize(ty, quote! { item }, scope);
                         quote! { Self::#case(item) => #value, }
                     }
                     Case::Fields(fields) => {
                         let idents = fields.iter().map(|field| &field.ident);
                         let values = fields.iter().map(|field| {
                             let ident = &field.ident;
-                            self.normalize(&field.ty, quote! { #ident })
+                            self.normalize(&field.ty, quote! { #ident }, scope)
                         });
                         quote! {
                             Self::#case { #(#idents),* } => {

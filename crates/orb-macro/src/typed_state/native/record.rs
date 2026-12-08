@@ -13,11 +13,12 @@ impl Codec<'_> {
         &self,
         fields: &[Field],
         value: impl Fn(&Ident) -> TokenStream,
+        scope: usize,
     ) -> TokenStream {
         let facade = self.facade;
         let members = fields.iter().map(|field| {
             let key = javascript_name(&wit::kebab(&field.ident));
-            let written = self.encode(&field.ty, value(&field.ident));
+            let written = self.encode(&field.ty, value(&field.ident), scope);
             quote! {
                 object.insert(::std::string::String::from(#key), #written?);
             }

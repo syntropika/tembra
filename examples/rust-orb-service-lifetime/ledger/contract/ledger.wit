@@ -31,13 +31,15 @@ interface state-pinned {
     total: total-change,
   }
   variant commit { stored(cursor), retained(snapshot) }
-  current: func() -> cursor;
-  read: func() -> snapshot;
-  apply: func(expected: cursor, change: patch) -> commit;
+  variant refusal { outside, cancelled, unavailable(string) }
+  current: func() -> result<cursor, refusal>;
+  read: func() -> result<snapshot, refusal>;
+  apply: func(expected: cursor, change: patch) -> result<commit, refusal>;
 }
 interface state-pinned-init {
   use state-pinned.{value};
-  initial: func() -> value;
+  variant initial-refusal { value(string), rule(string) }
+  initial: func() -> result<value, initial-refusal>;
   validate: func(value: value) -> result<_, string>;
 }
 
@@ -52,13 +54,15 @@ interface state-lingering {
     total: total-change,
   }
   variant commit { stored(cursor), retained(snapshot) }
-  current: func() -> cursor;
-  read: func() -> snapshot;
-  apply: func(expected: cursor, change: patch) -> commit;
+  variant refusal { outside, cancelled, unavailable(string) }
+  current: func() -> result<cursor, refusal>;
+  read: func() -> result<snapshot, refusal>;
+  apply: func(expected: cursor, change: patch) -> result<commit, refusal>;
 }
 interface state-lingering-init {
   use state-lingering.{value};
-  initial: func() -> value;
+  variant initial-refusal { value(string), rule(string) }
+  initial: func() -> result<value, initial-refusal>;
   validate: func(value: value) -> result<_, string>;
 }
 
@@ -73,13 +77,15 @@ interface state-passing {
     total: total-change,
   }
   variant commit { stored(cursor), retained(snapshot) }
-  current: func() -> cursor;
-  read: func() -> snapshot;
-  apply: func(expected: cursor, change: patch) -> commit;
+  variant refusal { outside, cancelled, unavailable(string) }
+  current: func() -> result<cursor, refusal>;
+  read: func() -> result<snapshot, refusal>;
+  apply: func(expected: cursor, change: patch) -> result<commit, refusal>;
 }
 interface state-passing-init {
   use state-passing.{value};
-  initial: func() -> value;
+  variant initial-refusal { value(string), rule(string) }
+  initial: func() -> result<value, initial-refusal>;
   validate: func(value: value) -> result<_, string>;
 }
 

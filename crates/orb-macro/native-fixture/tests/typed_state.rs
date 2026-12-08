@@ -156,16 +156,16 @@ fn refusals_cancellation_and_stale_candidates_keep_authoritative_state_without_r
     assert_eq!(state.value().unwrap().encode().unwrap(), initial());
     assert_eq!(
         call(&mut pool, &host, &main, "cancel", json!([])),
-        json!({"tag": "ok", "val": [1, initial()]})
+        json!({"tag": "err", "val": "the call was cancelled"})
     );
     assert_eq!(state.value().unwrap().encode().unwrap(), initial());
     assert_eq!(
         call(&mut pool, &host, &main, "cancel-calls", json!([])),
-        json!(1)
+        json!(0)
     );
     assert_eq!(
         call(&mut pool, &host, &main, "cancel-refused", json!([])),
-        json!({"tag": "err", "val": "the label was refused"})
+        json!({"tag": "err", "val": "the call was cancelled"})
     );
     assert_eq!(
         call(&mut pool, &host, &main, "cancel-calls", json!([])),

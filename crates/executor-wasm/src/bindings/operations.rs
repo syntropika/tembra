@@ -139,7 +139,15 @@ impl Environment {
             }
             Request::StateCurrent { scope: owner, id } => {
                 let state = self.state(owner, id)?;
-                state.cursor()
+                if let Scope::Call(context) = scope
+                    && let Err(error) = context.check()
+                {
+                    if error.code == tembra::core::Code::Cancelled {
+                        return Ok(serde_json::json!({"tag":"err", "val":{"tag":"cancelled"}}));
+                    }
+                    return Err(error);
+                }
+                Ok(serde_json::json!({"tag":"ok", "val":state.cursor()?}))
             }
             Request::StateApply {
                 scope: owner,
@@ -147,8 +155,7 @@ impl Environment {
                 expected,
                 change,
             } => {
-                // Keep the captured invocation so update_at can refuse cancellation and this
-                // adapter can return the physically running call's retained snapshot.
+                // Keep the captured invocation so the update can still check its authority.
                 let Scope::Call(context) = scope else {
                     return Err(failure("operation requires an admitted invocation"));
                 };
@@ -160,23 +167,34 @@ impl Environment {
                 // retain the authoritative snapshot; it cannot select a different object.
                 let expected_owner = exact_id(&expected.owner)?;
                 let revision = exact_id(&expected.revision)?;
-                if expected_owner != typed.owner() {
-                    return state.retained();
-                }
-                match typed.replace_at(context, revision, |value| {
-                    Ok(WireState(
-                        typed.contract().patch_candidate(&value.0, change)?,
-                    ))
-                }) {
-                    Ok(_) => Ok(serde_json::json!({"tag":"stored", "val":state.cursor()?})),
-                    Err(error)
-                        if error.reason == tembra::core::Reason::StateRevision.as_str()
-                            || error.code == tembra::core::Code::Cancelled =>
-                    {
-                        state.retained()
+                // The answer is the import's `result<commit, refusal>`.
+                let commit = if expected_owner != typed.owner() {
+                    if let Err(error) = context.check() {
+                        if error.code == tembra::core::Code::Cancelled {
+                            return Ok(serde_json::json!({"tag":"err", "val":{"tag":"cancelled"}}));
+                        }
+                        return Err(error);
                     }
-                    Err(error) => Err(error),
-                }
+                    state.retained()?
+                } else {
+                    match typed.replace_at(context, revision, |value| {
+                        Ok(WireState(
+                            typed.contract().patch_candidate(&value.0, change)?,
+                        ))
+                    }) {
+                        Ok(_) => serde_json::json!({"tag":"stored", "val":state.cursor()?}),
+                        Err(error)
+                            if error.reason == tembra::core::Reason::StateRevision.as_str() =>
+                        {
+                            state.retained()?
+                        }
+                        Err(error) if error.code == tembra::core::Code::Cancelled => {
+                            return Ok(serde_json::json!({"tag":"err", "val":{"tag":"cancelled"}}));
+                        }
+                        Err(error) => return Err(error),
+                    }
+                };
+                Ok(serde_json::json!({"tag":"ok", "val":commit}))
             }
             Request::HookDeclare { name } => {
                 let declaration = Self::declaration(scope)?;

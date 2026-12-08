@@ -1,5 +1,6 @@
 /** Checked state codecs shared by the component kernel and its host scope. */
-import { check, encode, VALUE_LIMIT } from "../codec.ts";
+import { failure } from "../../error.ts";
+import { check, checkedArgument, encode, VALUE_LIMIT } from "../codec.ts";
 import { query, type ContractPort, type ExecutionScope } from "../types.ts";
 import { StateSnapshots } from "./state-patch.ts";
 import { lift, type Signature } from "../wit-shape.ts";
@@ -43,12 +44,15 @@ export class ComponentState {
     readonly signatures: ReadonlyMap<number, Signature>,
   ) {}
 
-  /** Normalize a component initializer before validating its retained representation. */
+  /** Normalize the value a component initializer answered before checking its wire form. */
   initial(value: unknown): unknown {
     return this.wire(normalized(value));
   }
 
-  /** Serve checked state operations under the active callback's host authority. */
+  /**
+   * Serve checked state operations under the active callback's host authority. Each answer is
+   * the import's `result<_, refusal>`: a kernel refusal is `unavailable` with its message.
+   */
   serve(name: string, args: readonly unknown[], execution: ExecutionScope, id: number): unknown {
     const read = () => {
       const snapshot = execution.sync({ operation: "state.read", id }) as {
@@ -61,10 +65,18 @@ export class ComponentState {
         value: snapshot.value,
       };
     };
+    const kernel = (operation: () => unknown): unknown => {
+      try {
+        return operation();
+      } catch (error) {
+        return { tag: "err", val: { tag: "unavailable", val: failure(error).message } };
+      }
+    };
     let answer: unknown;
     if (name === "current" && args.length === 0)
-      answer = execution.sync({ operation: "state.current", id });
-    else if (name === "read" && args.length === 0) answer = read();
+      answer = kernel(() => execution.sync({ operation: "state.current", id }));
+    else if (name === "read" && args.length === 0)
+      answer = kernel(() => ({ tag: "ok", val: read() }));
     else if (name === "apply" && args.length === 2) {
       const shape = this.signatures.get(this.binding.apply);
       const captured = encode(normalized(args), VALUE_LIMIT, shape?.params);
@@ -72,32 +84,39 @@ export class ComponentState {
         { owner: string; revision: string },
         unknown,
       ];
-      answer = execution.sync({
-        operation: "state.apply",
-        id,
-        expected: wire[0],
-        change: wire[1],
-      });
+      answer = kernel(() =>
+        execution.sync({
+          operation: "state.apply",
+          id,
+          expected: wire[0],
+          change: wire[1],
+        }),
+      );
     } else throw new Error("Unknown typed state function");
     const slot = this.binding[name as "current" | "read" | "apply"];
     const checked = check(this.contract, slot, false, encode(answer));
     return lift(this.signatures.get(slot)?.result, JSON.parse(checked.text));
   }
 
-  /** Validate and lift a snapshot without interpreting ordinary strings as integers. */
-  domain(value: unknown): unknown {
-    const checked = check(this.contract, this.binding.initial, false, encode(value));
-    const wire = JSON.parse(checked.text);
-    return this.#snapshots.issue(
-      wire,
-      lift(this.signatures.get(this.binding.initial)?.result, wire),
-    );
+  /** The shape of the state's value: the one parameter of the initializer's `validate`. */
+  #value(): Signature["result"] {
+    const params = this.signatures.get(this.binding.validate)?.params;
+    return typeof params === "object" && params !== null && "items" in params
+      ? params.items[0]
+      : undefined;
   }
 
-  /** Capture domain state with its exact initial-result signature. */
+  /** Validate and lift a snapshot without interpreting ordinary strings as integers. */
+  domain(value: unknown): unknown {
+    const checked = checkedArgument(this.contract, this.binding.validate, encode(value));
+    const wire = JSON.parse(checked.text);
+    return this.#snapshots.issue(wire, lift(this.#value(), wire));
+  }
+
+  /** Capture domain state as the wire value the initializer's `validate` takes. */
   wire(value: unknown): unknown {
-    const encoded = encode(value, VALUE_LIMIT, this.signatures.get(this.binding.initial)?.result);
-    return JSON.parse(check(this.contract, this.binding.initial, false, encoded).text);
+    const encoded = encode(value, VALUE_LIMIT, this.#value());
+    return JSON.parse(checkedArgument(this.contract, this.binding.validate, encoded).text);
   }
 
   /** Apply a checked field/list patch using the contract engine's shared implementation. */

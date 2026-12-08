@@ -83,7 +83,7 @@ fn module(root: bool, down: bool, service: &[String]) -> String {
     format!(
         r#"(module
   (import "tembra:guest/context@1.0.0" "log" (func $log (param i32 i32 i32)))
-  (import "tembra:guest/resources@1.0.0" "read" (func $read (param i32 i32) (result i32)))
+  (import "tembra:guest/resources@1.0.0" "read" (func $read (param i32 i32 i32)))
   (memory (export "memory") 1)
   (global $heap (mut i32) (i32.const 1024))
   ;; The last handle handed out: each open answers the next one.
@@ -127,10 +127,13 @@ fn module(root: bool, down: bool, service: &[String]) -> String {
     local.get 2 local.get 3 call $open)
   (func (export "tembra:guest/service-resources-init@1.0.0#close") (param i32 i32 i32 i32 i32)
     local.get 2 local.get 3 call $close)
+  ;; read -> result<u32, refusal>, written at 600: the handle is the payload at 604.
   (func (export "example:sockets/probe@1.0.0#mine") (result i32)
-    i32.const 66 i32.const 1 call $read)
+    i32.const 66 i32.const 1 i32.const 600 call $read
+    i32.const 604 i32.load)
   (func (export "example:sockets/probe@1.0.0#shared") (result i32)
-    i32.const 64 i32.const 1 call $read))"#
+    i32.const 64 i32.const 1 i32.const 600 call $read
+    i32.const 604 i32.load))"#
     )
 }
 

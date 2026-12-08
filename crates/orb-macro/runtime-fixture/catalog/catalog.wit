@@ -1,0 +1,27 @@
+package example:catalog@1.0.0;
+
+/// The entries of a catalog. The interface has types only, so an import of it binds to nothing.
+interface entries {
+  /// Where an entry is.
+  variant place {
+    /// On the shelf of this number.
+    shelf(u32),
+    /// Lent to this person.
+    lent(string),
+    /// The entry has a measured weight.
+    weighed(f64),
+  }
+
+  /// One entry of a catalog.
+  record entry {
+    label: string,
+    amount: s64,
+    place: place,
+  }
+
+  /// A mark on an entry.
+  enum mark { fresh, kept, lost }
+
+  /// What a holder can do with an entry.
+  flags access { read, write }
+}

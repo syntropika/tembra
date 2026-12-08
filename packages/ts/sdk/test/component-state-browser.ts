@@ -156,7 +156,11 @@ export async function verifyBrowserTypedState(
         retained.amount,
         "cancelled write retains state without quarantine",
       );
-      equal(await reference["cancel-calls"](), 1, "cancelled mutation closure runs once");
+      equal(
+        await reference["cancel-calls"](),
+        method === "cancel" ? 0 : 1,
+        "only a mutation already in progress runs its closure",
+      );
       equal(seen.length, observed, "cancelled candidate publishes no observer change");
     }
     equal((await other.read()).amount, initial.amount, "objects keep independent state");

@@ -12,7 +12,7 @@
 #[path = "support/canonical.rs"]
 mod canonical;
 use canonical::Canonical;
-use futures::{FutureExt, executor::LocalPool};
+use futures::{FutureExt, channel::oneshot, executor::LocalPool};
 use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
@@ -56,6 +56,8 @@ enum Feature {
     /// The resources of a service's objects, opened for each object after the root's resources and
     /// the object's earlier ones they depend on.
     ServiceResources,
+    /// The typed errors that the state and resource accessors answer.
+    AccessorErrors,
 }
 
 /// One step of a scenario. A step names a service by its interface, `dialing` for
@@ -412,6 +414,47 @@ fn scenarios() -> Vec<Scenario> {
             ],
         ),
         row(
+            AccessorErrors,
+            "the owner's update answers the adopted count, and a count the rule refuses answers Refused and keeps the value",
+            vec![
+                Call("holder", "add", json!([3])),
+                Call("holder", "add", json!([11])),
+                State("holder"),
+                Call("holder", "add", json!([4])),
+            ],
+        ),
+        row(
+            AccessorErrors,
+            "another service's method reads, updates and uses the holder's state and seal outside their owner",
+            vec![
+                Call("onlooker", "peek", json!([])),
+                Call("holder", "add", json!([1])),
+            ],
+        ),
+        row(
+            AccessorErrors,
+            "an update in a call its caller cancelled answers Cancelled and keeps the count",
+            vec![
+                Call("holder", "add", json!([2])),
+                Cancel("holder", "patient", json!([5])),
+                Seen,
+                State("holder"),
+            ],
+        ),
+        row(
+            AccessorErrors,
+            "a with inside a with of the same seal answers Busy, and the outer with keeps its use",
+            vec![
+                Call("holder", "nested", json!([])),
+                Call("holder", "nested", json!([])),
+            ],
+        ),
+        row(
+            AccessorErrors,
+            "a default the rule refuses fails the creation with invalid/state_validation",
+            vec![At("main", "strictly", "value", json!([]))],
+        ),
+        row(
             ErrorCodes,
             "a call of a function the interface does not have fails",
             vec![Call("checks", "subtract", json!([2, 1]))],
@@ -629,14 +672,20 @@ impl Build {
         let mut services = BTreeMap::new();
         let mut names = BTreeMap::new();
         for service in declared {
-            let reference = Rc::new(host.get(&service, vec!["main".into()], "alice").unwrap());
-            pool.run_until(reference.ready()).unwrap();
             // The name is `<orb>::<identity>`, and the test gives both builds one Orb name.
             let identity = service
                 .split_once("::")
                 .map_or(service.as_str(), |(_, identity)| identity);
-            services.insert(identity.to_owned(), reference);
             names.insert(identity.to_owned(), service.clone());
+            // A service whose creation fails keeps only its name: a scenario reaches it with `At`,
+            // which answers the creation's error.
+            let Ok(reference) = host.get(&service, vec!["main".into()], "alice") else {
+                continue;
+            };
+            let reference = Rc::new(reference);
+            if pool.run_until(reference.ready()).is_ok() {
+                services.insert(identity.to_owned(), reference);
+            }
         }
         Self {
             name,
@@ -838,7 +887,7 @@ fn the_native_build_and_the_component_answer_alike() {
         .requires(DIAL_VIEW, DIALS, 1);
     let mut compiled = Build::new("component", engine.load(&artifact, install).unwrap());
     let mut failures = Vec::new();
-    let declared = |build: &Build| build.services.keys().cloned().collect::<Vec<_>>();
+    let declared = |build: &Build| build.names.keys().cloned().collect::<Vec<_>>();
     if declared(&native) != declared(&compiled) {
         failures.push(format!(
             "the builds declare different services\n  native {:?}\n  component {:?}",
@@ -882,6 +931,73 @@ fn the_native_build_and_the_component_answer_alike() {
     compiled.close();
     assert_eq!(engine.instances(), 0);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Native creates and task roots publish the same state revisions as component initialization
+/// and method updates, including when both validation rules refuse a candidate.
+#[test]
+#[ignore = "requires TEMBRA_WASM_ORB_PARITY"]
+fn create_and_task_updates_publish_the_same_state_as_the_component() {
+    use tembra_orb_native_fixture::session;
+
+    let (release, gate) = oneshot::channel();
+    let native_orb = session::orb(session::Inputs {
+        start: 7,
+        steps: vec![8, 101, 9],
+        gate: RefCell::new(Some(gate.map(|result| result.unwrap()).boxed_local())),
+        kept: Rc::default(),
+        seen: Rc::default(),
+    })
+    .unwrap();
+    let engine = Engine::new(Limits::default()).unwrap();
+    let install = Install::default()
+        .requires(DIAL, DIALS, 1)
+        .requires(DIAL_VIEW, DIALS, 1);
+    let mut native = Build::new("native session", native_orb);
+    let mut compiled = Build::new("component", engine.load(&component(), install).unwrap());
+    let subscribe = |build: &Build, service: &str| {
+        let reference = &build.services[service];
+        let cursor = reference.state_snapshot().unwrap().0;
+        assert_eq!(cursor.revision, 0);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let output = seen.clone();
+        let observation = reference
+            .state::<Canonical>()
+            .unwrap()
+            .subscribe(move |value| {
+                output.borrow_mut().push(value.0.clone());
+                Ok(())
+            })
+            .unwrap();
+        (seen, observation)
+    };
+    let (task, _task_observation) = subscribe(&native, "example:session/tracker@1.0.0");
+    let (method, _method_observation) = subscribe(&compiled, "example:parity/tracker@1.0.0");
+
+    release.send(()).unwrap();
+    native.pool.run_until_stalled();
+    let answers = compiled.run(
+        [8, 101, 9]
+            .into_iter()
+            .map(|done| Step::Call("tracker", "set", json!([done])))
+            .collect(),
+    );
+    assert!(matches!(
+        &answers[1].outcome,
+        Outcome::Value(value) if *value == json!({"tag":"err", "val":"101 is above 100"})
+    ));
+    assert_eq!(
+        *task.borrow(),
+        [json!({"done":7}), json!({"done":8}), json!({"done":9})]
+    );
+    assert_eq!(*method.borrow(), *task.borrow());
+    let revision =
+        |build: &Build, service: &str| build.services[service].state_snapshot().unwrap().0.revision;
+    assert_eq!(revision(&native, "example:session/tracker@1.0.0"), 2);
+    assert_eq!(revision(&compiled, "example:parity/tracker@1.0.0"), 2);
+    native.close();
+    compiled.close();
+    assert_eq!(engine.instances(), 0);
 }
 
 /// A state holding an enum with `#[serde(tag = "kind")]` keeps its typed WIT shape:

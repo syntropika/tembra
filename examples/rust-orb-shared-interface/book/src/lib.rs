@@ -38,13 +38,15 @@ mod keeper {
                         amount: entry.amount,
                     });
                 })
-                    .entries
-                    .len() as u32
+                .expect("a method of the keeper updates its entries")
+                .entries
+                .len() as u32
             }
 
             /// The sum of every amount.
             pub fn total() -> i64 {
                 Entries::read()
+                    .expect("a method of the keeper reads its entries")
                     .entries
                     .iter()
                     .map(|entry| entry.amount)
@@ -54,6 +56,7 @@ mod keeper {
             /// The entries, in the order they were added.
             pub fn entries() -> Vec<book::Entry> {
                 Entries::read()
+                    .expect("a method of the keeper reads its entries")
                     .entries
                     .into_iter()
                     .map(|entry| book::Entry {

@@ -35,7 +35,8 @@ mod filter {
             if blocked {
                 counts.blocked += 1;
             }
-        });
+        })
+        .expect("a contribution of the Orb reaches its root resource");
         if blocked {
             return guard::Admission {
                 value: input.value,
@@ -56,6 +57,7 @@ mod filter {
             /// Admissions seen and blocked so far by this instance of the Orb.
             pub fn read() -> Counts {
                 Counts::with(|counts| *counts)
+                    .expect("a method of the Orb reaches its root resource")
             }
         }
     }

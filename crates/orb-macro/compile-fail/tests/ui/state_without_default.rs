@@ -12,7 +12,7 @@ mod tally {
 
         impl Counter {
             pub fn add(by: u32) -> u32 {
-                Tally::update(|tally| tally.total += by).total
+                Tally::update(|tally| tally.total += by).map_or(0, |tally| tally.total)
             }
         }
     }

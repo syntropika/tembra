@@ -60,7 +60,9 @@ pub mod kiln {
     impl Fire {
         #[open]
         pub fn open() -> fail::Result<Fire> {
-            Err(Damp(Wood::with(|wood| wood.logs)))
+            Err(Damp(
+                Wood::with(|wood| wood.logs).expect("a call of the owner uses it"),
+            ))
         }
     }
 
@@ -89,7 +91,7 @@ pub mod kiln {
         impl Hearth {
             /// The fire's heat.
             pub fn heat() -> u32 {
-                Fire::with(|fire| fire.heat)
+                Fire::with(|fire| fire.heat).expect("a call of the owner uses it")
             }
         }
     }

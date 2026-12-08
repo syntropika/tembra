@@ -1054,6 +1054,13 @@ impl Scan {
             {
                 self.own_types.push((scope, ident.clone()));
             }
+            if let Item::Enum(syn::ItemEnum { attrs, .. })
+            | Item::Type(syn::ItemType { attrs, .. })
+            | Item::Union(syn::ItemUnion { attrs, .. }) = &item
+                && let Some(attribute) = attrs.iter().find(|a| a.path().is_ident("state"))
+            {
+                return Err(syn::Error::new(attribute.span(), STATE_ROOT));
+            }
             match item {
                 Item::Mod(mut module) => {
                     let gated = cfg::gated(&mut module.attrs);
@@ -1796,9 +1803,9 @@ struct Analysis {
     /// The WIT packages the expansion parsed, each once: the consumed packages, the bundled WASI
     /// packages and the kernel's, which the bindings read again.
     parsed: wit::Parsed,
-    /// The consumed records, variants and enums a state holds, directly or through the types of
-    /// the module, and those they hold, by full name: the bindings derive serde's traits on these.
-    serialized: BTreeSet<String>,
+    /// The consumed records and variants a state holds, directly or through the types of the
+    /// module, and those they hold, by full name: the bindings derive `PartialEq` on these.
+    compared: BTreeSet<String>,
     /// The module types that enter the WIT, with their definitions.
     shapes: Vec<Shape>,
     /// The interface defining each type that enters the WIT, by the type's name.
@@ -2714,9 +2721,13 @@ fn analyze(options: Options, mut module: ItemMod) -> syn::Result<Analysis> {
         declared: &declared,
         shapes: &shapes,
         placement: &placement,
-        states: &[],
+        states: &states,
         unreached: &unreached,
     })?;
+    let mut state_schemas = state_schemas;
+    for schema in &mut state_schemas {
+        schema.define_consumed(&foreign.state_types, &parsed)?;
+    }
     for candidate in unreached {
         tree.at(candidate.scope).items.push(candidate.item);
     }
@@ -3002,7 +3013,7 @@ fn analyze(options: Options, mut module: ItemMod) -> syn::Result<Analysis> {
         views,
         wit_dir,
         parsed,
-        serialized: foreign.serialized,
+        compared: foreign.compared,
         shapes,
         placement,
         converted,
@@ -3039,7 +3050,7 @@ fn component(
         consumed,
         consumed_modules,
         parsed,
-        serialized,
+        compared,
         shapes,
         placement,
         converted,
@@ -3419,11 +3430,18 @@ fn component(
         }
         let (root_code, scoped_code) =
             typed_state_guest::code(state, schema, package, modules, &facade);
+        typed_state_root.extend(schema.consumed_normalizers());
         typed_state_root.push(root_code);
         tree.at(state.scope).generated.push(scoped_code);
     }
     let state_code = quote! {#state_code #(#typed_state_root)*};
-    let resource_code = resource_code(resources, modules, &facade, options.context);
+    let resource_code = resource_code(
+        resources,
+        modules,
+        &facade,
+        options.context,
+        !states.is_empty(),
+    );
     // The native side's items of each sub-module, after the component's, with the services they
     // register and the types whose JSON they write; a component build expands them to nothing.
     for (scope, items) in nested {
@@ -3460,22 +3478,23 @@ fn component(
             quote! { path: #dir, }
         },
     );
-    // A state's JSON holds the consumed types it reaches as the bindings generate them: those
-    // types alone, and the types they hold, take serde's derives, each selected by its full name.
-    let serialized = serialized.iter().map(|name| {
-        let name = LitStr::new(name, Span::call_site());
-        quote! {#name: [#[derive(::serde::Serialize, ::serde::Deserialize)]]}
-    });
-    let state_attributes = analysis
-        .state_schemas
+    // A state's patch compares its fields: its copied records and variants, and the consumed
+    // ones it reaches, take `PartialEq`, each selected by its full name.
+    let state_attributes = compared
         .iter()
-        .flat_map(|schema| schema.attributes(package))
+        .cloned()
+        .chain(
+            analysis
+                .state_schemas
+                .iter()
+                .flat_map(|schema| schema.attributes(package)),
+        )
         .map(|name| {
             let name = LitStr::new(&name, Span::call_site());
             quote! {#name: [#[derive(PartialEq)]]}
         });
-    let derives = (!analysis.serialized.is_empty() || !analysis.state_schemas.is_empty())
-        .then(|| quote! {additional_type_attributes: {#(#serialized,)* #(#state_attributes,)*},});
+    let derives = (!analysis.state_schemas.is_empty())
+        .then(|| quote! {additional_type_attributes: {#(#state_attributes,)*},});
     // The generated code follows the derive rules and the flags lowering of one wit-bindgen
     // version, so the facade picks it, not the author's crate: the bindings come from its
     // re-export, and their runtime and the bitflags they name are reached there as well, under the
@@ -6433,14 +6452,14 @@ fn refusal(ty: &Type) -> bool {
             if path.path.segments.last().is_some_and(|segment| segment.ident == "String"))
 }
 
+/// The refusal of a `#[state]` on another item than a struct with named fields.
+const STATE_ROOT: &str = "a state is a struct with named fields, whose fields the kernel patches one by one; wrap another value in one, such as `struct Progress { latest: Option<Model> }`";
+
 /// Read a state: a struct with named fields and its version (default 1); it belongs to the service
 /// whose module holds it.
 fn state(item: &syn::ItemStruct, attribute: &Attribute) -> syn::Result<State> {
     let Fields::Named(_) = &item.fields else {
-        return Err(syn::Error::new(
-            attribute.span(),
-            "a state is a struct with named fields",
-        ));
+        return Err(syn::Error::new(attribute.span(), STATE_ROOT));
     };
     let mut version = 1;
     if !matches!(attribute.meta, syn::Meta::Path(_)) {
@@ -6471,11 +6490,10 @@ fn state(item: &syn::ItemStruct, attribute: &Attribute) -> syn::Result<State> {
     })
 }
 
-/// The Rust side of the states: the kernel's `state-init` callback answering one declaration per
-/// owning service, the accessors on each state type, and the native helpers they share, with the
-/// kernel's `read` and `update` of a component, and the native side's in their place where the
-/// facade, `facade` the name the crate depends on it under, links the runtime, which the accessors
-/// call in both.
+/// The Rust side of the states: the accessors on each state type and the native helpers they
+/// share. Both builds answer `Result<_, StateError>`: a component through the kernel's typed state
+/// import, natively through the state handle of the call's object. `facade` is the name the
+/// crate depends on the facade under.
 fn state_code(
     states: &[State],
     modules: &[Vec<Ident>],
@@ -6485,27 +6503,37 @@ fn state_code(
         return quote! {};
     }
     let native = native::state_access(facade);
-    let accessors=states.iter().map(|state|{
-        let path=from_root(&modules[state.scope],&state.ident);
-        let root=supers(modules[state.scope].len());
-        let name=LitStr::new(&state.ident.to_string(),Span::call_site());
-        let result=if state.validator.is_some(){quote!{::core::result::Result<Self,__tembra_state::String>}}else{quote!{Self}};
-        let finish=if state.validator.is_some(){quote!{result}}else{quote!{result.unwrap_or_else(|refusal|::core::panic!("{}",refusal))}};
-        let _=root;
-        quote!{impl #path {
-            /// Read the authoritative state of the object running this call.
-            pub fn read()->Self {
-                ::#facade::__host! {return __tembra_state::read::<Self>();}
-                ::#facade::__guest! {return Self::__tembra_state_guest_read();}
+    let accessors = states.iter().map(|state| {
+        let path = from_root(&modules[state.scope], &state.ident);
+        quote! {
+            impl #path {
+                /// Read the state of the object that runs this call. Outside a method of the
+                /// state's service, answer `StateError::Outside`.
+                pub fn read() -> ::core::result::Result<Self, ::#facade::StateError> {
+                    ::#facade::__host! { return __tembra_state::read::<Self>(); }
+                    ::#facade::__guest! { return Self::__tembra_state_guest_read(); }
+                }
+
+                /// Change a copy of the state once, check it and store it. A stale revision
+                /// returns the value the kernel retained. A refusal keeps the previous value.
+                pub fn update(
+                    change: impl ::core::ops::FnOnce(&mut Self),
+                ) -> ::core::result::Result<Self, ::#facade::StateError> {
+                    ::#facade::__host! { return __tembra_state::update::<Self>(change); }
+                    ::#facade::__guest! { return Self::__tembra_state_guest_update(change); }
+                }
             }
-            /// Apply a closure once; a refused commit returns the authoritative retained state.
-            pub fn update(change:impl ::core::ops::FnOnce(&mut Self))->#result {
-                ::#facade::__host! {let result=__tembra_state::mutate::<Self>(change,#name);return #finish;}
-                ::#facade::__guest! {let result=Self::__tembra_state_guest_update(change);return #finish;}
-            }
-        }}
+        }
     });
-    quote! {#(#accessors)* #[doc(hidden)] pub mod __tembra_state {extern crate alloc;pub use alloc::{format,string::String};#native}}
+    quote! {
+        #(#accessors)*
+        #[doc(hidden)]
+        pub mod __tembra_state {
+            extern crate alloc;
+            pub use alloc::{format, string::String};
+            #native
+        }
+    }
 }
 
 /// Where an `#[open]` function returning `output` names its error, if it may fail: `Self`, or a
@@ -6713,12 +6741,14 @@ fn resource(item: &syn::ItemStruct, attribute: &Attribute) -> syn::Result<Resour
 /// value of the object running the call in the table, in a component build, and the Orb's
 /// resource natively, where the native side declares each root resource in the Orb's create and
 /// writes its own `with`, through the facade named `facade`; with the `context` option, the native
-/// `#[open]` and `#[close]` functions run in the context the host gives them.
+/// `#[open]` and `#[close]` functions run in the context the host gives them, and with a state,
+/// its accessors answer `Outside` there.
 fn resource_code(
     resources: &[Resource],
     modules: &[Vec<Ident>],
     facade: &Ident,
     context: bool,
+    stateful: bool,
 ) -> proc_macro2::TokenStream {
     if resources.is_empty() {
         return quote! {};
@@ -6790,7 +6820,7 @@ fn resource_code(
             let name = wit::kebab(&resource.ident);
             let slot = slot(resource);
             let opened = opened(resource, &|value| {
-                quote! { { #slot.open(#value); ::core::result::Result::Ok(1) } }
+                quote! { { #slot.open(#value) } }
             });
             quote! { #name => #opened }
         });
@@ -6911,8 +6941,11 @@ fn resource_code(
                     ::#facade::__guest! {
                         impl #path {
                             #[doc = #doc]
-                            pub fn with<R>(use_: impl ::core::ops::FnOnce(&mut Self) -> R) -> R {
-                                let _handle = self::tembra::guest::resources::read(#name);
+                            pub fn with<R>(
+                                use_: impl ::core::ops::FnOnce(&mut Self) -> R,
+                            ) -> ::core::result::Result<R, ::#facade::ResourceError> {
+                                self::tembra::guest::resources::read(#name)
+                                    .map_err(__tembra_resource::refused)?;
                                 #slot.with(use_)
                             }
                         }
@@ -6928,8 +6961,11 @@ fn resource_code(
                     ::#facade::__guest! {
                         impl #path {
                             #[doc = #doc]
-                            pub fn with<R>(use_: impl ::core::ops::FnOnce(&mut Self) -> R) -> R {
-                                let handle = self::tembra::guest::resources::read(#name);
+                            pub fn with<R>(
+                                use_: impl ::core::ops::FnOnce(&mut Self) -> R,
+                            ) -> ::core::result::Result<R, ::#facade::ResourceError> {
+                                let handle = self::tembra::guest::resources::read(#name)
+                                    .map_err(__tembra_resource::refused)?;
                                 #slot.with(handle, use_)
                             }
                         }
@@ -6938,7 +6974,7 @@ fn resource_code(
             }
         }
     });
-    let native = native::resource_access(resources, modules, facade, context);
+    let native = native::resource_access(resources, modules, facade, context, stateful);
     quote! {
         #root_code
         #service_code
@@ -6965,16 +7001,31 @@ fn resource_code(
                     Self(::core::cell::RefCell::new(::core::option::Option::None))
                 }
 
-                pub fn open(&self, value: T) {
-                    *self.0.borrow_mut() = ::core::option::Option::Some(value);
+                /// Keep the root's value and answer its handle, 1. Refuse an open during a use.
+                pub fn open(&self, value: T) -> ::core::result::Result<u32, String> {
+                    let mut slot = self.0.try_borrow_mut().map_err(|_| {
+                        String::from("the resource is in use")
+                    })?;
+                    *slot = ::core::option::Option::Some(value);
+                    ::core::result::Result::Ok(1)
                 }
 
+                /// Take the root's value out, if it is open and not in use.
                 pub fn close(&self) -> ::core::option::Option<T> {
-                    self.0.borrow_mut().take()
+                    self.0.try_borrow_mut().ok().and_then(|mut slot| slot.take())
                 }
 
-                pub fn with<R>(&self, use_: impl ::core::ops::FnOnce(&mut T) -> R) -> R {
-                    use_(self.0.borrow_mut().as_mut().expect("the resource is not open"))
+                /// Run `use_` on the open value. Refuse a closed slot and a reentrant use.
+                pub fn with<R>(
+                    &self,
+                    use_: impl ::core::ops::FnOnce(&mut T) -> R,
+                ) -> ::core::result::Result<R, ::#facade::ResourceError> {
+                    let mut value = self
+                        .0
+                        .try_borrow_mut()
+                        .map_err(|_| ::#facade::ResourceError::Busy)?;
+                    let value = value.as_mut().ok_or(::#facade::ResourceError::Closed)?;
+                    ::core::result::Result::Ok(use_(value))
                 }
             }
 
@@ -7000,7 +7051,9 @@ fn resource_code(
                 /// answered, the open fails rather than answer a handle again, which could be
                 /// another object's; the value is dropped without its `#[close]`.
                 pub fn open(&self, value: T) -> ::core::result::Result<u32, String> {
-                    let mut table = self.0.borrow_mut();
+                    let mut table = self.0.try_borrow_mut().map_err(|_| {
+                        String::from("the resource is in use")
+                    })?;
                     let ::core::option::Option::Some(handle) = table.0.checked_add(1) else {
                         return ::core::result::Result::Err(::core::convert::From::from(
                             "every handle of the resource was answered once, and none comes back",
@@ -7011,20 +7064,51 @@ fn resource_code(
                     ::core::result::Result::Ok(handle)
                 }
 
+                /// Take the value of `handle` out, if it is open and no value is in use.
                 pub fn close(&self, handle: u32) -> ::core::option::Option<T> {
-                    self.0.borrow_mut().1.remove(&handle)
+                    self.0
+                        .try_borrow_mut()
+                        .ok()
+                        .and_then(|mut table| table.1.remove(&handle))
                 }
 
-                pub fn with<R>(&self, handle: u32, use_: impl ::core::ops::FnOnce(&mut T) -> R) -> R {
-                    let mut table = self.0.borrow_mut();
-                    let value = table.1.get_mut(&handle).expect("the resource is not open");
-                    use_(value)
+                /// Run `use_` on the value of `handle`. Refuse a closed value and a reentrant use.
+                pub fn with<R>(
+                    &self,
+                    handle: u32,
+                    use_: impl ::core::ops::FnOnce(&mut T) -> R,
+                ) -> ::core::result::Result<R, ::#facade::ResourceError> {
+                    let mut table = self
+                        .0
+                        .try_borrow_mut()
+                        .map_err(|_| ::#facade::ResourceError::Busy)?;
+                    let value = table
+                        .1
+                        .get_mut(&handle)
+                        .ok_or(::#facade::ResourceError::Closed)?;
+                    ::core::result::Result::Ok(use_(value))
                 }
             }
 
             impl<T> ::core::default::Default for Table<T> {
                 fn default() -> Self {
                     Self::new()
+                }
+            }
+
+            ::#facade::__guest! {
+                /// The accessor error of the kernel's refusal to name a resource.
+                pub(crate) fn refused(
+                    refusal: super::tembra::guest::resources::Refusal,
+                ) -> ::#facade::ResourceError {
+                    match refusal {
+                        super::tembra::guest::resources::Refusal::Outside => {
+                            ::#facade::ResourceError::Outside
+                        }
+                        super::tembra::guest::resources::Refusal::Closed => {
+                            ::#facade::ResourceError::Closed
+                        }
+                    }
                 }
             }
 

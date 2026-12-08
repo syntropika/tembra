@@ -82,6 +82,13 @@ impl Codec<'_> {
                     )),
                 }
             },
+            Ty::Consumed(index) => {
+                let depth = self.modules[scope].len();
+                let ty = self.schema.consumed_path(*index, depth);
+                let root = crate::supers(depth);
+                let boundary = format_ident!("{}", crate::native::BOUNDARY);
+                quote! { <#ty as #root #boundary>::decode(#value) }
+            }
             Ty::Named(id) => {
                 let node = &self.schema.nodes[*id];
                 let ty = crate::relative(

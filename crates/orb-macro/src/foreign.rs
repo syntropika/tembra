@@ -23,8 +23,8 @@
 //! declares has the export's copy alone, which its import's bindings name too. A
 //! WASI interface's names stay out of a derived interface, named through the WASI interface's
 //! module or through a consumed interface that `use`s them, and a consumed type crosses one when it
-//! carries data only. A state may hold a consumed type that `serde` can write, which the bindings
-//! derive for it in an Orb with a state.
+//! carries data only. A state may hold a consumed type that carries data only, of an interface the
+//! world imports from another Orb: both builds name the import's copy.
 use crate::{
     Candidate, Contribution, Declared, Newtype, Service, Shape, ShapeKind, State, WitResource,
     hook_path, keyed, resource_params, wasi, wit,
@@ -105,6 +105,8 @@ pub(crate) struct Modules {
 #[derive(Clone)]
 pub(crate) struct Named<'m, 't> {
     pub interface: &'m Reexported,
+    /// The module the Orb module re-exports for the interface.
+    pub module: Ident,
     /// The type's name in the interface, which a `use` may have imported under another.
     pub ident: Ident,
     pub ty: &'t Type,
@@ -490,6 +492,7 @@ impl Modules {
         ident.set_span(written.ident.span());
         Some(Named {
             interface,
+            module: module.clone(),
             ident,
             ty,
         })
@@ -1098,10 +1101,13 @@ pub(crate) struct Consumption {
     /// What each derived interface `use`s from the consumed interfaces, by the interface's WIT
     /// name.
     pub uses: BTreeMap<String, Vec<Foreign>>,
-    /// The consumed records, variants and enums a state holds, directly or through the types of
-    /// the module, and those they hold in turn, by full name, `ns:name/interface@version/type`:
-    /// the bindings derive serde's traits on these alone.
-    pub serialized: BTreeSet<String>,
+    /// The consumed records and variants a state holds, directly or through the types of the
+    /// module, and those they hold in turn, by full name, `ns:name/interface@version/type`: the
+    /// bindings derive `PartialEq` on these, which the state's patch compares.
+    pub compared: BTreeSet<String>,
+    /// Each consumed type a state names, by its interface's identity and its bindings' name, with
+    /// its WIT name and whether it holds a string or a list.
+    pub state_types: BTreeMap<(String, String), (String, bool)>,
 }
 
 /// What each derived interface `use`s from the consumed interfaces, by the interface's WIT name,
@@ -1111,7 +1117,7 @@ pub(crate) struct Consumption {
 /// interface imported, plainly or by key, or implemented, or of a hook the module contributes to,
 /// and the handles of their resources, which tembra-contracts' check of the derived WIT refuses
 /// where the runtime does not carry them; a derived hook's input names none; a state names the
-/// data types that `serde` can write. Nothing is read from the consumed packages when nothing
+/// records, variants, enums and flags that carry portable data only. Nothing is read from the consumed packages when nothing
 /// names them.
 pub(crate) fn foreign(reach: Reach<'_>) -> syn::Result<Consumption> {
     let Reach {
@@ -1214,7 +1220,8 @@ pub(crate) fn foreign(reach: Reach<'_>) -> syn::Result<Consumption> {
             .map(|(named, _)| named.interface.identity.as_str()),
     )?;
     let mut foreign: BTreeMap<String, Vec<Foreign>> = BTreeMap::new();
-    let mut serialized = BTreeSet::new();
+    let mut compared = BTreeSet::new();
+    let mut state_types = BTreeMap::new();
     for (named, place) in &found {
         let items = &defined[&named.interface.identity];
         // A view's module holds its resource, named after the interface, and re-exports the types
@@ -1252,11 +1259,17 @@ pub(crate) fn foreign(reach: Reach<'_>) -> syn::Result<Consumption> {
         if let (
             Place::State { .. },
             wit::Kind::Type {
-                serialized: held, ..
+                compared: held,
+                allocates,
+                ..
             },
         ) = (place, &definition.kind)
         {
-            serialized.extend(held.iter().cloned());
+            compared.extend(held.iter().cloned());
+            state_types.insert(
+                (named.interface.identity.clone(), named.ident.to_string()),
+                (definition.name.clone(), *allocates),
+            );
         }
         let Some(interface) = checked else {
             continue;
@@ -1282,7 +1295,8 @@ pub(crate) fn foreign(reach: Reach<'_>) -> syn::Result<Consumption> {
     }
     Ok(Consumption {
         uses: foreign,
-        serialized,
+        compared,
+        state_types,
     })
 }
 
@@ -1329,31 +1343,42 @@ fn checked<'a>(
         wit::Kind::Resource => "a resource",
         wit::Kind::Type { what, .. } => what,
     };
-    // A state holds what the kernel keeps as JSON: data, which `serde` writes.
+    // A state holds data the kernel keeps, in the one bindings' type that both builds name.
     if let Place::State { .. } = place {
+        match interface.role {
+            Role::Imported | Role::Keyed => {}
+            Role::Implemented | Role::Contributed | Role::Declared => {
+                return refuse(format!(
+                    "{what} of {of}: a component has an import copy and an export copy of it, two Rust types, and a state field names one type in both builds; import the interface's types, or copy the type into a type of the module"
+                ));
+            }
+            Role::Wasi | Role::Context => {
+                return refuse(format!(
+                    "{what} of {of}: a state holds the types of the module and of the interfaces the world imports from other Orbs"
+                ));
+            }
+        }
         return match &definition.kind {
             wit::Kind::Resource => refuse(format!(
-                "{what} of {of}: a state holds data, which the kernel keeps as JSON"
+                "{what} of {of}: a state holds data only, and the kernel cannot keep a handle"
             )),
             wit::Kind::Type {
                 carries: Some(carried),
                 ..
             } => refuse(format!(
-                "{what} of {of} that holds {carried}: a state holds data, which the kernel keeps as JSON"
+                "{what} of {of} that holds {carried}: a state holds data only, and the kernel cannot keep a handle"
             )),
             wit::Kind::Type {
-                unwritable: Some(problem),
+                unsupported: Some(problem),
                 ..
-            } => {
-                let holds = if what == *problem {
-                    String::new()
-                } else {
-                    format!(" that holds {problem}")
-                };
-                refuse(format!(
-                    "{what} of {of}{holds}: the bindings give it no `serde` implementation, and the kernel keeps a state as JSON"
-                ))
-            }
+            } => refuse(format!(
+                "{what} of {of}, which the runtime cannot carry: {problem}"
+            )),
+            wit::Kind::Type {
+                state_data: false, ..
+            } => refuse(format!(
+                "a type of {of}: a state names consumed records, variants, enums and flags; use its portable Rust representation"
+            )),
             wit::Kind::Type { .. } => Ok(None),
         };
     }

@@ -147,21 +147,21 @@ impl StateContract {
     /// Validate native values without passing through JSON text.
     pub fn validate(&self, value: &Value) -> Result<()> {
         self.contract
-            .validate_slot(self.binding.initial, false, value)
+            .validate_state(&self.binding, value)
             .map_err(invalid)
     }
 
     /// Encode exact native integers as canonical wire decimal strings.
     pub fn to_wire(&self, value: Value) -> Result<Value> {
         self.contract
-            .to_wire(self.binding.initial, false, value)
+            .state_to_wire(&self.binding, value)
             .map_err(invalid)
     }
 
     /// Decode canonical wire values without rounding integers.
     pub fn from_wire(&self, value: Value) -> Result<Value> {
         self.contract
-            .from_wire(self.binding.initial, false, value)
+            .state_from_wire(&self.binding, value)
             .map_err(invalid)
     }
 

@@ -22,13 +22,15 @@ interface state-counter {
   variant ratio-change { keep, set(f64) }
   record patch { total: total-change, debt: debt-change, title: title-change, entries: entries-change, ratio: ratio-change }
   variant commit { stored(cursor), retained(snapshot) }
-  current: func() -> cursor;
-  read: func() -> snapshot;
-  apply: func(expected: cursor, change: patch) -> commit;
+  variant refusal { outside, cancelled, unavailable(string) }
+  current: func() -> result<cursor, refusal>;
+  read: func() -> result<snapshot, refusal>;
+  apply: func(expected: cursor, change: patch) -> result<commit, refusal>;
 }
 interface state-counter-init {
   use state-counter.{value};
-  initial: func() -> value;
+  variant initial-refusal { value(string), rule(string) }
+  initial: func() -> result<value, initial-refusal>;
   validate: func(value: value) -> result<_, string>;
 }
 interface counter { add: func(amount: u32) -> u32; }
@@ -139,16 +141,12 @@ fn state_codecs_preserve_exact_integers_and_numeric_strings() {
     let state = &contract.states()[SERVICE];
     let mut native = value();
     native["title"] = "18446744073709551615".into();
-    let wire = contract
-        .to_wire(state.initial, false, native.clone())
-        .unwrap();
+    let wire = contract.state_to_wire(state, native.clone()).unwrap();
     assert_eq!(wire["total"], u64::MAX.to_string());
     assert_eq!(wire["debt"], i64::MIN.to_string());
     assert_eq!(wire["title"], native["title"]);
     assert_eq!(
-        contract
-            .from_wire(state.initial, false, wire.clone())
-            .unwrap(),
+        contract.state_from_wire(state, wire.clone()).unwrap(),
         native
     );
     let portable = contract.state_to_portable(state, &native).unwrap();
@@ -240,6 +238,29 @@ fn malformed_roles_and_callback_shapes_are_refused() {
         WIT.replace("index: u32", "index: u64"),
         WIT.replace("retained(snapshot)", "retained(value)"),
         WIT.replace("option<string>", "option<option<string>>"),
+        WIT.replace(
+            "current: func() -> result<cursor, refusal>",
+            "current: func() -> cursor",
+        ),
+        WIT.replace(
+            "read: func() -> result<snapshot, refusal>",
+            "read: func() -> snapshot",
+        ),
+        WIT.replace(
+            "apply: func(expected: cursor, change: patch) -> result<commit, refusal>",
+            "apply: func(expected: cursor, change: patch) -> commit",
+        ),
+        WIT.replace(
+            "initial: func() -> result<value, initial-refusal>",
+            "initial: func() -> value",
+        ),
+        WIT.replace(
+            "initial: func() -> result<value, initial-refusal>",
+            "initial: func() -> result<value, string>",
+        ),
+        WIT.replace("cancelled, unavailable(string)", "unavailable(string)"),
+        WIT.replace("unavailable(string) }", "unavailable }"),
+        WIT.replace("value(string), rule(string)", "value(string), rule(u32)"),
     ] {
         let contract = Contract::from_source("invalid.wit", &source, Some("orb")).unwrap();
         assert!(contract.check_roles(&roles()).is_err(), "{source}");
@@ -311,7 +332,7 @@ fn typed_state_keeps_the_finite_float_profile() {
     for number in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.0] {
         let mut bad = value();
         bad["ratio"] = Value::from(number);
-        assert!(contract.validate_slot(state.initial, false, &bad).is_err());
+        assert!(contract.validate_state(state, &bad).is_err());
     }
     assert!(Artifact::package_source("source", 1, &contract, "export default {};").is_err());
 }
@@ -411,3 +432,43 @@ fn portable_state_marks_unsafe_integral_floats_even_without_wide_integer_fields(
 
 #[path = "state_patch_tests.rs"]
 mod patch;
+
+#[test]
+fn a_state_that_uses_an_imported_record_has_the_schema_of_its_copy() {
+    let copied = WIT.replace(
+        "record value { total: u64,",
+        "record entry { label: string, amount: s64 } record value { last: option<entry>, total: u64,",
+    );
+    let used = WIT
+        .replace(
+            "interface state-counter {",
+            "interface catalog { record entry { label: string, amount: s64 } }\ninterface state-counter {\n  use catalog.{entry as state-use-1};",
+        )
+        .replace(
+            "record value { total: u64,",
+            "record value { last: option<state-use-1>, total: u64,",
+        );
+    let with_last = |source: &str| {
+        source
+            .replace(
+                "variant ratio-change { keep, set(f64) }",
+                "variant ratio-change { keep, set(f64) } variant last-change { keep, set(option<LAST>) }",
+            )
+            .replace("record patch { ", "record patch { last: last-change, ")
+    };
+    let copied = prepared(&with_last(&copied).replace("LAST", "entry"));
+    let used = prepared(&with_last(&used).replace("LAST", "state-use-1"));
+    assert_eq!(
+        copied.states()[SERVICE].schema,
+        used.states()[SERVICE].schema
+    );
+    let state = &used.states()[SERVICE];
+    let mut native = value();
+    native["last"] = Value::Null;
+    let mut patch = keep();
+    patch["last"] = json!({"tag":"set","val":{"label":"atlas","amount":-3}});
+    let next = used.apply_state_patch(state, &native, &patch).unwrap();
+    assert_eq!(next["last"], json!({"label":"atlas","amount":-3}));
+    patch["last"] = json!({"tag":"set","val":{"label":"atlas"}});
+    assert!(used.apply_state_patch(state, &native, &patch).is_err());
+}

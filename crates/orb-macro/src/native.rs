@@ -447,7 +447,7 @@ fn orb(
 
 /// The name of the trait through which each type of the module that enters the WIT reads and
 /// writes its JSON, declared in the Orb module.
-const BOUNDARY: &str = "__TembraBoundary";
+pub(crate) const BOUNDARY: &str = "__TembraBoundary";
 
 /// The name of the type of the Orb module whose functions register its services, add its
 /// contributions and call its root, one type per module, by its scope, so that each module keeps
@@ -632,138 +632,122 @@ fn context_module(facade: &Ident) -> TokenStream {
     }
 }
 
-/// Native state access uses the runtime's state handle and the object's invocation authority.
-/// Each poll installs its own object, while revision checks prevent a nested update from being
-/// overwritten by an older candidate. The state type implements `WitState` with its generated
-/// structural codec; author serialization does not define this representation.
+/// Native state access reaches the state handle of the object whose invocation runs the call.
+/// Each poll of a method, a resource's function, a hook contribution or a resource's open or close
+/// enters the context of its call, and a `#[create]` runs with none. `read` and `update` ask the
+/// context for the handle at each access, so no scope keeps an authority of its own.
 pub(crate) fn state_access(facade: &Ident) -> TokenStream {
     let items = quote! {
-        /// The state handle and invocation authority of the object currently being polled.
-        struct Object<T> {
-            context: ::#facade::Context,
-            state: ::#facade::State<T>,
-        }
-
         ::std::thread_local! {
-            static OBJECT: ::core::cell::RefCell<
-                ::core::option::Option<::std::rc::Rc<dyn ::core::any::Any>>
-            > = const { ::core::cell::RefCell::new(::core::option::Option::None) };
+            static CONTEXT: ::core::cell::RefCell<::core::option::Option<::#facade::Context>> =
+                const { ::core::cell::RefCell::new(::core::option::Option::None) };
         }
 
-        /// Restore the preceding object's scope after every poll, including a panic.
-        pub(crate) fn scoped<T: 'static, F: ::core::future::Future>(
-            context: ::#facade::Context,
-            state: ::#facade::State<T>,
+        /// Poll `future` with `context` as the call that runs the state accessors. The context of
+        /// an outer poll comes back after each poll.
+        pub(crate) fn scoped<F: ::core::future::Future>(
+            context: ::core::option::Option<::#facade::Context>,
             future: F,
         ) -> impl ::core::future::Future<Output = F::Output> {
-            let object: ::std::rc::Rc<dyn ::core::any::Any> =
-                ::std::rc::Rc::new(Object { context, state });
+            let mut context = context;
             let mut future = ::std::boxed::Box::pin(future);
             ::core::future::poll_fn(move |cx| {
-                let _entered = Entered::enter(object.clone());
+                let _entered = Entered::enter(&mut context);
                 ::core::future::Future::poll(future.as_mut(), cx)
             })
         }
 
-        /// Restore the prior scope when the current poll exits.
-        struct Entered(::core::option::Option<::std::rc::Rc<dyn ::core::any::Any>>);
+        /// Run `run` with no call for the state accessors: a `#[create]` has no invocation.
+        pub(crate) fn outside<T>(run: impl ::core::ops::FnOnce() -> T) -> T {
+            let mut context = ::core::option::Option::None;
+            let _entered = Entered::enter(&mut context);
+            run()
+        }
 
-        impl Entered {
-            /// Enter the state owner for the duration of one poll.
-            fn enter(object: ::std::rc::Rc<dyn ::core::any::Any>) -> Self {
-                Self(OBJECT.with(|current| current.replace(::core::option::Option::Some(object))))
+        /// The context of the current poll, which an outer poll gets back when this one ends,
+        /// also when it panics.
+        struct Entered<'a>(&'a mut ::core::option::Option<::#facade::Context>);
+
+        impl<'a> Entered<'a> {
+            /// Swap `context` in as the current call's context.
+            fn enter(context: &'a mut ::core::option::Option<::#facade::Context>) -> Self {
+                swap(context);
+                Self(context)
             }
         }
 
-        impl ::core::ops::Drop for Entered {
-            /// Restore the outer poll's owner.
+        impl ::core::ops::Drop for Entered<'_> {
+            /// Swap the outer poll's context back in.
             fn drop(&mut self) {
-                let previous = self.0.take();
-                OBJECT.with(|current| current.replace(previous));
+                swap(self.0);
             }
         }
 
-        /// Require a method of an object whose state has type `T`.
-        fn current<T: 'static>() -> ::std::rc::Rc<Object<T>> {
-            OBJECT
-                .with(|current| current.borrow().clone())
-                .and_then(|object| object.downcast::<Object<T>>().ok())
-                .expect("a state is read and updated inside a method of the service that owns it")
-        }
-
-        /// Copy the authoritative immutable value of the current object.
-        pub fn read<T: ::#facade::WitState>() -> T {
-            ::#facade::WitState::duplicate(
-                current::<T>()
-                    .state
-                    .read()
-                    .expect("the kernel keeps the state of an object running a call")
-                    .as_ref(),
-            )
-        }
-
-        /// Run the author change once on a copy and adopt it only at the revision it read. As in
-        /// a component, the change runs before the handle checks the call, and a refusal of the
-        /// candidate comes before a cancellation or a stale revision, which return the retained
-        /// value.
-        pub fn mutate<T: ::#facade::WitState>(
-            change: impl ::core::ops::FnOnce(&mut T),
-            _name: &str,
-        ) -> ::core::result::Result<T, String> {
-            let object = current::<T>();
-            let expected = object.state.snapshot()
-                .expect("the kernel keeps the state of an object running a call")
-                .revision;
-            let mut next = ::#facade::WitState::duplicate(
-                object.state.read()
-                    .expect("the kernel keeps the state of an object running a call")
-                    .as_ref(),
-            );
-            change(&mut next);
-            let mut candidate = ::core::option::Option::Some(next);
-            let adopted = object.state.replace_at(&object.context, expected, |_| {
-                candidate.take().ok_or_else(|| {
-                    ::#facade::Error::invalid(
-                        ::#facade::core::Reason::State,
-                        "the candidate was adopted already",
-                    )
-                })
+        /// Exchange `context` with the current one. The thread-local value is never borrowed
+        /// across other code, so the exchange always takes place while the thread lives.
+        fn swap(context: &mut ::core::option::Option<::#facade::Context>) {
+            let _ = CONTEXT.try_with(|current| {
+                if let ::core::result::Result::Ok(mut current) = current.try_borrow_mut() {
+                    ::core::mem::swap(&mut *current, context);
+                }
             });
-            let refused = |error: ::#facade::Error| {
-                if error.reason == ::#facade::core::Reason::State.as_str()
-                    || error.reason == ::#facade::core::Reason::StateValidation.as_str()
-                {
-                    error.message
-                } else {
-                    error.to_string()
-                }
-            };
-            match adopted {
-                ::core::result::Result::Ok(stored) => {
-                    ::core::result::Result::Ok(::#facade::WitState::duplicate(stored.as_ref()))
-                }
-                ::core::result::Result::Err(error)
-                    if error.code == ::#facade::core::Code::Cancelled
-                        || (error.code == ::#facade::core::Code::Conflict
-                            && error.reason == ::#facade::core::Reason::StateRevision.as_str()) =>
-                {
-                    if let ::core::option::Option::Some(mut candidate) = candidate {
-                        let contract = object.state.contract();
-                        ::#facade::WitState::normalize(&mut candidate, contract)
-                            .and_then(|()| ::#facade::WitState::validate(&candidate, contract))
-                            .map_err(refused)?;
-                    }
-                    ::core::result::Result::Ok(read::<T>())
-                }
-                ::core::result::Result::Err(error) => ::core::result::Result::Err(refused(error)),
+        }
+
+        /// The handle of the `T` state of the object whose invocation runs the current call,
+        /// with that call's context.
+        fn current<T: ::#facade::WitState>() -> ::core::result::Result<
+            (::#facade::Context, ::#facade::State<T>),
+            ::#facade::StateError,
+        > {
+            let context = CONTEXT
+                .try_with(|current| {
+                    current
+                        .try_borrow()
+                        .ok()
+                        .and_then(|current| current.as_ref().cloned())
+                })
+                .ok()
+                .flatten()
+                .ok_or(::#facade::StateError::Outside)?;
+            // Another service's object, a service without state or a root call is outside.
+            let state = context
+                .state::<T>()
+                .map_err(|_| ::#facade::StateError::Outside)?;
+            ::core::result::Result::Ok((context, state))
+        }
+
+        /// The accessor error of a refused read or update.
+        fn refused(error: ::#facade::Error) -> ::#facade::StateError {
+            if error.code == ::#facade::core::Code::Cancelled {
+                ::#facade::StateError::Cancelled
+            } else if error.code == ::#facade::core::Code::Forbidden
+                && error.reason == ::#facade::core::Reason::StateOwner.as_str()
+            {
+                ::#facade::StateError::Outside
+            } else if error.code == ::#facade::core::Code::Invalid
+                && (error.reason == ::#facade::core::Reason::State.as_str()
+                    || error.reason == ::#facade::core::Reason::StateValidation.as_str())
+            {
+                ::#facade::StateError::Refused(error.message)
+            } else {
+                ::#facade::StateError::Unavailable(::std::string::ToString::to_string(&error))
             }
         }
 
-        /// Declare the state of a new object from its default value.
-        pub(crate) fn declare<T: ::#facade::WitState + ::core::default::Default>(
-            declaration: &::#facade::Declaration,
-        ) -> ::#facade::Result<::#facade::State<T>> {
-            declaration.state(T::default())
+        /// Copy the state of the object that runs the current call.
+        pub fn read<T: ::#facade::WitState>() -> ::core::result::Result<T, ::#facade::StateError> {
+            let (_, state) = current::<T>()?;
+            let value = state.read().map_err(refused)?;
+            ::core::result::Result::Ok(::#facade::WitState::duplicate(value.as_ref()))
+        }
+
+        /// Update the state under the current call's authority and copy the retained value.
+        pub fn update<T: ::#facade::WitState>(
+            change: impl ::core::ops::FnOnce(&mut T),
+        ) -> ::core::result::Result<T, ::#facade::StateError> {
+            let (context, state) = current::<T>()?;
+            let value = state.update(&context, change).map_err(refused)?;
+            ::core::result::Result::Ok(::#facade::WitState::duplicate(value.as_ref()))
         }
     };
     wrapped(facade, items)
@@ -797,13 +781,23 @@ pub(crate) fn resource_access(
     modules: &[Vec<Ident>],
     facade: &Ident,
     context: bool,
+    stateful: bool,
 ) -> TokenStream {
     let objects = object_resources(resources, modules, facade);
-    // The scope an opener's or a closer's future runs in: the module's `context`, with the option.
-    let in_context = if context {
-        quote! { super::context::__scoped(context, future) }
-    } else {
-        quote! { { let _ = context; future } }
+    // The scope an opener's or a closer's future runs in: the module's `context`, with the
+    // option, and the state accessors' call, which has no invocation, with a state.
+    let in_context = match (context, stateful) {
+        (true, true) => quote! {
+            super::__tembra_state::scoped(
+                ::core::option::Option::Some(context.clone()),
+                super::context::__scoped(context, future),
+            )
+        },
+        (true, false) => quote! { super::context::__scoped(context, future) },
+        (false, true) => quote! {
+            super::__tembra_state::scoped(::core::option::Option::Some(context), future)
+        },
+        (false, false) => quote! { { let _ = context; future } },
     };
     let resources: Vec<&Resource> = resources
         .iter()
@@ -818,62 +812,64 @@ pub(crate) fn resource_access(
         .iter()
         .map(|resource| crate::relative(1, &modules[resource.scope], &resource.ident))
         .collect();
-    let declarations =
-        resources
-            .iter()
-            .zip(&fields)
-            .zip(&paths)
-            .map(|((resource, field), path)| {
-                let name = wit::kebab(&resource.ident);
-                let version = resource.version;
-                let dependencies = resource
-                    .depends
-                    .iter()
-                    .map(|dependency| rust_ident(&wit::kebab(dependency)));
-                let opened = opened(resource, path, facade);
-                let close = match &resource.close {
-                    Some(close) => quote! {
-                        if let ::core::option::Option::Some(value) = slot.close() {
-                            value.#close();
-                        }
+    let declarations = resources.iter().zip(&fields).zip(&paths).map(
+        |((resource, field), path)| {
+            let name = wit::kebab(&resource.ident);
+            let version = resource.version;
+            let dependencies = resource
+                .depends
+                .iter()
+                .map(|dependency| rust_ident(&wit::kebab(dependency)));
+            let opened = opened(resource, path, facade);
+            let close = match &resource.close {
+                Some(close) => quote! {
+                    if let ::core::option::Option::Some(value) = slot.close() {
+                        value.#close();
+                    }
+                },
+                None => quote! { slot.close(); },
+            };
+            quote! {
+                let dependencies = [#(
+                    self.#dependencies
+                        .get()
+                        .ok_or_else(|| ::#facade::Error::invalid(
+                        ::#facade::core::Reason::Resource,
+                        "a resource's dependencies are declared before it",
+                    ))?
+                        .key()
+                ),*];
+                let table = ::std::rc::Rc::downgrade(self);
+                let closing = ::std::rc::Weak::clone(&table);
+                let resource = declaration.resource_async(
+                    #name,
+                    #version,
+                    &dependencies,
+                    move |__tembra_context| {
+                        ::std::boxed::Box::pin(in_context(__tembra_context, async move {
+                            // The `#[open]` function reads its dependencies with `with`.
+                            let _entered = table.upgrade().map(Entered::enter);
+                            let slot = Slot::new();
+                            slot.open(#opened).map_err(|error| {
+                                ::#facade::Error::invalid(::#facade::core::Reason::Resource, error)
+                            })?;
+                            ::core::result::Result::Ok(slot)
+                        }))
                     },
-                    None => quote! { slot.close(); },
-                };
-                quote! {
-                    let dependencies = [#(
-                        self.#dependencies
-                            .get()
-                            .expect("a resource's dependencies are declared before it")
-                            .key()
-                    ),*];
-                    let table = ::std::rc::Rc::downgrade(self);
-                    let closing = ::std::rc::Weak::clone(&table);
-                    let resource = declaration.resource_async(
-                        #name,
-                        #version,
-                        &dependencies,
-                        move |__tembra_context| {
-                            ::std::boxed::Box::pin(in_context(__tembra_context, async move {
-                                // The `#[open]` function reads its dependencies with `with`.
-                                let _entered = table.upgrade().map(Entered::enter);
-                                let slot = Slot::new();
-                                slot.open(#opened);
-                                ::core::result::Result::Ok(slot)
-                            }))
-                        },
-                        move |slot, __tembra_context| {
-                            ::std::boxed::Box::pin(in_context(__tembra_context, async move {
-                                // The `#[close]` function reads its dependencies with `with`
-                                // too, which the host closes after it.
-                                let _entered = closing.upgrade().map(Entered::enter);
-                                #close
-                                ::core::result::Result::Ok(())
-                            }))
-                        },
-                    )?;
-                    let _ = self.#field.set(resource);
-                }
-            });
+                    move |slot, __tembra_context| {
+                        ::std::boxed::Box::pin(in_context(__tembra_context, async move {
+                            // The `#[close]` function reads its dependencies with `with`
+                            // too, which the host closes after it.
+                            let _entered = closing.upgrade().map(Entered::enter);
+                            #close
+                            ::core::result::Result::Ok(())
+                        }))
+                    },
+                )?;
+                let _ = self.#field.set(resource);
+            }
+        },
+    );
     let accessors = resources
         .iter()
         .zip(&fields)
@@ -883,16 +879,18 @@ pub(crate) fn resource_access(
             let doc = format!(
                 " Use the resource `{name}` of this Orb's root, which the host opened with the root, in a method of the Orb: the closure gets the open value, which lives in the host."
             );
-            let open = format!("the resource `{name}` of the Orb's root is open");
             quote! {
                 impl #path {
                     #[doc = #doc]
-                    pub fn with<R>(use_: impl ::core::ops::FnOnce(&mut Self) -> R) -> R {
+                    pub fn with<R>(
+                        use_: impl ::core::ops::FnOnce(&mut Self) -> R,
+                    ) -> ::core::result::Result<R, ::#facade::ResourceError> {
                         let slot = current()
+                            .ok_or(::#facade::ResourceError::Outside)?
                             .#field
                             .get()
                             .and_then(|resource| resource.value().ok())
-                            .expect(#open);
+                            .ok_or(::#facade::ResourceError::Closed)?;
                         slot.with(use_)
                     }
                 }
@@ -982,10 +980,11 @@ pub(crate) fn resource_access(
         }
 
         /// The resources of the Orb whose method is running, which only a method of the Orb has.
-        fn current() -> ::std::rc::Rc<Resources> {
+        fn current() -> ::core::option::Option<::std::rc::Rc<Resources>> {
             RESOURCES
-                .with(|current| current.borrow().clone())
-                .expect("a resource of the Orb's root is used inside a method of the Orb")
+                .try_with(|current| current.try_borrow().ok().and_then(|current| current.clone()))
+                .ok()
+                .flatten()
         }
 
         #(#accessors)*
@@ -1054,7 +1053,10 @@ fn object_resources(resources: &[Resource], modules: &[Vec<Ident>], facade: &Ide
                     #table
                         .#field
                         .get()
-                        .expect("a resource's dependencies are declared before it")
+                        .ok_or_else(|| ::#facade::Error::invalid(
+                            ::#facade::core::Reason::Resource,
+                            "a resource's dependencies are declared before it",
+                        ))?
                         .key()
                 }
             });
@@ -1084,7 +1086,9 @@ fn object_resources(resources: &[Resource], modules: &[Vec<Ident>], facade: &Ide
                             let _entered = table.upgrade().map(Entered::enter);
                             let _object = object.upgrade().map(#entered::enter);
                             let slot = Slot::new();
-                            slot.open(#opened);
+                            slot.open(#opened).map_err(|error| {
+                                ::#facade::Error::invalid(::#facade::core::Reason::Resource, error)
+                            })?;
                             ::core::result::Result::Ok(slot)
                         }))
                     },
@@ -1107,18 +1111,23 @@ fn object_resources(resources: &[Resource], modules: &[Vec<Ident>], facade: &Ide
             let doc = format!(
                 " Use the resource `{name}` of the `{service}` object running the current call, which the host opened when it created the object: the closure gets the open value, which lives in the host."
             );
-            let open = format!("the resource `{name}` of the `{service}` object running the call is open");
             quote! {
                 impl #path {
                     #[doc = #doc]
-                    pub fn with<R>(use_: impl ::core::ops::FnOnce(&mut Self) -> R) -> R {
+                    pub fn with<R>(
+                        use_: impl ::core::ops::FnOnce(&mut Self) -> R,
+                    ) -> ::core::result::Result<R, ::#facade::ResourceError> {
                         let slot = #current
-                            .with(|current| current.borrow().clone())
-                            .expect("a resource of a service's objects is used inside a method of the service")
+                            .try_with(|current| {
+                                current.try_borrow().ok().and_then(|current| current.clone())
+                            })
+                            .ok()
+                            .flatten()
+                            .ok_or(::#facade::ResourceError::Outside)?
                             .#field
                             .get()
                             .and_then(|resource| resource.value().ok())
-                            .expect(#open);
+                            .ok_or(::#facade::ResourceError::Closed)?;
                         slot.with(use_)
                     }
                 }
@@ -1358,14 +1367,21 @@ fn registration(
     let identity = service.identity(&analysis.package);
     let function = service_ident(service);
     let target = &service.ident;
+    let stateful = !analysis.states.is_empty();
     let (parameter, environment, shared, build) = match (&service.create, &analysis.inputs) {
         (Some(create), Some(inputs)) => {
             let inputs = crate::relative(depth, &analysis.modules[inputs.scope], &inputs.ident);
+            // A create has no invocation: the state accessors answer `Outside` in it.
+            let build = if stateful {
+                quote! { self::#root __tembra_state::outside(|| #target::#create(&inputs, &declaration)) }
+            } else {
+                quote! { #target::#create(&inputs, &declaration) }
+            };
             (
                 quote! { , inputs: &::std::rc::Rc<#inputs> },
                 quote! { #target },
                 quote! { let inputs = ::std::rc::Rc::clone(inputs); },
-                quote! { #target::#create(&inputs, &declaration) },
+                build,
             )
         }
         _ => (
@@ -1382,7 +1398,7 @@ fn registration(
         .find(|state| state.identity == identity);
     // The table of the object's resources, for a service whose objects own some: the factory
     // declares them on the object's declaration, after its state, and keeps the table beside the
-    // environment, after the state.
+    // environment.
     let object_table = analysis
         .resources
         .iter()
@@ -1391,27 +1407,50 @@ fn registration(
             let table = object_table(&service.ident);
             quote! { self::#root __tembra_resource::#table }
         });
-    let table_index = syn::Index::from(1 + usize::from(state.is_some()));
+    let table_index = syn::Index::from(1);
     let state_path =
         state.map(|state| crate::relative(depth, &analysis.modules[state.scope], &state.ident));
     // The state contract, built once for all the service's objects.
-    let state_contract = state.map(|state| {
-        let version = state.version;
-        let service = state.service.as_ref().expect("resolved state owner");
-        let binding = crate::identity(&analysis.package, &format!("state-{}", wit::kebab(service)));
-        let init = crate::identity(
-            &analysis.package,
-            &format!("state-{}-init", wit::kebab(service)),
-        );
-        quote! {
-            let __tembra_state_contract = ::#facade::StateContract::new(
-                #root __TEMBRA_CONTRACT,
-                #identity,
-                #binding,
-                #init,
-                #version,
+    let state_contract = match (state, &state.and_then(|state| state.service.as_ref())) {
+        (Some(state), Some(owner)) => {
+            let version = state.version;
+            let binding =
+                crate::identity(&analysis.package, &format!("state-{}", wit::kebab(owner)));
+            let init = crate::identity(
+                &analysis.package,
+                &format!("state-{}-init", wit::kebab(owner)),
             );
-            let __tembra_state_refusal = __tembra_state_contract.as_ref().err().cloned();
+            Some(quote! {
+                let __tembra_state_contract = ::#facade::StateContract::new(
+                    #root __TEMBRA_CONTRACT,
+                    #identity,
+                    #binding,
+                    #init,
+                    #version,
+                );
+                let __tembra_state_refusal = __tembra_state_contract.as_ref().err().cloned();
+            })
+        }
+        _ => None,
+    };
+    // The state of a new object: the value its create declared, else the type's default. A
+    // contract the module's own state role does not match fails each object's creation.
+    let declared_state = state_path.as_ref().map(|_| {
+        quote! {
+            if let ::core::option::Option::Some(error) = &__tembra_state_refusal {
+                return ::core::result::Result::Err(error.clone());
+            }
+        }
+    });
+    // The default value is spelled at the state's name, where rustc reports a missing `Default`.
+    let default_state = state.zip(state_path.as_ref()).map(|(state, path)| {
+        let initial = quote::quote_spanned! {state.ident.span()=>
+            <#path as ::core::default::Default>::default()
+        };
+        quote! {
+            if !declaration.has_state() {
+                declaration.state(#initial)?;
+            }
         }
     });
     let (environment, factory) = match (state, &object_table) {
@@ -1425,19 +1464,6 @@ fn registration(
             },
         ),
         (state, object_table) => {
-            // A contract the module's own state role does not match fails each object's creation.
-            let declared_state = state.map(|_| {
-                quote! {
-                    if let ::core::option::Option::Some(error) = &__tembra_state_refusal {
-                        return ::core::result::Result::Err(error.clone());
-                    }
-                    let state = self::#root __tembra_state::declare(&declaration)?;
-                }
-            });
-            let state_type = state_path
-                .as_ref()
-                .map(|path| quote! { , ::#facade::State<#path> });
-            let kept_state = state.map(|_| quote! { , state });
             let shared_table = object_table
                 .as_ref()
                 .map(|_| quote! { let __tembra_root_resources = ::std::rc::Rc::clone(resources); });
@@ -1449,12 +1475,13 @@ fn registration(
                     __tembra_object_resources.declare(&__tembra_root_resources, &declaration)?;
                 }
             });
-            let table_type = object_table
-                .as_ref()
-                .map(|table| quote! { , ::std::rc::Rc<#table> });
-            let kept_table = object_table
-                .as_ref()
-                .map(|_| quote! { , __tembra_object_resources });
+            let (environment, kept) = match &object_table {
+                Some(table) => (
+                    quote! { (#environment, ::std::rc::Rc<#table>) },
+                    quote! { (__tembra_built, __tembra_object_resources) },
+                ),
+                None => (environment, quote! { __tembra_built }),
+            };
             // The factory moves what it captures: the inputs of a create, the root's table, the
             // refusal of the state contract.
             let capture = (service.create.is_some() || object_table.is_some() || state.is_some())
@@ -1464,15 +1491,17 @@ fn registration(
                 None => quote! { () },
             };
             (
-                quote! { (#environment #state_type #table_type) },
+                environment,
                 quote! {
                     {
                         #shared_table
-                        #capture |declaration| {
+                        #capture |declaration: ::#facade::Declaration| {
                             #guard
                             #declared_state
+                            let __tembra_built = #built;
+                            #default_state
                             #declared_table
-                            ::core::result::Result::Ok((#built #kept_state #kept_table))
+                            ::core::result::Result::Ok(#kept)
                         }
                     }
                 },
@@ -1521,15 +1550,7 @@ fn registration(
             .options
             .context
             .then(|| quote! { self::#root context::__scoped }),
-        state: state.map(|_| ObjectState {
-            scoped: quote! { self::#root __tembra_state::scoped },
-            object: environment.clone(),
-            state: if hooked {
-                quote! { __tembra_object.0.1.clone() }
-            } else {
-                quote! { __tembra_object.1.clone() }
-            },
-        }),
+        state: stateful.then(|| quote! { self::#root __tembra_state::scoped }),
         object_resources: object_table.as_ref().map(|table| ObjectResources {
             scoped: quote! { #table::scoped },
             object: environment.clone(),
@@ -1582,13 +1603,6 @@ fn registration(
     // The functions of each WIT resource of the service's interface, registered from the
     // resource's module, which reach the object's state through the function given them, and the
     // Orb's resources through its table.
-    let state_of = state.map(|_| {
-        if hooked {
-            quote! { , |object: &#environment| object.0.1.clone() }
-        } else {
-            quote! { , |object: &#environment| object.1.clone() }
-        }
-    });
     let hooks_of =
         hooked.then(|| quote! { , |object: &#environment| ::std::rc::Rc::clone(&object.1) });
     let resources_of = object_table.as_ref().map(|_| {
@@ -1606,7 +1620,7 @@ fn registration(
             &analysis.modules[resource.scope],
             &glue_ident(resource),
         );
-        quote! { #glue(#built #state_of #resources_of #hooks_of #resources #imported) }
+        quote! { #glue(#built #resources_of #hooks_of #resources #imported) }
     });
     let built = match &state_path {
         Some(path) => quote! {
@@ -1905,10 +1919,7 @@ fn resource_glue(
     let identity = service.identity(&analysis.package);
     let boundary = boundary(resource.scope, analysis);
     let root = crate::supers(analysis.modules[resource.scope].len());
-    let stated = analysis
-        .states
-        .iter()
-        .any(|state| state.identity == identity);
+    let stateful = !analysis.states.is_empty();
     let object_table = analysis
         .resources
         .iter()
@@ -1922,11 +1933,7 @@ fn resource_glue(
             .options
             .context
             .then(|| quote! { self::#root context::__scoped }),
-        state: stated.then(|| ObjectState {
-            scoped: quote! { self::#root __tembra_state::scoped },
-            object: quote! { E },
-            state: quote! { __tembra_state_of(&__tembra_object) },
-        }),
+        state: stateful.then(|| quote! { self::#root __tembra_state::scoped }),
         object_resources: object_table.as_ref().map(|table| ObjectResources {
             scoped: quote! { #table::scoped },
             object: quote! { E },
@@ -2051,14 +2058,6 @@ fn resource_glue(
         " The functions of the WIT resource `{ident}`, added to the service `{}` of the native Orb.",
         service.ident
     );
-    // The object of a service whose objects own a state is its environment and its state, which
-    // the service's registration gives the way to reach.
-    let state_of = stated.then(|| {
-        quote! {
-            , __tembra_state_of: fn(&E) -> ::#facade::State<S>
-        }
-    });
-    let state_type = stated.then(|| quote! { , S: 'static });
     // The object of a service whose objects own resources holds their table, which the service's
     // registration gives the way to reach too.
     let resources_of = object_table.as_ref().map(|table| {
@@ -2087,9 +2086,8 @@ fn resource_glue(
         }
 
         #[doc = #doc]
-        pub(crate) fn #glue<E: 'static #state_type>(
+        pub(crate) fn #glue<E: 'static>(
             service: ::#facade::Service<E>
-            #state_of
             #resources_of
             #hooks_of
             #resources
@@ -2343,9 +2341,9 @@ struct Scopes {
     /// The call's, which the native `context` reads, with the `context` option: the path of its
     /// `__scoped`.
     context: Option<TokenStream>,
-    /// The object's, whose state the native `read` and `update` reach, for a service whose objects
-    /// own one.
-    state: Option<ObjectState>,
+    /// The call's, whose object's state the native `read` and `update` reach, for a module with a
+    /// state: the path of `__tembra_state::scoped`.
+    state: Option<TokenStream>,
     /// The object's, whose resources the native `with` reaches, for a service whose objects own
     /// some.
     object_resources: Option<ObjectResources>,
@@ -2366,18 +2364,9 @@ struct HookScope {
     handles: TokenStream,
 }
 
-/// How a handle reaches the state of its object: the path of `__tembra_state::scoped`, the type of
-/// the object, its environment and its state, which the handle takes as `__tembra_object`, an `Rc`
-/// of it, and the expression of the object's state over `__tembra_object`.
-struct ObjectState {
-    scoped: TokenStream,
-    object: TokenStream,
-    state: TokenStream,
-}
-
 /// How a handle reaches the resources of its object: the path of the `scoped` of the service's
-/// table, the type of the object, which holds the table beside the environment and the state, if
-/// any, and the expression of the object's table over `__tembra_object`.
+/// table, the type of the object, which holds the table beside the environment, and the expression
+/// of the object's table over `__tembra_object`.
 struct ObjectResources {
     scoped: TokenStream,
     object: TokenStream,
@@ -2387,11 +2376,11 @@ struct ObjectResources {
 impl Scopes {
     /// How a handle takes the object's environment, and the reference to it a function borrowing
     /// `&self` takes, if it does: the service's environment, or the object of a service whose
-    /// objects own a state or resources, which holds the environment beside them.
+    /// objects own resources, which holds the environment beside them.
     fn environment(&self, target: &Ident, receiver: bool) -> (TokenStream, Option<TokenStream>) {
         if let Some(object) = self.hooks.as_ref().and_then(|hooks| hooks.object.as_ref()) {
             let receiver = receiver.then(|| {
-                if self.state.is_some() || self.object_resources.is_some() {
+                if self.object_resources.is_some() {
                     quote! { &__tembra_object.0.0 }
                 } else {
                     quote! { &__tembra_object.0 }
@@ -2402,10 +2391,10 @@ impl Scopes {
         // The index is a token of its own: `0.` written before an interpolation would lex as a
         // float.
         let environment_field = syn::Index::from(0);
-        let object = self.state.as_ref().map(|state| &state.object).or(self
+        let object = self
             .object_resources
             .as_ref()
-            .map(|resources| &resources.object));
+            .map(|resources| &resources.object);
         match (object, receiver) {
             (None, true) => (
                 quote! { __tembra_self: ::std::rc::Rc<#target> },
@@ -2438,8 +2427,8 @@ impl Scopes {
             None => future,
         };
         let future = match &self.state {
-            Some(ObjectState { scoped, state, .. }) => {
-                quote! { #scoped(__tembra_context.clone(), #state, #future) }
+            Some(scoped) => {
+                quote! { #scoped(::core::option::Option::Some(__tembra_context.clone()), #future) }
             }
             None => future,
         };
