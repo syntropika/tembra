@@ -279,7 +279,7 @@ const FACADE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../tembra/Cargo.toml"
 
 /// Public features select targets, dependencies or tools rather than ordinary host capabilities.
 #[test]
-fn the_facade_has_seven_public_dependency_and_tooling_features() {
+fn the_facade_has_eight_public_dependency_and_tooling_features() {
     let manifest: toml::Table = std::fs::read_to_string(FACADE).unwrap().parse().unwrap();
     let features = manifest["features"].as_table().unwrap();
     let names = features
@@ -296,6 +296,7 @@ fn the_facade_has_seven_public_dependency_and_tooling_features() {
             "host",
             "macros",
             "rpc",
+            "typed-state",
             "wasm",
         ]
     );

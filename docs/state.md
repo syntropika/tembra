@@ -126,7 +126,7 @@ reference-bound observers and RPC snapshots require WIT state.
 
 ### Update TypeScript consumers
 
-Upgrade the crates and `@syntropika/tembra-sdk` together to 0.10.0 and regenerate the
+Upgrade the crates and `@syntropika/tembra-sdk` together to 0.10.1 and regenerate the
 client. Use `client.reference.state.value`, `.select` and `.subscribe` directly. They
 expose the generated WIT type, including `bigint` fields. Method results use the same
 validation in local and RPC clients. A malformed value raises `TembraError` with

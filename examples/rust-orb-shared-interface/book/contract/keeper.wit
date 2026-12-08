@@ -26,7 +26,7 @@ interface state-keeper-init {
   validate: func(value: value) -> result<_, string>;
 }
 
-/// @tembra-state example:keeper/keeper@1.0.0 {"binding":"example:keeper/state-keeper@1.0.0","init":"example:keeper/state-keeper-init@1.0.0","version":1}
+/// @tembra-state example:ledger/book@1.0.0 {"binding":"example:keeper/state-keeper@1.0.0","init":"example:keeper/state-keeper-init@1.0.0","version":1}
 world keeper {
   import state-keeper;
   export state-keeper-init;

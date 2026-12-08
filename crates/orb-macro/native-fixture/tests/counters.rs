@@ -456,7 +456,6 @@ fn the_same_calls_return_the_same_results() {
             "board steps null: 10",
             "board tape null: [\"a/alice at 1\",\"a/alice at 2\",\"b/alice at 4\",\"a/bob at 1\",\"b/alice at 7\"]",
             "audit steps null: 10",
-            "a/alice state: 3",
         ]
     );
     assert_eq!(
