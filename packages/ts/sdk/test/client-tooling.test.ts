@@ -64,6 +64,8 @@ export async function check(host: Host, context: Context) {
   const flag: boolean = await fromContext.kebabName(1, true, [{ tag: "none" }]);
   const checked: boolean = await fromHost.check(true, 1, "x", [1], 1.5, -1, false);
   fromHost.reference.release();
+  // @ts-expect-error The WIT service declares no state.
+  fromHost.reference.state;
   // @ts-expect-error A u64 argument is a bigint, not a number.
   fromHost.numbers(1, 2.5, 3, 4);
   // @ts-expect-error A numeric string is not a u64.
@@ -129,6 +131,8 @@ test(
       expect(files).toEqual([path.join(out, "example-values-shapes.ts")]);
       const generated = await readFile(files[0]!, "utf8");
       expect(generated).toContain('export const IDENTITY = "example:values/shapes@1.0.0";');
+      expect(generated).toContain("readonly reference: ReferenceBase;");
+      expect(generated).toContain("witClient(reference, schema)");
       expect(generated).toContain(
         "numbers(small: number, wide: number, byte: number, signed: bigint, context?: Context): Promise<bigint>;",
       );
@@ -243,7 +247,7 @@ test("a generated client forwards context and arguments and returns a checked re
     expect(acquisitions).toEqual([
       ["values::example:values/shapes@1.0.0", ["team", "a"], { principal: "p" }],
     ]);
-    expect(() => shapes.reference.state).toThrow("The WIT service declares no state");
+    expect("state" in shapes.reference).toBe(false);
     expect(await shapes.kebabName(7, true, [{ tag: "none" }])).toBe(true);
     const context = { marker: "a trailing context travels with the arguments" };
     expect(await shapes.numbers(1, 2, 3, 4n, context)).toBe(42n);
@@ -263,7 +267,7 @@ test("a generated client forwards context and arguments and returns a checked re
 });
 
 test(
-  "the WIT emitted by a Rust Orb generates a generic state reference",
+  "the WIT emitted by a Rust Orb generates a typed stateful reference",
   async () => {
     const root = await mkdtemp(
       path.join(process.env.TEMBRA_TEST_ARTIFACTS ?? tmpdir(), "tembra-state-client-"),
@@ -276,16 +280,18 @@ test(
       const files = await client({ wit: wit.pathname, out: root });
       const file = path.join(root, "example-counter-counter.ts");
       expect(files).toEqual([file]);
-      expect(await readFile(file, "utf8")).toContain("readonly reference: ReferenceBase<Value>;");
+      const generated = await readFile(file, "utf8");
+      expect(generated).toContain("readonly reference: StatefulReference<Value>;");
+      expect(generated).toContain("witClient<Value>(reference, schema)");
       const site = path.join(root, "site.ts");
       await writeFile(
         site,
         `
-import type { ReferenceBase } from "@syntropika/tembra-sdk";
+import type { StatefulReference } from "@syntropika/tembra-sdk";
 import { get, type Value } from "./example-counter-counter.ts";
 export async function consume(scope: Parameters<typeof get>[0]) {
   const counter = await get(scope, { orb: "calculator", key: "main" });
-  const reference: ReferenceBase<Value> = counter.reference;
+  const reference: StatefulReference<Value> = counter.reference;
   const total: bigint = reference.state.value.total;
   return { total, steps: reference.state.select(state => state.steps) };
 }
@@ -310,6 +316,7 @@ export async function consume(scope: Parameters<typeof get>[0]) {
         },
         { orb: "calculator", key: "main" },
       );
+      expect("state" in counter.reference).toBe(true);
       expect(counter.reference.state.value).toEqual({ total: 9223372036854775807n, steps: 3 });
     } finally {
       await rm(root, { recursive: true, force: true });
@@ -391,6 +398,7 @@ interface promise { add: func(value: u32) -> u32; }
 interface acquisition-options { add: func(value: u32) -> u32; }
 interface dynamic-reference { add: func(value: u32) -> u32; }
 interface reference-base { add: func(value: u32) -> u32; }
+interface stateful-reference { add: func(value: u32) -> u32; }
 world app {
   export calls;
   export context;
@@ -398,6 +406,7 @@ world app {
   export acquisition-options;
   export dynamic-reference;
   export reference-base;
+  export stateful-reference;
 }
 `;
 
@@ -465,6 +474,7 @@ test(
         ["dynamic-reference", "DynamicReference_"],
         ["promise", "Promise_"],
         ["reference-base", "ReferenceBase_"],
+        ["stateful-reference", "StatefulReference_"],
       ]) {
         const generated = await readFile(path.join(out, `example-names-${file}.ts`), "utf8");
         expect(generated).toContain(`export interface ${service} {`);

@@ -130,10 +130,10 @@ export interface ListenerOptions {
   sizeOf?: (value: any) => number;
 }
 
-export interface ReferenceBase<T = unknown> {
+/** The lifecycle operations of every reference. */
+export interface ReferenceBase {
   readonly ready: Promise<void>;
   readonly status: Status;
-  readonly state: Readable<T>;
 
   /** Release this reference's ownership claim. */
   release(): void;
@@ -141,7 +141,13 @@ export interface ReferenceBase<T = unknown> {
   /** Read an explicitly exposed local resource. */
   opaque<R = unknown>(name: string): R;
 }
-export type DynamicReference = ReferenceBase<any> & Record<string, any>;
+
+/** A reference that exposes observable state. */
+export interface StatefulReference<T = unknown> extends ReferenceBase {
+  readonly state: Readable<T>;
+}
+
+export type DynamicReference = StatefulReference<any> & Record<string, any>;
 
 type EnvironmentState<Environment> = 0 extends 1 & Environment
   ? unknown
@@ -179,10 +185,10 @@ type ConsumerMethod<Method> = Method extends (...args: infer Arguments) => infer
   : never;
 
 /** A managed reference inferred from one service's methods and explicitly returned State handles. */
-export type ServiceReference<Service extends ServiceDefinition> = ReferenceBase<
+export type ServiceReference<Service extends ServiceDefinition> = StatefulReference<
   ServiceState<Service>
 > & {
-  [Method in Exclude<keyof Service["methods"], keyof ReferenceBase | "then">]: ConsumerMethod<
+  [Method in Exclude<keyof Service["methods"], keyof StatefulReference | "then">]: ConsumerMethod<
     Service["methods"][Method]
   >;
 };

@@ -8,6 +8,7 @@ import {
   type ServiceDefinition,
   type ServiceReference,
   type State,
+  type StatefulReference,
 } from "../src/index.ts";
 
 const createAccount = (self: Declaration) => ({ balance: self.state({ amount: 0 }) });
@@ -83,7 +84,7 @@ export type MethodAssertions = [
   Assert<Equal<ReturnType<ServiceReference<typeof Accounts>["greet"]>, Promise<string>>>,
   Assert<Equal<ServiceReference<typeof HiddenState>["state"], Readable<unknown>>>,
   Assert<Equal<ServiceReference<typeof NoState>["state"], Readable<unknown>>>,
-  Assert<Equal<keyof ServiceReference<typeof ReservedMethods>, keyof ReferenceBase | "read">>,
+  Assert<Equal<keyof ServiceReference<typeof ReservedMethods>, keyof StatefulReference | "read">>,
   Assert<
     Equal<
       Awaited<ServiceReference<typeof ReservedMethods>>,
@@ -92,6 +93,14 @@ export type MethodAssertions = [
   >,
   Assert<Equal<ServiceReference<typeof ReservedMethods>["release"], ReferenceBase["release"]>>,
 ];
+
+/** A generic observer can use the generated reference shapes as a union. */
+export function observeClient<T>(
+  client: { reference: ReferenceBase | StatefulReference<T> },
+  listener: (value: Readonly<T>) => void,
+): (() => void) | undefined {
+  if ("state" in client.reference) return client.reference.state.subscribe(listener);
+}
 
 /** Compile-only calls: importing this fixture never acquires or invokes a reference. */
 export async function checkTypedServices(host: Host, self: Declaration, ctx: Context) {

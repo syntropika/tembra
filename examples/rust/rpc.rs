@@ -17,7 +17,7 @@ use std::{
     },
 };
 use tembra::{
-    Context, Error, Host, Orb, Result, Service, State, StateContract, WitState,
+    Context, Declaration, Error, Host, Orb, Result, Service, State, StateContract, WitState,
     contracts::Contract, rpc,
 };
 
@@ -71,6 +71,69 @@ impl WitState for Counter {
     }
 }
 
+struct TaskCounter {
+    state: State<Counter>,
+    updates: mpsc::Sender<(i32, oneshot::Sender<Result<i32>>)>,
+}
+
+/// Seed the state from the object's key and run its update queue under the object's authority.
+fn create_task_counter(declaration: Declaration) -> Result<TaskCounter> {
+    let count = declaration
+        .address()?
+        .key
+        .first()
+        .and_then(|part| part.parse().ok())
+        .unwrap_or_default();
+    let state = declaration.state(Counter {
+        count,
+        started: false,
+        blob: String::new(),
+        owner_id: u64::MAX,
+    })?;
+    let (updates, mut pending) = mpsc::channel::<(i32, oneshot::Sender<Result<i32>>)>(0);
+    let handle = state.clone();
+    declaration.task(move |scope| {
+        async move {
+            let signal = scope.signal();
+            let cancelled = signal.cancelled().fuse();
+            futures::pin_mut!(cancelled);
+            loop {
+                let (count, reply) = futures::select! {
+                    update = pending.next().fuse() => match update {
+                        Some(update) => update,
+                        None => return Ok(()),
+                    },
+                    () = cancelled => return Ok(()),
+                };
+                let state = handle.clone();
+                let result = scope
+                    .root(move |context| {
+                        async move { Ok(state.update(&context, |next| next.count = count)?.count) }
+                            .boxed_local()
+                    })
+                    .await;
+                let _ = reply.send(result);
+            }
+        }
+        .boxed_local()
+    })?;
+    Ok(TaskCounter { state, updates })
+}
+
+/// Queue a change and return the value adopted by the task.
+async fn task_set(counter: Rc<TaskCounter>, _: Context, (count,): (i32,)) -> Result<i32> {
+    let (reply, result) = oneshot::channel();
+    counter
+        .updates
+        .clone()
+        .send((count, reply))
+        .await
+        .map_err(|error| Error::invalid("task", error.to_string()))?;
+    result
+        .await
+        .map_err(|error| Error::invalid("task", error.to_string()))?
+}
+
 /// Update the WIT state record under the admitted call.
 async fn set(state: Rc<State<Counter>>, context: Context, (count,): (i32,)) -> Result<i32> {
     state.update(&context, |next| next.count = count)?;
@@ -98,7 +161,7 @@ fn counter() -> Orb {
         .service_signatures()
         .expect("valid service signatures")
         .remove(COUNTER_CONTRACT);
-    let create = |declaration: tembra::Declaration| {
+    let create = |declaration: Declaration| {
         declaration.state(Counter {
             count: 0,
             started: false,
@@ -106,12 +169,14 @@ fn counter() -> Orb {
             owner_id: u64::MAX,
         })
     };
-    let typed = Service::new(TYPED_COUNTER, create)
+    let typed = Service::new(TYPED_COUNTER, create_task_counter)
         .state::<Counter>(schema.clone())
         .signature(signature)
         .contract(COUNTER_CONTRACT, &contract.prepared().encode())
-        .method("set", set)
-        .method("read", read);
+        .method("set", task_set)
+        .method("read", |counter, _, _: [Value; 0]| async move {
+            Ok(counter.state.read()?.count)
+        });
     let service = Service::new(COUNTER, create)
         .state::<Counter>(schema)
         .method("set", set)

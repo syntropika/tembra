@@ -1,6 +1,6 @@
 /** Generated clients use checked WIT delivery on their reference's existing transport. */
 import type { CapturedInvocation, ResourceCapability } from "#tembra-adapters";
-import type { DynamicReference, ReferenceBase } from "../authoring/types.ts";
+import type { DynamicReference, ReferenceBase, StatefulReference } from "../authoring/types.ts";
 import { bindingName } from "../interpreter/component/names.ts";
 import { resourceRoles, resourceDataFunction } from "../interpreter/component/resources.ts";
 import type { GraphFunction, TypeGraph } from "../interpreter/component/values.ts";
@@ -26,12 +26,12 @@ export interface WitClientSchema extends TypeGraph {
   readonly signature: string;
   readonly resources: Readonly<Record<string, number>>;
   readonly functions: Readonly<Record<string, GraphFunction>>;
-  readonly state?: GraphFunction["result"];
+  readonly state?: NonNullable<GraphFunction["result"]>;
 }
 
 /** An awaitable invocation of one generated, precisely typed WIT signature. */
-export interface WitClient<State> {
-  readonly reference: ReferenceBase<State>;
+export interface WitClient<Reference extends ReferenceBase> {
+  readonly reference: Reference;
   call<T>(method: string, args: readonly unknown[]): Promise<T>;
 }
 
@@ -73,15 +73,23 @@ const decoders = new WeakMap<WitClientSchema, ReturnType<typeof witDecoders>>();
 /** Bind typed wrappers to an SDK reference without creating another capability protocol. */
 export function witClient<State>(
   reference: DynamicReference,
+  schema: WitClientSchema & { readonly state: NonNullable<WitClientSchema["state"]> },
+): WitClient<StatefulReference<State>>;
+export function witClient(
+  reference: DynamicReference,
+  schema: WitClientSchema & { readonly state?: undefined },
+): WitClient<ReferenceBase>;
+export function witClient(
+  reference: DynamicReference,
   schema: WitClientSchema,
-): WitClient<State> {
+): WitClient<ReferenceBase> {
   let decode = decoders.get(schema);
   if (!decode) {
     decode = witDecoders(schema);
     decoders.set(schema, decode);
   }
-  const state = schema.state == null ? undefined : decode(schema.state);
-  const wrapped = witReference<State>(reference, state);
+  const state = schema.state === undefined ? undefined : decode(schema.state);
+  const wrapped = witReference(reference, state);
   const remote = backends.get(reference)?.(schema);
   if (remote) return { reference: wrapped, call: resourceClient(schema, remote, decode) };
   if (Object.keys(schema.resources).length === 0) {
@@ -135,7 +143,7 @@ function resourceClient(
   schema: WitClientSchema,
   backend: WitClientBackend,
   decode: (type: GraphFunction["result"]) => WitDecoder,
-): WitClient<never>["call"] {
+): WitClient<ReferenceBase>["call"] {
   const session = backend.identity;
   const compile = shapes(schema);
   const functions = new Map(

@@ -159,6 +159,7 @@ export const Reason = Object.freeze({
   StateInitialized: "state_initialized",
   StateOwner: "state_owner",
   StateRevision: "state_revision",
+  StateType: "state_type",
   StateValidation: "state_validation",
   StateValue: "state_value",
   StateVersion: "state_version",

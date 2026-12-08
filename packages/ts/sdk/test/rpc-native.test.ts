@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { client } from "../src/tooling/index.ts";
-import type { ReferenceBase } from "../src/authoring/types.ts";
+import type { StatefulReference } from "../src/authoring/types.ts";
 import { jsonCodec } from "../src/codec.ts";
 import { RemoteHost } from "../src/rpc.ts";
 import type { Transport } from "../src/rpc.ts";
@@ -431,52 +431,78 @@ test.skipIf(!process.env.TEMBRA_NATIVE_RPC)(
   15_000,
 );
 
-test.skipIf(!process.env.TEMBRA_NATIVE_RPC)(
-  "a generated client reads and observes native WIT state over real Rust RPC",
-  async () => {
-    const out = await mkdtemp(
-      path.join(process.env.TEMBRA_TEST_ARTIFACTS ?? tmpdir(), "tembra-native-state-"),
+interface GeneratedCounter {
+  reference: StatefulReference<{ count: number; ownerId: bigint }>;
+  read(): Promise<number>;
+  set(count: number): Promise<number>;
+}
+
+/** Exercise a generated client against the native provider over the real RPC transport. */
+async function withTypedCounter(
+  key: string,
+  run: (counter: GeneratedCounter) => Promise<void>,
+): Promise<void> {
+  const out = await mkdtemp(
+    path.join(process.env.TEMBRA_TEST_ARTIFACTS ?? tmpdir(), "tembra-native-state-"),
+  );
+  const connection = connect(process.env.TEMBRA_NATIVE_RPC!);
+  try {
+    const wit = new URL("../../../../crates/tembra/tests/support/rpc-state.wit", import.meta.url);
+    const [file] = await client({ wit: wit.pathname, out });
+    await mkdir(path.join(out, "node_modules/@syntropika"), { recursive: true });
+    await symlink(
+      new URL("../", import.meta.url).pathname,
+      path.join(out, "node_modules/@syntropika/tembra-sdk"),
+      "dir",
     );
-    const connection = connect(process.env.TEMBRA_NATIVE_RPC!);
+    const { get } = (await import(file!)) as {
+      get(remote: RemoteHost, address: { orb: string; key: string }): Promise<GeneratedCounter>;
+    };
+    const counter = await get(connection.remote, { orb: "rpc-example", key });
     try {
-      const wit = new URL("../../../../crates/tembra/tests/support/rpc-state.wit", import.meta.url);
-      const [file] = await client({ wit: wit.pathname, out });
-      await mkdir(path.join(out, "node_modules/@syntropika"), { recursive: true });
-      await symlink(
-        new URL("../", import.meta.url).pathname,
-        path.join(out, "node_modules/@syntropika/tembra-sdk"),
-        "dir",
-      );
-      const { get } = (await import(file!)) as {
-        get: (
-          remote: RemoteHost,
-          address: { orb: string; key: string },
-        ) => Promise<{
-          reference: ReferenceBase<{ count: number; ownerId: bigint }>;
-          read(): Promise<number>;
-          set(count: number): Promise<number>;
-        }>;
-      };
-      const counter = await get(connection.remote, { orb: "rpc-example", key: "typed" });
-      expect(counter.reference.state.value.ownerId).toBe(OWNER);
+      await run(counter);
+    } finally {
+      counter.reference.release();
+    }
+  } finally {
+    connection.remote.close();
+    const code = await connection.child.exited;
+    await rm(out, { recursive: true, force: true });
+    await connection.output;
+    expect(await connection.stderr).toBe("");
+    expect(code).toBe(0);
+  }
+}
+
+test.skipIf(!process.env.TEMBRA_NATIVE_RPC)(
+  "a generated client reads the initial state that the create set",
+  async () => {
+    await withTypedCounter("41", async (counter) => {
+      expect(counter.reference.state.value).toMatchObject({ count: 41, ownerId: OWNER });
+      expect(await counter.read()).toBe(41);
+    });
+  },
+  15_000,
+);
+
+test.skipIf(!process.env.TEMBRA_NATIVE_RPC)(
+  "a generated client observes state that a native task updates",
+  async () => {
+    await withTypedCounter("typed", async (counter) => {
       const seen: [number, bigint][] = [];
       const detach = counter.reference.state.subscribe(({ count, ownerId }) =>
         seen.push([count, ownerId]),
       );
       expect(await counter.set(123)).toBe(123);
-      expect(await counter.read()).toBe(123);
+      expect(await counter.set(1234)).toBe(1234);
+      expect(await counter.read()).toBe(1234);
       expect(seen).toEqual([
         [0, OWNER],
         [123, OWNER],
+        [1234, OWNER],
       ]);
       detach();
-      counter.reference.release();
-    } finally {
-      connection.remote.close();
-      await connection.output;
-      expect(await connection.child.exited).toBe(0);
-      await rm(out, { recursive: true, force: true });
-    }
+    });
   },
   15_000,
 );

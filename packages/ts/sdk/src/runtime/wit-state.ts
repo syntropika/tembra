@@ -1,6 +1,4 @@
 import type { DynamicReference, ReferenceBase } from "../authoring/types.ts";
-import { refuse } from "../error.ts";
-import { Errors } from "../errors.ts";
 import type { Readable } from "../state.ts";
 import type { WitDecoder } from "./wit-values.ts";
 
@@ -48,12 +46,8 @@ function mapState<T, R>(source: Readable<T>, compute: (value: Readonly<T>) => R)
 }
 
 /** Expose only state declared in the client's checked WIT contract. */
-export function witReference<State>(
-  reference: DynamicReference,
-  decode?: WitDecoder,
-): ReferenceBase<State> {
-  let state: Readable<State> | undefined;
-  return {
+export function witReference(reference: DynamicReference, decode?: WitDecoder): ReferenceBase {
+  const base: ReferenceBase = {
     /** Check readiness through the original reference. */
     get ready() {
       return reference.ready;
@@ -62,14 +56,19 @@ export function witReference<State>(
     get status() {
       return reference.status;
     },
-    /** Validate every snapshot using the declared WIT type. */
-    get state() {
-      if (!decode) refuse(Errors.Invalid.State, "The WIT service declares no state");
-      return (state ??= mapState(reference.state, (value) => decode(value, "state") as State));
-    },
     /** Release the underlying claim and detach its observers. */
     release: () => reference.release(),
     /** Read explicitly exposed local resources through the original reference. */
     opaque: (name) => reference.opaque(name),
   };
+  if (!decode) return base;
+
+  let state: Readable<unknown> | undefined;
+  return Object.defineProperty(base, "state", {
+    enumerable: true,
+    /** Validate every snapshot using the declared WIT type. */
+    get() {
+      return (state ??= mapState(reference.state, (value) => decode(value, "state")));
+    },
+  });
 }

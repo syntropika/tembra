@@ -20,6 +20,7 @@ const OWN_TYPES: &[&str] = &[
     "DynamicReference",
     "Promise",
     "ReferenceBase",
+    "StatefulReference",
     "WitResource",
     "WitClientSchema",
 ];
@@ -189,9 +190,16 @@ fn render_module(
         &mut types,
     )?;
 
-    let state = match schema.state {
-        Some(ty) => types.render(ty)?,
-        None => "never".into(),
+    let (reference_import, reference_type, type_argument) = match schema.state {
+        Some(ty) => {
+            let state = types.render(ty)?;
+            (
+                "StatefulReference",
+                format!("StatefulReference<{state}>"),
+                format!("<{state}>"),
+            )
+        }
+        None => ("ReferenceBase", "ReferenceBase".into(), String::new()),
     };
     let mut declarations = types.declarations()?;
     for resource in resources.definitions.values() {
@@ -216,7 +224,7 @@ import type {{
   AcquisitionOptions,
   Context,
   DynamicReference,
-  ReferenceBase,
+  {reference_import},
 {resource_import}  WitClientSchema,
 }} from "@syntropika/tembra-sdk";
 
@@ -227,8 +235,8 @@ export const IDENTITY = {identity_literal};
 
 /** One object's `{identity}`, with the values a host sends and receives. */
 export interface {service} {{
-  /** The acquired reference: its readiness, status, state and `release()`. */
-  readonly reference: ReferenceBase<{state}>;
+  /** The acquired reference. Release it when its work ends. */
+  readonly reference: {reference_type};
 {signatures}}}
 
 /** Acquire the service of `orb` under `key` through a `Host` or a `Context`. */
@@ -245,7 +253,7 @@ export async function get(
 ): Promise<{service}> {{
   const reference = await scope.get(`${{address.orb}}::${{IDENTITY}}`, address.key, options);
   let calls;
-  try {{ calls = witClient<{state}>(reference, schema); }}
+  try {{ calls = witClient{type_argument}(reference, schema); }}
   catch (error) {{ reference.release(); throw error; }}
   const client: {service} = {{
     reference: calls.reference,

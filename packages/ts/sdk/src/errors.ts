@@ -191,6 +191,7 @@ export const Errors = Object.freeze({
     ServiceGone: define(Code.Invalid, Reason.ServiceGone, "Invalid service gone"),
     State: define(Code.Invalid, Reason.State, "Service does not expose state"),
     StateCycle: define(Code.Invalid, Reason.StateCycle, "State cannot contain cycles"),
+    StateType: define(Code.Invalid, Reason.StateType, "State type does not match the service"),
     StateValidation: define(
       Code.Invalid,
       Reason.StateValidation,
