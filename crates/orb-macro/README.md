@@ -430,26 +430,24 @@ mod tally {
 
         impl Counter {
             /// Add `by` to the count and return the new count.
-            pub fn add(by: i64) -> Count {
+            pub fn add(by: i64) -> Result<Count, String> {
                 Count::update(|count| {
                     count.total += by;
                     count.steps += 1;
                 })
+                .map_err(|error| error.to_string())
             }
         }
     }
 }
 ```
 
-The macro gives the state type two associated functions: `Count::read()` returns the state of the
-object running the current call, `Count::update(|count| ...)` changes it and stores it, returning
-the stored value. The state's `Default` supplies its initial value and remains the author's,
-derived or implemented by hand. The macro generates structural WIT codecs for the state and the
-local records and enums its fields reach. Author types need no Serde, `Clone` or `PartialEq`
-implementation. Existing Serde derives and attributes remain available for unrelated serialization;
-`rename`, `flatten` and other Serde settings do not change the state schema or encoding. A state
-starts from a value of the author's choosing when the author implements `Default` by hand instead
-of deriving it:
+Both `Count::read()` and `Count::update(|count| ...)` return `Result<Count, tembra::StateError>`.
+Use them during a method or WIT resource call of the owning service. `read` returns the current
+state and `update` returns the stored value. The state type supplies `Default`. The macro
+generates the structural WIT codecs, so author types need no Serde, `Clone` or `PartialEq` derives.
+Serde attributes leave the state schema and encoding unchanged. Implement `Default` by hand to
+choose a different initial value:
 
 ```rust
 impl Default for Count {
@@ -473,11 +471,29 @@ pub enum Phase {
 ```
 
 For `Counter`, the world imports `state-counter` and exports `state-counter-init` in the
-Orb's package. The import contains structural copies of every reachable state type, a typed
-snapshot, an object/revision cursor, and typed patches. The initializer exports `initial()` and
-`validate(value)`. Explicit state-role metadata binds these interfaces to the owning service;
-interface names do not determine their runtime role. The executor supplies the state import
-without a provider grant. A native host uses the same checked WIT schema, see
+Orb's package. The import copies the local state types and uses imported data types from their
+defining interfaces. It defines a typed snapshot, a cursor with the object and revision, and
+typed patches. Its callbacks have these result types:
+
+```wit
+variant refusal { outside, cancelled, unavailable(string) }
+current: func() -> result<cursor, refusal>;
+read: func() -> result<snapshot, refusal>;
+apply: func(expected: cursor, change: patch) -> result<commit, refusal>;
+```
+
+The initializer exports:
+
+```wit
+use state-counter.{value};
+variant initial-refusal { value(string), rule(string) }
+initial: func() -> result<value, initial-refusal>;
+validate: func(value: value) -> result<_, string>;
+```
+
+The initial refusal distinguishes an invalid WIT value from a rule refusal. State-role metadata
+binds both interfaces to the owning service. The executor supplies the state import without a
+provider grant. A native host uses the same checked WIT schema. See
 [using the Orb natively](#using-the-orb-natively).
 
 Each state has its own scoped schema. Types named `Balance` in different services remain valid,
@@ -494,38 +510,45 @@ closure. Changed root fields use explicit `keep` or `set` variants, so setting a
 full replacement. Nested records and lists are replaced as typed subtrees; this does not provide
 arbitrary deep patch optimization.
 
-A state may carry its own rule: a function of its `impl` block marked `#[validate]`, of the shape
-`fn(&self) -> Result<(), String>`, under any name. Then `Count::update` returns
-`Result<Count, String>`: the closure's result is validated before the kernel stores it, and a
-refusal leaves the previous value in place. The same function answers the kernel on a reload, when
-the new instance is asked whether it accepts the value it inherits: a refusal fails the reload and
-the running revision keeps serving, as the [state example](../../examples/rust-orb-state/README.md)
-shows for an update. A function named `validate` without the marker is ordinary Rust. Every state
-answers a reload, with a rule or without: the new instance first reads the value it inherits as its
-own state type. A retained structural schema identity rejects changed field shapes or names
-before they can be reinterpreted, even when two types share a wire spelling, such as a `u64` and a
-string. Switching between legacy untyped state and generated typed state also fails reload.
-Another `version` fails the reload as well while an object holds the state, since the macro declares no migration of the value: the running revision
-keeps serving the object, and the objects created after a reload start at the new version.
+Mark a function of the state with `#[validate]` to define a rule. The function can have any name
+and takes the form `fn(&self) -> Result<(), String>`. The state value check rejects NaN and
+infinity and normalizes negative zero before the rule runs. An invalid initial value fails
+creation with `invalid/state`. A rule refusal fails it with `invalid/state_validation`.
 
-State floats must be finite: NaN and infinity are rejected before storage, and stored negative
-zero is normalized to positive zero before the author's rule runs. With a rule, `update` returns an encoding refusal as it
-returns the rule's refusal; without a rule it traps. The initial value is checked too, and an
-invalid initial value traps creation. Failed writes retain the previous authoritative value.
+The generated accessors return these errors in native and component builds:
 
-Typed state accepts portable local records, enums, variants, scalars, strings, lists, options,
-results and tuples. Maps, opaque `serde_json::Value`, resources and resource-containing values, external or
-consumed types, recursive graphs and unsupported scalar widths are compile errors. Copy a consumed
-value into a local data type before retaining it. Nested options are unsupported; use an explicit
-enum to represent each case. The legacy hand-written `tembra:guest/state` JSON interface remains
-available for low-level components, with its separate untyped contract.
+| `StateError`          | Cause                                                                                                               |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `Outside`             | The current call does not belong to an object of this service. This includes creates, tasks and hook contributions. |
+| `Cancelled`           | The call was cancelled before or during the update.                                                                 |
+| `Refused(String)`     | A WIT value check or the state rule refused the candidate.                                                          |
+| `Unavailable(String)` | The host refused access for another reason, such as replaced code.                                                  |
 
-Two rules follow from the kernel, not from the macro. A service's state is reached only by the
-methods of that service: a call runs on one object, and the kernel refuses an update from any
-other context. An Orb's root is not an object, so a hook contribution, which runs in the root, has
-no state to read or write; what a contribution needs or counts is a resource of the root, below.
-One state per service object: group what an object owns in one struct, and let observers select
-the fields they care about.
+A failed update keeps the stored value. A stale update returns the retained value without
+replaying the change. Reload checks the retained schema and version, reads the value as the new
+state type, and applies the new rule. A refusal keeps the running revision. See the
+[state example](../../examples/rust-orb-state/README.md) for a refused update and a successful reload.
+
+The root is a struct with named fields. Fields can hold local records, enums, variants, WIT
+scalars, strings, lists, options, results and tuples. Records, variants, enums and flags
+from a plain, keyed or types-only import are also supported when all reachable types carry
+data only. Use these alternatives for unsupported shapes:
+
+| Unsupported shape                            | Alternative                                                         |
+| -------------------------------------------- | ------------------------------------------------------------------- |
+| An option, string or list at the root        | Put it in a one-field record.                                       |
+| `HashMap` or `BTreeMap`                      | Use `Vec<(K, V)>` or a list of entry records.                       |
+| `u128` or `i128`                             | Use two `u64` fields or a record. Use `String` for UUIDs.           |
+| `usize` or `isize`                           | Choose a fixed-width WIT integer such as `u32` or `u64` for counts. |
+| `Option<Option<T>>`                          | Use an enum with one case for each state.                           |
+| `serde_json::Value`                          | Store JSON text in a `String` field.                                |
+| A resource or handle                         | Use an object `#[resource]`.                                        |
+| A recursive type                             | Use a list of records with indices.                                 |
+| A type from an implemented interface or hook | Use an imported data type or a local copy.                          |
+
+Only an invocation on the owning object can update state. A native task declared by that
+object can update it through a state handle. A hook contribution runs at the Orb root and can
+use a root resource.
 
 ## Resources of the Orb's root
 
@@ -549,14 +572,20 @@ impl Counts {
 
 #[hook("example:admission/guard@1.0.0", priority = -7)]
 pub fn block_negative(input: guard::Admission) -> guard::Admission {
-    Counts::with(|counts| counts.seen += 1);
-    // ...
+    Counts::with(|counts| counts.seen += 1)
+        .expect("a contribution reaches its open root resource");
+    input
 }
 ```
 
-The macro gives the type `Counts::with(|counts| ...)`, which gives the closure the open value and
-returns its result; before the resource is opened, or after it is closed, it traps. Behind it, the world imports
-`tembra:guest/resources` and exports `tembra:guest/resources-init`: when the kernel creates the
+The macro generates `Counts::with(|counts| ...)`. It gives the closure the open value and
+returns `Result<R, tembra::ResourceError>`, where `R` is the closure's result. It returns
+`Outside` without a call in the owning scope, `Closed` when the resource is not open, or `Busy`
+when another closure is using that value. In a component, `tembra:guest/resources.read` returns
+`result<u32, refusal>` with `outside` and `closed` refusal cases. Busy is checked when the
+component borrows the value.
+
+The world imports `tembra:guest/resources` and exports `tembra:guest/resources-init`. When the kernel creates the
 root it asks the component for its resource declarations (name, version and the resources it
 depends on), runs the `#[open]`
 function during activation and the `#[close]` one at teardown; `with` asks the kernel for the handle of the open resource
@@ -589,7 +618,9 @@ pub struct Cache { pub rows: u32 }
 
 impl Cache {
     #[open]
-    pub fn open() -> Cache { Cache { rows: Db::with(|db| db.rows()) } }
+    pub fn open() -> Result<Cache, tembra::ResourceError> {
+        Ok(Cache { rows: Db::with(|db| db.rows())? })
+    }
 }
 ```
 
@@ -638,7 +669,9 @@ pub mod ship {
 
     impl Ship {
         /// The berth this ship moors at.
-        pub fn berth() -> u32 { Mooring::with(|mooring| mooring.berth) }
+        pub fn berth() -> Result<u32, String> {
+            Mooring::with(|mooring| mooring.berth).map_err(|error| error.to_string())
+        }
     }
 
     /// The berth of one ship, taken from the harbor when the kernel creates the ship.
@@ -651,7 +684,7 @@ pub mod ship {
             super::Harbor::with(|harbor| {
                 if harbor.taken < harbor.berths { harbor.taken += 1; Ok(Mooring { berth: harbor.taken }) }
                 else { Err(String::from("no berth is free")) }
-            })
+            }).map_err(|error| error.to_string())?
         }
     }
 }
@@ -675,10 +708,9 @@ wherever the struct sits: `DbPool` and `DBPool` are both `db-pool`. A native hos
 resources per object, see [using the Orb natively](#using-the-orb-natively); the
 [service resource example](../../examples/rust-orb-service-resource/README.md) runs one both ways.
 
-A service resource's `with` belongs to the code of its service's objects. Called anywhere else,
-from another service's method, from a contribution to a hook, or from the `#[open]` of a root
-resource, it finds no object of the service: a component traps, which retires the revision for
-every object, and natively it panics, which the call answers as an error.
+A service resource's `with` returns the same `Result` in native and component builds. A call
+from another service's method, a hook contribution or a root resource's `#[open]` gets
+`ResourceError::Outside`.
 
 ## The call's context
 
@@ -758,8 +790,8 @@ derived contract has no interface of its own, only the world, and `cargo tembra 
 shared package whole after it: the kernel holds every keeper of `example:ledger/book@1.0.0`, native
 or compiled, to one contract, and an installer binds a consumer of the interface to either. A
 derived service of the same Orb takes and returns the interface's types as they are, `book::Entry`;
-see [the types of a consumed interface](#the-types-of-a-consumed-interface). Typed state instead
-retains local data types with its own structural schema.
+see [the types of a consumed interface](#the-types-of-a-consumed-interface). For state, use a
+local copy of an implemented interface type, or a data type from an import.
 
 ## Importing another Orb's interface
 
@@ -1229,6 +1261,8 @@ of its own**, its service's module, which holds one service.
 ```rust
 #[tembra::orb(package = "example:ledger@1.0.0")]
 mod ledger {
+    use std::cell::Cell;
+
     /// The Orb's: a resource of the root, outside every service's module.
     #[resource]
     pub struct Audit { pub entries: Cell<u32> }
@@ -1248,9 +1282,12 @@ mod ledger {
         pub struct Pinned;
 
         impl Pinned {
-            pub fn add(amount: i64) -> i64 {
-                super::Audit::with(|audit| audit.entries.set(audit.entries.get() + 1));
-                Balance::update(|balance| balance.total += amount).total
+            pub fn add(amount: i64) -> Result<i64, String> {
+                super::Audit::with(|audit| audit.entries.set(audit.entries.get() + 1))
+                    .map_err(|error| error.to_string())?;
+                Balance::update(|balance| balance.total += amount)
+                    .map(|balance| balance.total)
+                    .map_err(|error| error.to_string())
             }
         }
     }
@@ -1620,22 +1657,21 @@ open, so a caller holding a resource of an interface with several resource types
 handle type of each in turn; `Owned::from(handle)` gives the owned handle back, to move the
 resource into a call's arguments. See [owned WIT resources](../../docs/rust.md#owned-wit-resources).
 
-A [`#[state]`](#kernel-managed-state) serves a native host as it serves a component. The factory of
-the service that owns it declares it with `Declaration::typed_state`, from the state's `Default` at its
-version, before the service's `#[create]` runs, and keeps it beside the object's environment; the
-state's `read` and `update` reach the state of the object whose method is running, which the native
-side sets around each poll of the method's future, as for the `context` functions. They serve the
-methods of the owning service and the functions of its WIT resources only, which run on its
-objects, and panic elsewhere, in a `#[create]` or a task for instance. The
-kernel keeps schema-checked values with exact native integers, using generated structural codecs
-rather than the author's Serde implementation. Portable observation encodes WIT wide integers with
-the runtime's bigint profile. A native host can inspect the exact state with
-`reference.state::<serde_json::Value>()`. As in a component, a value the `#[validate]` function
-refuses never reaches the kernel, and `update` returns the refusal; the kernel refuses the value of
-a call cancelled since it started, and `update` returns the value it kept; and a reload reads the
-value the new code inherits as the state's type and runs the `#[validate]` function on it before it
-adopts it. An object declares one state, so a `#[create]` of the owning service declares none of
-its own.
+A native service can declare its [`#[state]`](#kernel-managed-state) in `#[create]` with
+`declaration.state(initial)?`. Build the initial value from the create inputs and use the returned
+`State<T>` to read it. If the create leaves the state undeclared, the factory declares it from
+`Default`. On reload the declaration keeps and validates the retained value.
+
+Clone the handle into a `declaration.task` and use `state.update(&context, ...)` within the
+task's `scope.root` operation. `context.state::<T>()?` can also obtain the handle in an
+invocation on the owner. The kernel checks the context on each update. The generated static
+accessors return `StateError::Outside` in the create and task. See the [declaration and task
+example](../../docs/state.md#declare-wit-state-natively).
+
+The kernel retains the Rust state value. A native host can read or observe it with
+`reference.state::<Count>()?` when `Count` is the state type. A read of the stored Rust type
+shares its `Rc`. A view of a component's state decodes its canonical WIT value, including exact
+64-bit fields.
 
 A [`#[resource]`](#resources-of-the-orbs-root) of the Orb's root serves a native host as it serves
 a component. `orb(..)` gives each Orb it builds a table of its resources, which the Orb's create
@@ -1650,9 +1686,10 @@ installed twice under two names has two of each.
 WIT resources, which the native side runs with their Orb's table around each poll of their future,
 as for the `context` functions, and to the `#[open]` and `#[close]` functions of its resources,
 which run with that table too.
-Elsewhere, in the root, a `#[create]` or a task, and before the host opens the resource or after
-it closes it, `with` panics, as it traps a component. A root that fails fails the create, and no
-resource opens.
+In a `#[root]`, a `#[create]` or a task, the generated `with` returns
+`ResourceError::Outside`. It returns `Closed` for a resource that is not open in the current
+scope and `Busy` for a reentrant use of the same value. If a `#[root]` returns an error, the
+create fails before the resources open.
 
 An import of another Orb's interface, [plain](#importing-another-orbs-interface) or
 [by key](#importing-another-orbs-interface-by-key), serves a native host through awaitable calls,
@@ -1848,8 +1885,8 @@ derive of another trait on the author's type needs the author's impl on the cons
 what the author derives, `North` where the bindings' type printed `Heading::North`. That is no
 compile error: a test, a log line or a message that compared the text changes.
 
-A consumed type cannot be retained directly in typed state. Convert it into a local record or enum;
-implement any unrelated serialization separately.
+A state field can retain a data type from an imported interface directly. For a type from an
+implemented interface or a hook, convert it into a local state type.
 
 Turning a `#[flags]` struct into a record changes the WIT, `flags pen` into `record pen`, and the
 JSON a portable caller reads and writes, from an object of the flags set to an object holding
@@ -1885,9 +1922,10 @@ mod tally {
     pub struct Counter;
 
     impl Counter {
-        pub fn add(by: i64) -> String {
-            let count = Count::update(|count| count.total += by);
-            format!("{} counts {}", context::principal(), count.total)
+        pub fn add(by: i64) -> Result<String, String> {
+            let count = Count::update(|count| count.total += by)
+                .map_err(|error| error.to_string())?;
+            Ok(format!("{} counts {}", context::principal(), count.total))
         }
     }
 }
@@ -1906,9 +1944,10 @@ mod tally {
         pub struct Counter;
 
         impl Counter {
-            pub fn add(by: i64) -> String {
-                let count = Count::update(|count| count.total += by);
-                format!("{} counts {}", context::principal(), count.total)
+            pub fn add(by: i64) -> Result<String, String> {
+                let count = Count::update(|count| count.total += by)
+                    .map_err(|error| error.to_string())?;
+                Ok(format!("{} counts {}", context::principal(), count.total))
             }
         }
     }
@@ -2148,8 +2187,8 @@ The macro rewrites the module, or each copy of it under `#[cfg]`, see
    hidden module `__tembra_declared`, of a world importing the hooks alone, whose `with` maps the
    types each hook defines to the export's and the interfaces they use to the first invocation's
    modules: `run` calls that import, and the hook's types have one Rust type.
-   With typed state, comparison derives are added only to its copied generated mirrors; the
-   author's types acquire no additional trait bounds;
+   For WIT state, the component bindings derive comparisons on the generated mirrors and on
+   imported data types the state reaches. The author's local types need no additional derives.
 5. for each record, enum and variant of the module, `From` in both directions between the
    author's type and the bindings', written in the type's module, where its private fields are
    visible: a record field by field, an enum and a variant case by case, a case with named fields
@@ -2229,13 +2268,10 @@ the version whose rules the macro follows, and the generated code reaches it the
   service's module to each object of that service; each opens after the resources its `depends`
   names and closes before them. The `#[open]` and `#[close]` functions take no arguments besides
   the value.
-- A state uses an independent copied WIT schema and author-supplied `Default`, with generated
-  codecs rather than author Serde. Serde attributes remain independent. Author states need no
-  `Clone` or `PartialEq`; generated mirrors provide cache comparisons. Wide integers remain exact,
-  NaN and infinity are refused, and stored negative zero is normalized. Root lists support sparse
-  indexed edits; deeper subtrees use replacement. Maps, opaque JSON, resources, external/consumed
-  types, recursive graphs and nested options are unsupported in state; use local data types and
-  explicit enums. See [kernel-managed state](#kernel-managed-state).
+- A state is a record with an author-supplied `Default` and a generated WIT codec. Its schema
+  copies local types and uses data types from imports. A native create can supply a value from
+  its inputs. Lists stored as root fields support sparse indexed edits. Deeper subtrees use
+  replacement. See [kernel-managed state](#kernel-managed-state) for the shapes and typed errors.
 - Types: records, enums, variants and the scalar, string, list, option, result and tuple types;
   64-bit integers cross the boundary exactly. A struct of `bool` fields is a record; a `flags`
   enters only as the type of a consumed interface. A consumed interface's data

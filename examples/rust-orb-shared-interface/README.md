@@ -72,8 +72,9 @@ pub struct StoredEntry {
 }
 ```
 
-The functions take and return the shared package's `book::Entry`. The state uses a local
-`StoredEntry`, with the same fields, because typed state requires locally declared data types.
+The functions take and return the shared package's `book::Entry`. This interface is implemented
+by the Orb, so the state uses a local `StoredEntry` with the same fields. Data types from an
+imported interface can be state fields directly.
 `add` moves the input's fields into a `StoredEntry`; `entries` moves them back into `book::Entry`.
 The macro generates the state schema and codecs from these Rust fields. Author Serde derives
 are unnecessary and do not define the stored shape. Reloads keep the entries when the typed

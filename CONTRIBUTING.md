@@ -75,6 +75,17 @@ A change keeps each invariant below. Each one names the tests that guard it, and
   - `crates/orb-macro/native-fixture/tests/session.rs`, for a create that initializes state from its inputs, task updates and refusals, reload, and accessors outside their owner (`just test-native-fixture`).
   - `create_and_task_updates_publish_the_same_state_as_the_component` in `crates/executor-wasm/tests/orb_macro_parity.rs`, for the same revisions and observations from a native create and task and a component initializer and methods (`just test-orb-parity`).
   - `packages/ts/sdk/test/rpc-native.test.ts`, for a generated client that reads the state a native factory declares and observes updates from its task (`just test-native-rpc`).
+- Generated state and resource accessors return typed refusals in native and component builds. A refused state update keeps the stored value. A refused resource access leaves its closure uncalled.
+  - `crates/orb-macro/native-fixture/tests/session.rs`, for access from outside the owner and reentrant resource access (`just test-native-fixture`).
+  - `the_native_build_and_the_component_answer_alike` in `crates/executor-wasm/tests/orb_macro_parity.rs`, for outside access, cancellation, invalid initial state and busy resource access (`just test-orb-parity`).
+  - `malformed_roles_and_callback_shapes_are_refused` in `crates/contracts/src/state_tests.rs`, for the checked state callback ABI (`cargo test --locked -p tembra-contracts --all-features`).
+- WIT state fields can use imported data types and keep their structural schema across executors.
+  - `a_state_holds_imported_types_both_ways` in `crates/executor-wasm/tests/orb_macro_runtime.rs` (`just test-orb-macro`).
+  - `a_state_that_uses_an_imported_record_has_the_schema_of_its_copy` in `crates/contracts/src/state_tests.rs`, for schema identity and patches (`cargo test --locked -p tembra-contracts --all-features`).
+  - `crates/orb-macro/compile-fail/tests/ui`, for shapes outside the portable state profile (`cargo test --locked -p tembra-orb-macro-compile-fail`).
+- Generated TypeScript clients expose a `state` property exactly when their service declares a WIT state role.
+  - `packages/ts/sdk/test/client-tooling.test.ts`, for stateful and stateless clients and the property check (`bun run --cwd packages/ts/sdk test`).
+  - `packages/ts/sdk/test/typed-services.types.ts`, for narrowing and a compile error when a stateless client's state is read (`bun run typecheck`).
 - Generated Rust WIT clients use canonical portable calls across independently generated implementations. Only `#[local]` methods require the provider's Rust types. Calls never retry after execution or result conversion failures.
   - `one_client_interoperates_with_independently_generated_implementations` in `crates/orb-macro/native-fixture/tests/interoperable_clients.rs`, and `a_client_result_conversion_error_never_retries_an_executed_call` in `crates/orb-macro/native-fixture/tests/client_result_errors.rs` (`just test-native-fixture`).
 - Generated hook declarations use the runtime's prepared plans and physical settlement in native and component builds. Their Rust `run` is awaitable while the WIT callback stays synchronous.

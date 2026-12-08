@@ -49,8 +49,9 @@ the same way, with a function marked `#[open]`, `fn() -> Self` or `fn() -> Resul
 optionally one marked `#[close]`, `fn(self)`. `depends = [Harbor]` names the resource that opens
 before the mooring and closes after it, so both marked functions may use the harbor with
 `Harbor::with(|harbor| ..)`. In a method of the service, `Mooring::with(|mooring| ..)` gives the
-mooring of the object running the call: `berth` and `load` read and change the mooring of their
-own ship. An `Err` from `#[open]` fails the creation of that ship alone, with the code
+mooring of the object running the call. Both accessors return `Result<R, tembra::ResourceError>`.
+`berth` and `load` read and change the mooring of their own ship. An `Err` from `#[open]` fails
+the creation of that ship alone, with the code
 `unavailable`, the reason `resource` and the error's text. The world gains two lines for the
 root's resources, one for the service's and, with the `context` option, the context's import:
 

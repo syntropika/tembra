@@ -96,8 +96,7 @@ impl Counts {
 The world gains `import tembra:guest/resources` and `export tembra:guest/resources-init`. When the
 kernel creates the root it asks the component for its declarations, then runs the function marked
 `#[open]` during activation and the one marked `#[close]`, if any, at teardown;
-`Counts::with(|counts| ...)` asks the kernel for the handle of
-the open resource and uses the value, which lives in the component. That is the same model as a
-TypeScript root resource: the kernel manages the lifecycle, the guest holds the value, and the
-value does not cross a reload. A kernel-managed state would survive the reload, but only a service's
-own methods can update one; see the [state example](../rust-orb-state/README.md).
+`Counts::with(|counts| ...)` asks the kernel for the handle of the open resource and returns
+the closure's result or a `tembra::ResourceError`. The kernel manages the lifecycle and the
+component keeps the value for the lifetime of the instance. Kernel-managed state survives a
+compatible reload and belongs to a service object. See the [state example](../rust-orb-state/README.md).

@@ -47,10 +47,10 @@ impl Count {
 }
 ```
 
-A state may carry its rule: a function of its `impl` block marked `#[validate]`, of the shape
-`fn(&self) -> Result<(), String>`, under any name. Then `Count::update` returns
-`Result<Count, String>`: the closure's result is validated before the kernel stores it, and a
-refusal leaves the previous value in place, so `add` returns a `result<count, string>` in the WIT.
+A state rule is a function marked `#[validate]` with the shape `fn(&self) -> Result<(), String>`.
+`Count::update` checks the candidate before the kernel stores it. Both `Count::read` and
+`Count::update` return `Result<Count, tembra::StateError>`. A refusal leaves the previous value
+in place. The example's `add` maps the error to a string for its WIT `result<count, string>`.
 The same function answers the kernel on a reload, when the new instance is asked whether it
 accepts the value it inherits; a refusal fails the reload and the running revision keeps serving.
 Without the marker, a function named `validate` is ordinary Rust, and a reload still checks that
@@ -61,8 +61,8 @@ records contain `total: s64` and `steps: u32`, including the values used to init
 patch and validate state. Checked metadata associates these interfaces with the counter service.
 The executor serves the state import itself: the installer requires and grants nothing.
 The generated code may reuse a snapshot while the kernel's object identity and revision match,
-then send only changed fields. A stale or cancelled update returns the retained state without
-rerunning the mutation closure. The kernel remains responsible for adoption and notification.
+then send only changed fields. A stale update returns the retained state. Cancellation returns
+`StateError::Cancelled`. The update closure runs at most once.
 
 ## Build
 
@@ -114,16 +114,14 @@ refuses, with the running revision kept.
 
 ## Limits
 
-A state belongs to one service object and is reached only by that service's methods: a call runs
-on one object, and the kernel refuses an update from any other context. The Orb's root is not an
-object, so a hook contribution has no kernel state; a root resource is what it can use, see
-[the hook contribution example](../rust-orb-hook-contribution/README.md#why-the-counts-are-a-resource-not-a-state). The
-state schema follows WIT field and case names, even if the author's Serde attributes use other
-names, flatten records or tag enums differently. The root must be a data-only record; supported
-fields include WIT scalars, records, variants, lists, options, results and tuples. Resource-containing or
-recursive state, opaque JSON, unsupported external types and containers, and 128-bit integers
-are rejected at compile time. Nested options are outside the portable profile. Floating-point
-values must be finite; stored negative zero becomes positive zero.
+This component accesses state from the methods of the owning service. A native Orb can also
+initialize state from create inputs and update it from a task of the owning object. See
+[native state declarations](../../docs/state.md#declare-wit-state-natively). A hook contribution
+can use a [root resource](../rust-orb-hook-contribution/README.md#why-the-counts-are-a-resource-not-a-state).
+The state schema follows WIT field and case names. The root must be a data-only record. It can
+contain records, variants, enums and flags from imports, and other
+[supported state fields](../../crates/orb-macro/README.md#kernel-managed-state). State floats
+must be finite. Stored negative zero becomes positive zero.
 
 A reload checks the structural schema and version before decoding and validating retained
 state. Changing a field type or name is refused, even if the old and new values could have the

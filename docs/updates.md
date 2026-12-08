@@ -32,9 +32,14 @@ Start replacement outside a root that uses an affected scope.
 Otherwise, replacement can wait for the root that is waiting for it.
 A preparation deadline aborts an unfinished replacement.
 
-Increase the state version when the stored shape changes.
-Provide `migrate(previous, previousVersion)` in the state's options.
-Migration and validation finish before the new state is adopted.
+For dynamic SDK state, increase the state version when the stored shape changes and provide
+`migrate(previous, previousVersion)` in the state's options. Migration and validation finish
+before the new state is adopted.
+
+WIT state reload keeps the retained value when the structural schema and state version match
+and validation succeeds. Replace the object or migrate its persisted data explicitly when the
+shape changes. See [state handles and reload](state.md#state-handles-and-reload) and
+[migration from 0.10.1](state.md#migrate-from-0101).
 
 ## Resource reuse and recovery
 

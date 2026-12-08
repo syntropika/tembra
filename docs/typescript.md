@@ -253,6 +253,11 @@ Ordinary WIT exports become services named `<orb>::<package>/<interface>@<versio
 string form of `host.get`. Kebab-case WIT names stay kebab-case on the reference, for example
 `reference["resource-value"]()`.
 
+The [generated client](tooling.md#typed-clients-for-host-applications) exposes a
+`StatefulReference<State>` for a service with WIT state. A stateless service exposes
+`ReferenceBase` and has no `state` property. A generic observer can use
+`"state" in client.reference` before subscribing. See [reading WIT state](state.md#update-typescript-consumers).
+
 WIT `u64` and `s64` arguments and results use `bigint`, even for `0n` and `1n`.
 Tembra preserves their full range across Orb calls, including nested records, lists, options,
 variants and results. A JavaScript `number` or numeric `string` in a 64-bit position is refused;

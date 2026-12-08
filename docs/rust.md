@@ -641,7 +641,9 @@ subscription callback.
 ## Reactive state and deadlines
 
 `State::readable` exposes immutable snapshots to the state owner.
-`Reference::state::<Value>` observes a service's WIT state.
+`Reference::state::<T>()` observes a service's WIT state as a `Readable<T>`, where `T: WitState`.
+It reads from native and compiled providers. A Rust type that matches the stored value can
+read the same `Rc<T>`. Other Rust types decode the canonical WIT value through `WitState`.
 `Readable::select` caches projections and uses `PartialEq` to retain equal results.
 `subscribe` delivers the current value immediately and returns an `Observation` that
 detaches on drop. A reference-bound view becomes invalid and all its observations stop
@@ -651,27 +653,29 @@ The observer handle must be retained for as long as observation is desired.
 Generated Rust `#[state]` declarations use a per-service WIT schema for initialization,
 reads, updates and reload validation. They need `Default`, but do not require author
 `Serialize`, `Deserialize`, `Clone` or `PartialEq` implementations. Serde attributes such as
-`rename`, `flatten` and enum tagging do not change this schema. Native `Value` snapshots
-contain exact Rust 64-bit integer numbers; JavaScript snapshots and RPC clients receive
+`rename`, `flatten` and enum tagging leave this schema unchanged. Rust snapshots
+preserve exact 64-bit integers. JavaScript snapshots and RPC clients receive
 `bigint` values at the corresponding WIT positions. Numeric strings remain strings, including
 inside nested records and lists. An absent option is `null` in portable snapshots.
 
-The state root must be a data-only record. Its fields can contain supported WIT scalars,
-records, variants, lists, options, results and tuples. Resources, recursive types, opaque JSON,
-unsupported external types and containers, and 128-bit integers are rejected at compile time.
-Nested options remain outside the portable profile. Floating-point state must be finite;
-stored negative zero becomes positive zero.
+The state root must be a struct with named fields. Fields can contain portable scalars,
+strings, lists, options, results, tuples, local records, enums and variants. Records, enums,
+variants and flags from plain, keyed or types-only imports can also be fields. All reachable
+types must carry data only. Use fixed-width integers for counts, lists of pairs for maps,
+and an enum for nested options. See the [complete shape limits](../crates/orb-macro/README.md#kernel-managed-state).
+Floating-point state must be finite. Stored negative zero becomes positive zero.
 
 The kernel checks the object's identity and revision before adopting a candidate. A cancelled
-or stale update returns the authoritative retained snapshot and does not rerun the author's
-mutation closure. The generated guest may cache a snapshot and send changed fields or root-list
-elements. The shared contract checks patch shapes, the author applies its business rule to
-canonical data, and the kernel owns revision checks, adoption and publication.
+update returns an error. A stale plain update returns the retained value. The kernel never
+replays the change function. The generated guest can cache a snapshot and send changed fields
+or root-list elements. The shared contract checks patch shapes and the author checks the
+candidate with its rule.
 
 A reload requires the same structural state schema and version, then decodes and validates the
 retained value again. State schema changes require migrating retained data explicitly.
-See [native state migration](state.md#migrate-a-native-rust-orb) for replacing `Declaration::state`
-with `typed_state` or limiting state access to its implementation with `internal_state`.
+See [native state declarations](state.md#declare-wit-state-natively) for input-based
+initialization, owner task updates and hand-written services. See [migration from 0.10.1](state.md#migrate-from-0101)
+for the changed APIs.
 
 The native host drives kernel clock ticks and keeps one timer for the next deadline,
 including idle/linger expiry. `Host::with_clock` permits a supplied monotonic `Clock`

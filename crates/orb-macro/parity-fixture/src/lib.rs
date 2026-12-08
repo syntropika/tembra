@@ -103,9 +103,8 @@ pub mod parity {
         }
     }
 
-    /// Keeps a book in a state, which the kernel stores as the JSON `serde` writes for it: a list
-    /// of records, an option of a variant with a case of each kind, a 64-bit balance and a record of
-    /// `bool` fields.
+    /// Keeps a WIT state record with entries, an optional variant, a 64-bit balance and flags
+    /// stored as a record of booleans.
     pub mod ledger {
         /// One deposit.
         #[derive(serde::Serialize, serde::Deserialize)]
@@ -194,11 +193,9 @@ pub mod parity {
         }
     }
 
-    /// Keeps a sketch in a state that stays out of the WIT, whose shape is an enum `serde` tags
-    /// inside its own object, `#[serde(tag = "kind")]`: the serde derives are the author's, so the
-    /// helper attribute follows them.
+    /// Keeps a sketch in WIT state independently of the shape its Serde tag specifies.
     pub mod sketching {
-        /// The shape drawn, tagged by `kind`.
+        /// The shape drawn. Serde uses a `kind` tag and WIT uses a variant.
         #[derive(Default, serde::Serialize, serde::Deserialize)]
         #[serde(tag = "kind")]
         pub enum Shape {
