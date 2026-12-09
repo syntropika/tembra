@@ -1813,8 +1813,10 @@ struct Analysis {
     compared: BTreeSet<String>,
     /// The module types that enter the WIT, with their definitions.
     shapes: Vec<Shape>,
-    /// The interface defining each type that enters the WIT, by the type's name.
+    /// The first service or hook interface that uses each type by name.
     placement: BTreeMap<String, Ident>,
+    /// Data-only WIT interfaces that own the types shared by state and services.
+    state_types: BTreeMap<String, String>,
     /// The types that enter the WIT and stay the author's, in `tree`, converted to and from the
     /// bindings' types at the boundary: every enum with a case with named fields and every type
     /// holding one, free JSON or a newtype, by name, each with the bindings' name of its type.
@@ -2645,7 +2647,7 @@ fn analyze(options: Options, mut module: ItemMod) -> syn::Result<Analysis> {
 
     // Only the types a service method, a resource or a hook uses, directly or through another
     // type, enter the WIT; the others go back to their modules as ordinary Rust, with the derives
-    // the author writes. States have their own scoped graphs, copied into imported interfaces.
+    // the author writes. States resolve their own graphs and reuse the WIT definitions they reach.
     let mut unreached: Vec<Candidate> = Vec::new();
     let state_schemas = wit_state::analyze(&states, &candidates, &consumed_modules)?;
     let shapes = reachable(
@@ -2711,6 +2713,22 @@ fn analyze(options: Options, mut module: ItemMod) -> syn::Result<Analysis> {
             ));
         }
     }
+    for schema in &state_schemas {
+        for name in [schema.binding_name(), schema.init_name()] {
+            if interface_names
+                .insert(name.clone(), schema.service())
+                .is_some()
+            {
+                return Err(syn::Error::new(
+                    schema.service().span(),
+                    format!(
+                        "the generated state interface `{name}` shares its name with another interface; rename the conflicting service or hook"
+                    ),
+                ));
+            }
+        }
+    }
+    let state_types = wit_state::shared(&state_schemas, &shapes, &placement, &mut interface_names)?;
     // The view of each interface imported by key, derived from the interface's WIT: its module
     // re-exports the types the view uses, which a derived signature names.
     let views = keyed::views(&options.keyed, parsed.dir(), &world, &interface_names)?;
@@ -2726,12 +2744,14 @@ fn analyze(options: Options, mut module: ItemMod) -> syn::Result<Analysis> {
         declared: &declared,
         shapes: &shapes,
         placement: &placement,
+        shared: &state_types,
         states: &states,
         unreached: &unreached,
     })?;
     let mut state_schemas = state_schemas;
     for schema in &mut state_schemas {
         schema.define_consumed(&foreign.state_types, &parsed)?;
+        schema.resolve_names(&shapes, &state_types, &modules)?;
     }
     for candidate in unreached {
         tree.at(candidate.scope).items.push(candidate.item);
@@ -2949,6 +2969,7 @@ fn analyze(options: Options, mut module: ItemMod) -> syn::Result<Analysis> {
         wit::Items {
             shapes: &shapes,
             placement: &placement,
+            shared: &state_types,
             services: &services,
             resources: &wit_resources,
             declared: &declared,
@@ -3034,6 +3055,7 @@ fn analyze(options: Options, mut module: ItemMod) -> syn::Result<Analysis> {
         compared: foreign.compared,
         shapes,
         placement,
+        state_types,
         converted,
         newtypes,
         wit,
@@ -3117,7 +3139,7 @@ fn component(
         (&ns_ident, &name_ident),
         &mut tree,
         (modules, consumed_modules),
-        (&hook_shapes, defining.as_ref()),
+        (&hook_shapes, defining.as_ref(), &analysis.state_types),
     );
     // A newtype the WIT spells as its field crosses as that field, through the trait `NEWTYPE`,
     // implemented next to it, where the field is visible. With a derived hook, whose types the
@@ -3533,8 +3555,7 @@ fn component(
             quote! { path: #dir, }
         },
     );
-    // A state's patch compares its fields: its copied records and variants, and the consumed
-    // ones it reaches, take `PartialEq`, each selected by its full name.
+    // A state's patch compares the WIT records and variants it reaches, selected by full name.
     let state_attributes = compared
         .iter()
         .cloned()
@@ -3544,6 +3565,8 @@ fn component(
                 .iter()
                 .flat_map(|schema| schema.attributes(package)),
         )
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .map(|name| {
             let name = LitStr::new(&name, Span::call_site());
             quote! {#name: [#[derive(PartialEq)]]}
@@ -6214,9 +6237,8 @@ fn keep_converted(shapes: &[Shape], converted: &BTreeMap<String, Ident>, tree: &
 /// converts, inside lists, options, results and tuples too, a newtype `consumed` reads through
 /// its trait, and an own resource of `resources`, by the author's name of the struct, through its
 /// handle type. The bindings name a field or a case from its WIT name, so each side keeps its own
-/// names. A type a derived hook's input reaches, of `hook_shapes`, has a second copy in the
-/// bindings, the import's of the hook that defines it, `defining`, which it converts to and from
-/// the same way.
+/// names. A type defined in a derived hook has its own import binding. A type defined in a
+/// data-only interface has one binding for the import and export sides.
 fn converted_conversions(
     shapes: &[Shape],
     converted: &BTreeMap<String, Ident>,
@@ -6224,7 +6246,11 @@ fn converted_conversions(
     (ns, package): (&Ident, &Ident),
     tree: &mut Module,
     (modules, consumed): (&[Vec<Ident>], &foreign::Modules),
-    (hook_shapes, defining): (&BTreeSet<String>, Option<&[Ident; 3]>),
+    (hook_shapes, defining, state_types): (
+        &BTreeSet<String>,
+        Option<&[Ident; 3]>,
+        &BTreeMap<String, String>,
+    ),
 ) {
     for shape in shapes
         .iter()
@@ -6237,7 +6263,7 @@ fn converted_conversions(
         let interface = rust_ident(&wit::kebab(&placement[&name]));
         let export = quote! { #root exports::#ns::#package::#interface };
         let import = defining
-            .filter(|_| hook_shapes.contains(&name))
+            .filter(|_| hook_shapes.contains(&name) && !state_types.contains_key(&name))
             .map(|defining| import_module(depth, defining));
         let generated = &converted[&name];
         let sides = std::iter::once((export, false)).chain(import.map(|import| (import, true)));

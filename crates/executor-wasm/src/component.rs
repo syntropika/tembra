@@ -418,9 +418,9 @@ mod state_tests {
     fn checked_typed_roles_classify_arbitrary_interface_names() {
         let source = r#"package example:typed@1.0.0;
             interface storage {
-                record value { total: u64 }
+                record counter-state { total: u64 }
                 record cursor { owner: u64, revision: u64 }
-                record snapshot { cursor: cursor, value: value }
+                record snapshot { cursor: cursor, value: counter-state }
                 variant change { keep, set(u64) }
                 record patch { total: change }
                 variant commit { stored(cursor), retained(snapshot) }
@@ -431,10 +431,10 @@ mod state_tests {
                 apply: func(expected: cursor, change: patch) -> result<commit, refusal>;
             }
             interface lifecycle {
-                use storage.{value};
+                use storage.{counter-state};
                 variant initial-refusal { value(string), rule(string) }
-                initial: func() -> result<value, initial-refusal>;
-                validate: func(value: value) -> result<_, string>;
+                initial: func() -> result<counter-state, initial-refusal>;
+                validate: func(value: counter-state) -> result<_, string>;
             }
             interface counter { total: func() -> u64; }
             world orb { import storage; export lifecycle; export counter; }

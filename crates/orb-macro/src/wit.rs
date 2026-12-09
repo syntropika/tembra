@@ -136,6 +136,7 @@ fn claim_params(function: &str, params: &[(Ident, Type, String)]) -> syn::Result
 pub(crate) struct Items<'a> {
     pub shapes: &'a [Shape],
     pub placement: &'a BTreeMap<String, Ident>,
+    pub shared: &'a BTreeMap<String, String>,
     pub services: &'a [Service],
     pub resources: &'a [WitResource],
     pub declared: &'a [Declared],
@@ -279,6 +280,7 @@ pub(crate) fn render<'a>(
     let Items {
         shapes,
         placement,
+        shared,
         services,
         resources,
         declared,
@@ -430,6 +432,7 @@ pub(crate) fn render<'a>(
             .all(|(from, _)| interfaces[..at].iter().any(|earlier| earlier.name == *from))
     }));
     let mut wit = format!("package {package};\n");
+    render_shared(&mut wit, shapes, shared, foreign);
     for interface in &interfaces {
         wit.push('\n');
         for doc in interface.docs {
@@ -447,8 +450,28 @@ pub(crate) fn render<'a>(
         for used in foreign.get(&interface.name).into_iter().flatten() {
             wit.push_str(&used.text());
         }
+        let mut aliases = Vec::new();
         for shape in &interface.defined {
-            wit.push_str(&shape.wit);
+            if shared.contains_key(&shape.ident.to_string()) {
+                aliases.push(escaped(&kebab(&shape.ident)));
+                if let ShapeKind::Variant(cases) = &shape.kind {
+                    aliases.extend(
+                        cases
+                            .iter()
+                            .filter(|(_, payload)| matches!(payload, Payload::Named(_)))
+                            .map(|(case, _)| escaped(&case_record(&shape.ident, case))),
+                    );
+                }
+            } else {
+                wit.push_str(&shape.wit);
+            }
+        }
+        if !aliases.is_empty() {
+            wit.push_str(&format!(
+                "  use {}-types.{{{}}};\n",
+                interface.name,
+                aliases.join(", "),
+            ));
         }
         if let Some(hook) = derived_hooks
             .iter()
@@ -529,6 +552,45 @@ pub(crate) fn render<'a>(
     }
     wit.push_str("}\n");
     Ok(wit)
+}
+
+/// Share state data with exported interfaces without importing their functions.
+fn render_shared(
+    wit: &mut String,
+    shapes: &[Shape],
+    shared: &BTreeMap<String, String>,
+    foreign: &BTreeMap<String, Vec<Foreign>>,
+) {
+    let mut interfaces = BTreeMap::<&str, Vec<&Shape>>::new();
+    for shape in shapes {
+        if let Some(owner) = shared.get(&shape.ident.to_string()) {
+            interfaces.entry(owner).or_default().push(shape);
+        }
+    }
+    for (owner, definitions) in interfaces {
+        wit.push_str(&format!("\ninterface {owner} {{\n"));
+        let mut uses = BTreeMap::<&str, BTreeSet<String>>::new();
+        for shape in &definitions {
+            for (ident, _) in &shape.references {
+                if let Some(from) = shared.get(&ident.to_string())
+                    && from != owner
+                {
+                    uses.entry(from).or_default().insert(escaped(&kebab(ident)));
+                }
+            }
+        }
+        for (from, names) in uses {
+            let names = names.into_iter().collect::<Vec<_>>().join(", ");
+            wit.push_str(&format!("  use {from}.{{{names}}};\n"));
+        }
+        for used in foreign.get(owner).into_iter().flatten() {
+            wit.push_str(&used.text());
+        }
+        for shape in definitions {
+            wit.push_str(&shape.wit);
+        }
+        wit.push_str("}\n");
+    }
 }
 
 /// One function of an interface or a resource, with its `///` lines, at the given indentation.
@@ -2219,7 +2281,7 @@ pub(crate) fn enumeration(
                 ));
             }
             Fields::Named(fields) if !fields.named.is_empty() => {
-                let record = case_record(&item.ident, &variant.ident);
+                let record = escaped(&case_record(&item.ident, &variant.ident));
                 records.push_str(&format!("  record {record} {{\n"));
                 let mut named = Vec::new();
                 for field in &fields.named {

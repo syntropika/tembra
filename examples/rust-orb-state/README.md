@@ -56,9 +56,11 @@ accepts the value it inherits; a refusal fails the reload and the running revisi
 Without the marker, a function named `validate` is ordinary Rust, and a reload still checks that
 the inherited value reads as a `Count`.
 
-The generated world imports a wit state interface and exports its typed initializer. Their
-records contain `total: s64` and `steps: u32`, including the values used to initialize, read,
-patch and validate state. Checked metadata associates these interfaces with the counter service.
+The generated world imports a WIT state interface and exports its typed initializer.
+The `counter-types` interface defines `count` once. The service and its state import both use that
+record, which contains `total: s64` and `steps: u32`. The generated TypeScript client uses `Count`
+for method results and for the state value. Checked metadata associates both state interfaces
+with the counter service.
 The executor serves the state import itself: the installer requires and grants nothing.
 The generated code may reuse a snapshot while the kernel's object identity and revision match,
 then send only changed fields. A stale update returns the retained state. Cancellation returns

@@ -24,6 +24,20 @@ pub mod archive {
         use alloc::string::{String, ToString};
         use alloc::vec::Vec;
 
+        /// The author's cursor, also named like a helper in the state protocol.
+        #[derive(Default)]
+        pub struct Cursor {
+            pub revision: u64,
+        }
+
+        /// A status shared by the public service and state.
+        #[derive(Default)]
+        pub enum WatchStatus {
+            #[default]
+            Starting,
+            Watching { revision: u64 },
+        }
+
         /// The last entry, its marks and its access, which the kernel keeps.
         #[state]
         #[derive(Default)]
@@ -31,6 +45,8 @@ pub mod archive {
             pub last: Option<entries::Entry>,
             pub marks: Vec<entries::Mark>,
             pub access: Option<entries::Access>,
+            pub cursor: Cursor,
+            pub status: WatchStatus,
         }
 
         /// Keeps the entries of a shelf.
@@ -48,6 +64,10 @@ pub mod archive {
                     });
                     kept.marks.push(entries::Mark::Fresh);
                     kept.access = Some(entries::Access::READ);
+                    kept.cursor.revision += 1;
+                    kept.status = WatchStatus::Watching {
+                        revision: kept.cursor.revision,
+                    };
                 })
                 .and_then(|()| Kept::read())
                 .map(|kept| kept.marks.len() as u32)
@@ -72,6 +92,13 @@ pub mod archive {
             pub fn last() -> Result<Option<entries::Entry>, String> {
                 Kept::read()
                     .map(|kept| kept.last)
+                    .map_err(|error| error.to_string())
+            }
+
+            /// Return the public status stored in the state.
+            pub fn last_status() -> Result<WatchStatus, String> {
+                Kept::read()
+                    .map(|kept| kept.status)
                     .map_err(|error| error.to_string())
             }
 
@@ -132,6 +159,8 @@ mod tests {
                 "last": {"label": "atlas", "amount": 3, "place": {"tag": "lent", "val": "bob"}},
                 "marks": ["fresh", "kept"],
                 "access": {"read": true, "write": true},
+                "cursor": {"revision": 1},
+                "status": {"tag": "watching", "val": {"revision": 1}},
             })
         );
         assert_eq!(

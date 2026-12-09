@@ -31,6 +31,7 @@ pub(crate) fn analyze(
                 nodes: builder.nodes,
                 consumed: builder.consumed,
                 service: state.service.clone().expect("resolved state owner"),
+                names: Default::default(),
             })
         })
         .collect()
@@ -67,6 +68,7 @@ impl Builder<'_> {
             .find(|candidate| candidate.ident == *ident && candidate.scope == scope)
             .ok_or_else(|| unsupported(ident.span(), &ident.to_string()))?;
         crate::unconditional(&candidate.item)?;
+        crate::wit_named(&candidate.item)?;
         let shape = candidate.translate(self.modules)?;
 
         let id = self.nodes.len();
@@ -76,6 +78,7 @@ impl Builder<'_> {
             ident: ident.clone(),
             scope,
             kind: NodeKind::Record(Vec::new()),
+            owner: None,
         });
 
         let kind = match shape.kind {

@@ -44,7 +44,8 @@ The `impl` must provide every function of the interface, with its parameter and 
 missing or extra `pub fn` is a compile error, and a wrong type fails to compile at the bridge.
 
 The service exports the shared interface. The generated contract also contains the local typed
-state interfaces, which the world imports and exports:
+state interfaces. The state import defines the Rust-only types `entries` and `stored-entry`
+under their own names. The world imports it and exports the typed initializer:
 
 ```wit
 package example:keeper@1.0.0;

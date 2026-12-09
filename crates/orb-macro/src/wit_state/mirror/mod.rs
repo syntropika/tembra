@@ -60,11 +60,19 @@ impl Conversion<'_> {
         let depth = self.modules[node.scope].len();
         let root = crate::supers(depth);
         let bindings = crate::import_module(depth, imported);
-        let mirror = Schema::mirror(id);
+        let mirror = self.schema.mirror(id);
+        let payloads = node.owner.as_ref().map_or_else(
+            || bindings.clone(),
+            |owner| {
+                let [ns, package, _] = imported;
+                let interface = crate::rust_ident(owner);
+                quote! { #root #ns::#package::#interface }
+            },
+        );
         let method = &self.method;
         let decode = &self.decode;
-        let encoded = self.encode_node(&node.kind, node.scope, &bindings, &mirror);
-        let decoded = self.decode_node(&node.kind, node.scope, &bindings, &mirror);
+        let encoded = self.encode_node(id, node, (&bindings, &payloads), &mirror);
+        let decoded = self.decode_node(node, &bindings, &mirror);
         let root_wrappers = (id == 0).then(|| {
             quote! {
                 /// Encode this state as a finite, normalized guest mirror.

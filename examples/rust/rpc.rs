@@ -38,7 +38,7 @@ const METHODS: [&str; 7] = [
     "oversize",
 ];
 
-/// The WIT state record `value` of `example:rpc/state-counter`. Serde writes its canonical form:
+/// The WIT state record `counter` of `example:rpc/state-counter`. Serde writes its canonical form:
 /// exact integers and the WIT field names in lower camel case.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

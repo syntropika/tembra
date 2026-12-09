@@ -100,7 +100,7 @@ impl PreparedContract {
             .collect()
     }
 
-    /// Check one complete state ABI, comparing independently copied types structurally.
+    /// Check one complete state ABI by comparing value types structurally.
     fn state_binding(&self, role: &StateRole) -> Result<StateBinding, Error> {
         let import = self.state_interface(&role.binding, false)?;
         let init = self.state_interface(&role.init, true)?;

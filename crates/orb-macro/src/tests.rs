@@ -607,7 +607,7 @@ fn a_validated_state_declares_so_and_updates_fallibly() {
     for expected in [
         "add: func(by: s64) -> result<count, string>;",
         "interface state-counter-init",
-        "validate: func(value: value) -> result<_, string>;",
+        "validate: func(value: count) -> result<_, string>;",
     ] {
         assert!(text.contains(expected), "{expected}\n{text}");
     }
@@ -3839,11 +3839,11 @@ fn a_state_enters_the_wit_only_when_a_method_mentions_it() {
         wit(&module)
     );
     assert!(
-        wit(&module).contains("record value {\n    total: s64,"),
+        wit(&module).contains("record balance {\n    total: s64,"),
         "{}",
         wit(&module)
     );
-    assert!(!wit(&module).contains("record balance"), "{}", wit(&module));
+    assert_eq!(wit(&module).matches("record balance").count(), 1);
     let generated = tokens(&module);
     assert!(
         generated.contains("pub struct Balance { pub total : i64 }"),
@@ -10211,7 +10211,7 @@ fn wit_state_has_explicit_optional_and_sparse_list_changes() {
         "read: func() -> result<snapshot, refusal>;",
         "apply: func(expected: cursor, change: patch) -> result<commit, refusal>;",
         "variant initial-refusal { value(string), rule(string) }",
-        "initial: func() -> result<value, initial-refusal>;",
+        "initial: func() -> result<count, initial-refusal>;",
     ] {
         assert!(text.contains(expected), "{expected}\n{text}");
     }
@@ -10247,7 +10247,7 @@ fn serde_attributes_do_not_define_the_state_schema() {
     );
     let text = wit(&module);
     assert!(text.contains("total-amount: u64"), "{text}");
-    assert!(text.contains("detail: state-type-1"), "{text}");
+    assert!(text.contains("detail: detail"), "{text}");
     assert!(text.contains("serial-number: u64"), "{text}");
     assert!(!text.contains("unrelated"), "{text}");
     let generated = tokens(&module);
@@ -10410,4 +10410,52 @@ fn wit_state_without_a_rule_omits_validation_copies() {
         !before_apply.contains("__tembra_state_guest_validate"),
         "{before_apply}"
     );
+}
+
+/// A root record returned by its service has one WIT definition and one TypeScript declaration.
+#[test]
+fn the_client_uses_the_service_type_for_its_root_state() {
+    let source = resolved(&expanded(
+        "example:git@1.0.0",
+        "mod git {
+            pub mod checkout {
+                pub enum WatchStatus { Starting, Watching, Unavailable }
+                #[state]
+                pub struct Notice { pub revision: u64, pub status: WatchStatus }
+                #[service] pub struct Checkout;
+                impl Checkout { pub fn last_notice() -> Notice { todo!() } }
+            }
+        }",
+    ));
+    for expected in [
+        "interface state-checkout {\n  use checkout-types.{notice, watch-status};",
+        "record snapshot { cursor: cursor, value: notice }",
+        "variant status-change { keep, set(watch-status) }",
+        "initial: func() -> result<notice, initial-refusal>;",
+    ] {
+        assert!(source.contains(expected), "{expected}\n{source}");
+    }
+    assert_eq!(source.matches("record notice {").count(), 1);
+    assert_eq!(source.matches("enum watch-status {").count(), 1);
+    let out = std::env::temp_dir().join(format!("tembra-root-state-client-{}", std::process::id()));
+    let contract = tembra_contracts::Contract::from_source("git.wit", &source, None).unwrap();
+    let files = contract.write_typescript_clients(&out, "git.wit").unwrap();
+    let [client] = files.as_slice() else {
+        panic!("{files:?}")
+    };
+    let client = std::fs::read_to_string(client).unwrap();
+    let declarations: Vec<_> = client
+        .lines()
+        .filter(|line| line.starts_with("export type "))
+        .collect();
+    assert_eq!(
+        declarations,
+        [
+            "export type Notice = { revision: bigint; status: WatchStatus };",
+            r#"export type WatchStatus = "starting" | "watching" | "unavailable";"#,
+        ]
+    );
+    assert!(client.contains("readonly reference: StatefulReference<Notice>;"));
+    assert!(client.contains("lastNotice(context?: Context): Promise<Notice>;"));
+    std::fs::remove_dir_all(out).unwrap();
 }

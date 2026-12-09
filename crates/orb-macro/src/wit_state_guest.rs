@@ -1,7 +1,6 @@
 //! Revision-checked guest mirrors and typed root-field patches.
 
 use crate::{State, from_root, hook_path, import_module, supers, wit_state};
-use heck::ToUpperCamelCase;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::Ident;
@@ -25,6 +24,11 @@ pub(crate) fn code(
     let author = from_root(&modules[state.scope], &state.ident);
     let ident = &state.ident;
     let mirror = schema.root_mirror();
+    let snapshot = crate::type_ident(schema.helper("snapshot"));
+    let patch = crate::type_ident(schema.helper("patch"));
+    let commit = crate::type_ident(schema.helper("commit"));
+    let refusal = crate::type_ident(schema.helper("refusal"));
+    let initial_refusal = crate::type_ident(schema.initial_refusal());
     let validate = state
         .validator
         .as_ref()
@@ -33,7 +37,7 @@ pub(crate) fn code(
         quote! {
             #author::__tembra_state_from_mirror(proposed.clone())
                 .__tembra_state_guest_validate()
-                .map_err(exports::#init_ns::#init_package::#init_interface::InitialRefusal::Rule)?;
+                .map_err(exports::#init_ns::#init_package::#init_interface::#initial_refusal::Rule)?;
         }
     });
     let update_validation = state.validator.as_ref().map(|_| {
@@ -65,9 +69,9 @@ pub(crate) fn code(
         let ident = &field.ident;
         let spelling = crate::wit::kebab(ident);
         let field_name = crate::rust_ident(&spelling);
-        let change = format_ident!("{}Change", spelling.to_upper_camel_case());
+        let change = crate::type_ident(schema.helper(&format!("{spelling}-change")));
         if matches!(&field.ty, wit_state::Ty::List(_)) {
-            let entry = format_ident!("{}Entry", spelling.to_upper_camel_case());
+            let entry = crate::type_ident(schema.helper(&format!("{spelling}-entry")));
             quote! {
                 #field_name: if base.value.#field_name == proposed.#field_name {
                     bindings::#change::Keep
@@ -124,7 +128,7 @@ pub(crate) fn code(
                 use ::core::cell::RefCell;
 
                 /// One generated mirror, replaced when another object or revision is current.
-                struct Slot(RefCell<::core::option::Option<bindings::Snapshot>>);
+                struct Slot(RefCell<::core::option::Option<bindings::#snapshot>>);
 
                 // SAFETY: components execute one export at a time on one thread. RefCell
                 // checks reentrant access, and no borrow is held across a kernel import.
@@ -133,11 +137,11 @@ pub(crate) fn code(
                 static CACHE: Slot = Slot(RefCell::new(::core::option::Option::None));
 
                 /// The accessor error of a kernel refusal.
-                pub(crate) fn refused(refusal: bindings::Refusal) -> ::#facade::StateError {
+                pub(crate) fn refused(refusal: bindings::#refusal) -> ::#facade::StateError {
                     match refusal {
-                        bindings::Refusal::Outside => ::#facade::StateError::Outside,
-                        bindings::Refusal::Cancelled => ::#facade::StateError::Cancelled,
-                        bindings::Refusal::Unavailable(error) => {
+                        bindings::#refusal::Outside => ::#facade::StateError::Outside,
+                        bindings::#refusal::Cancelled => ::#facade::StateError::Cancelled,
+                        bindings::#refusal::Unavailable(error) => {
                             ::#facade::StateError::from_parts(error.code, error.reason, error.message)
                         }
                     }
@@ -145,11 +149,11 @@ pub(crate) fn code(
 
                 /// Read the current object snapshot, reusing only an acknowledged mirror.
                 pub(crate) fn snapshot(allow_cancelled: bool)
-                    -> ::core::result::Result<bindings::Snapshot, ::#facade::StateError>
+                    -> ::core::result::Result<bindings::#snapshot, ::#facade::StateError>
                 {
                     let cursor = match bindings::current() {
                         ::core::result::Result::Ok(cursor) => cursor,
-                        ::core::result::Result::Err(bindings::Refusal::Cancelled)
+                        ::core::result::Result::Err(bindings::#refusal::Cancelled)
                             if allow_cancelled =>
                         {
                             return bindings::read().map_err(refused);
@@ -178,7 +182,7 @@ pub(crate) fn code(
                 }
 
                 /// Keep only a snapshot acknowledged by the authoritative host.
-                pub(crate) fn remember(snapshot: bindings::Snapshot) {
+                pub(crate) fn remember(snapshot: bindings::#snapshot) {
                     if let ::core::result::Result::Ok(mut cache) = CACHE.0.try_borrow_mut() {
                         *cache = ::core::option::Option::Some(snapshot);
                     }
@@ -189,12 +193,12 @@ pub(crate) fn code(
                 /// Encode and validate the author's default as the initial state.
                 fn initial() -> ::core::result::Result<
                     #root_import::#mirror,
-                    exports::#init_ns::#init_package::#init_interface::InitialRefusal,
+                    exports::#init_ns::#init_package::#init_interface::#initial_refusal,
                 > {
                     let value = <#author as ::core::default::Default>::default();
                     let proposed = value
                         .__tembra_state_to_mirror()
-                        .map_err(exports::#init_ns::#init_package::#init_interface::InitialRefusal::Value)?;
+                        .map_err(exports::#init_ns::#init_package::#init_interface::#initial_refusal::Value)?;
                     #initial_validation
                     ::core::result::Result::Ok(proposed)
                 }
@@ -246,7 +250,7 @@ pub(crate) fn code(
                         ::core::result::Result::Ok(proposed)
                     })().map_err(|error| {
                         // Apply checks cancellation for valid candidates. Check refusals here too.
-                        if let ::core::result::Result::Err(bindings::Refusal::Cancelled) =
+                        if let ::core::result::Result::Err(bindings::#refusal::Cancelled) =
                             bindings::current()
                         {
                             ::#facade::StateError::Cancelled
@@ -254,17 +258,17 @@ pub(crate) fn code(
                             error
                         }
                     })?;
-                    let patch = bindings::Patch {
+                    let patch = bindings::#patch {
                         #(#patches)*
                     };
                     let retained = match bindings::apply(base.cursor, #patch_argument) {
-                        ::core::result::Result::Ok(bindings::Commit::Stored(cursor)) => {
-                            bindings::Snapshot {
+                        ::core::result::Result::Ok(bindings::#commit::Stored(cursor)) => {
+                            bindings::#snapshot {
                                 cursor,
                                 value: proposed,
                             }
                         }
-                        ::core::result::Result::Ok(bindings::Commit::Retained(snapshot)) => snapshot,
+                        ::core::result::Result::Ok(bindings::#commit::Retained(snapshot)) => snapshot,
                         ::core::result::Result::Err(refusal) => {
                             return ::core::result::Result::Err(#root #cache::refused(refusal));
                         }

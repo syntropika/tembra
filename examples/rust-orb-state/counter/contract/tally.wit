@@ -1,12 +1,16 @@
 package example:counter@1.0.0;
 
-/// A counter. The module has one service, so `Count` is the state of its objects.
-interface counter {
+interface counter-types {
   /// The state of one counter object: its total and the number of additions made.
   record count {
     total: s64,
     steps: u32,
   }
+}
+
+/// A counter. The module has one service, so `Count` is the state of its objects.
+interface counter {
+  use counter-types.{count};
   /// Add `by` to the count and return the new count, or the refusal when the total would
   /// go below zero; the kernel then keeps the previous count.
   add: func(by: s64) -> result<count, string>;
@@ -15,12 +19,9 @@ interface counter {
 }
 
 interface state-counter {
-  record value {
-    total: s64,
-    steps: u32,
-  }
+  use counter-types.{count};
   record cursor { owner: u64, revision: u64 }
-  record snapshot { cursor: cursor, value: value }
+  record snapshot { cursor: cursor, value: count }
   variant total-change { keep, set(s64) }
   variant steps-change { keep, set(u32) }
   record patch {
@@ -35,10 +36,10 @@ interface state-counter {
   apply: func(expected: cursor, change: patch) -> result<commit, refusal>;
 }
 interface state-counter-init {
-  use state-counter.{value};
+  use state-counter.{count};
   variant initial-refusal { value(string), rule(string) }
-  initial: func() -> result<value, initial-refusal>;
-  validate: func(value: value) -> result<_, string>;
+  initial: func() -> result<count, initial-refusal>;
+  validate: func(value: count) -> result<_, string>;
 }
 
 /// @tembra-state example:counter/counter@1.0.0 {"binding":"example:counter/state-counter@1.0.0","init":"example:counter/state-counter-init@1.0.0","version":1}

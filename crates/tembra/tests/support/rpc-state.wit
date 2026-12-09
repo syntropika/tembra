@@ -6,9 +6,9 @@ interface counter {
 }
 
 interface state-counter {
-  record value { count: s32, started: bool, blob: string, owner-id: u64 }
+  record counter { count: s32, started: bool, blob: string, owner-id: u64 }
   record cursor { owner: u64, revision: u64 }
-  record snapshot { cursor: cursor, value: value }
+  record snapshot { cursor: cursor, value: counter }
   variant count-change { keep, set(s32) }
   variant started-change { keep, set(bool) }
   variant blob-change { keep, set(string) }
@@ -23,10 +23,10 @@ interface state-counter {
 }
 
 interface state-counter-init {
-  use state-counter.{value};
+  use state-counter.{counter};
   variant initial-refusal { value(string), rule(string) }
-  initial: func() -> result<value, initial-refusal>;
-  validate: func(value: value) -> result<_, string>;
+  initial: func() -> result<counter, initial-refusal>;
+  validate: func(value: counter) -> result<_, string>;
 }
 
 /// @tembra-state example:rpc/counter@1.0.0 {"binding":"example:rpc/state-counter@1.0.0","init":"example:rpc/state-counter-init@1.0.0","version":1}

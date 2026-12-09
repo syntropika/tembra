@@ -281,17 +281,17 @@ test(
       const file = path.join(root, "example-counter-counter.ts");
       expect(files).toEqual([file]);
       const generated = await readFile(file, "utf8");
-      expect(generated).toContain("readonly reference: StatefulReference<Value>;");
-      expect(generated).toContain("witClient<Value>(reference, schema)");
+      expect(generated).toContain("readonly reference: StatefulReference<Count>;");
+      expect(generated).toContain("witClient<Count>(reference, schema)");
       const site = path.join(root, "site.ts");
       await writeFile(
         site,
         `
 import type { StatefulReference } from "@syntropika/tembra-sdk";
-import { get, type Value } from "./example-counter-counter.ts";
+import { get, type Count } from "./example-counter-counter.ts";
 export async function consume(scope: Parameters<typeof get>[0]) {
   const counter = await get(scope, { orb: "calculator", key: "main" });
-  const reference: StatefulReference<Value> = counter.reference;
+  const reference: StatefulReference<Count> = counter.reference;
   const total: bigint = reference.state.value.total;
   return { total, steps: reference.state.select(state => state.steps) };
 }

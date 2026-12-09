@@ -21,11 +21,11 @@ interface passing {
 }
 
 interface state-pinned {
-  record value {
+  record balance {
     total: s64,
   }
   record cursor { owner: u64, revision: u64 }
-  record snapshot { cursor: cursor, value: value }
+  record snapshot { cursor: cursor, value: balance }
   variant total-change { keep, set(s64) }
   record patch {
     total: total-change,
@@ -38,18 +38,18 @@ interface state-pinned {
   apply: func(expected: cursor, change: patch) -> result<commit, refusal>;
 }
 interface state-pinned-init {
-  use state-pinned.{value};
+  use state-pinned.{balance};
   variant initial-refusal { value(string), rule(string) }
-  initial: func() -> result<value, initial-refusal>;
-  validate: func(value: value) -> result<_, string>;
+  initial: func() -> result<balance, initial-refusal>;
+  validate: func(value: balance) -> result<_, string>;
 }
 
 interface state-lingering {
-  record value {
+  record balance {
     total: s64,
   }
   record cursor { owner: u64, revision: u64 }
-  record snapshot { cursor: cursor, value: value }
+  record snapshot { cursor: cursor, value: balance }
   variant total-change { keep, set(s64) }
   record patch {
     total: total-change,
@@ -62,18 +62,18 @@ interface state-lingering {
   apply: func(expected: cursor, change: patch) -> result<commit, refusal>;
 }
 interface state-lingering-init {
-  use state-lingering.{value};
+  use state-lingering.{balance};
   variant initial-refusal { value(string), rule(string) }
-  initial: func() -> result<value, initial-refusal>;
-  validate: func(value: value) -> result<_, string>;
+  initial: func() -> result<balance, initial-refusal>;
+  validate: func(value: balance) -> result<_, string>;
 }
 
 interface state-passing {
-  record value {
+  record balance {
     total: s64,
   }
   record cursor { owner: u64, revision: u64 }
-  record snapshot { cursor: cursor, value: value }
+  record snapshot { cursor: cursor, value: balance }
   variant total-change { keep, set(s64) }
   record patch {
     total: total-change,
@@ -86,10 +86,10 @@ interface state-passing {
   apply: func(expected: cursor, change: patch) -> result<commit, refusal>;
 }
 interface state-passing-init {
-  use state-passing.{value};
+  use state-passing.{balance};
   variant initial-refusal { value(string), rule(string) }
-  initial: func() -> result<value, initial-refusal>;
-  validate: func(value: value) -> result<_, string>;
+  initial: func() -> result<balance, initial-refusal>;
+  validate: func(value: balance) -> result<_, string>;
 }
 
 /// @tembra-state example:ledger/lingering@1.0.0 {"binding":"example:ledger/state-lingering@1.0.0","init":"example:ledger/state-lingering-init@1.0.0","version":1}

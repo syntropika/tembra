@@ -1091,6 +1091,7 @@ pub(crate) struct Reach<'a> {
     pub declared: &'a [Declared],
     pub shapes: &'a [Shape],
     pub placement: &'a BTreeMap<String, Ident>,
+    pub shared: &'a BTreeMap<String, String>,
     pub states: &'a [State],
     pub unreached: &'a [Candidate],
 }
@@ -1129,6 +1130,7 @@ pub(crate) fn foreign(reach: Reach<'_>) -> syn::Result<Consumption> {
         declared,
         shapes,
         placement,
+        shared,
         states,
         unreached,
     } = reach;
@@ -1274,23 +1276,32 @@ pub(crate) fn foreign(reach: Reach<'_>) -> syn::Result<Consumption> {
         let Some(interface) = checked else {
             continue;
         };
-        let uses = foreign.entry(wit::kebab(interface)).or_default();
-        let index = match uses
-            .iter()
-            .position(|used| used.identity == named.interface.identity)
-        {
-            Some(index) => index,
-            None => {
-                uses.push(Foreign {
-                    identity: named.interface.identity.clone(),
-                    names: Vec::new(),
-                });
-                uses.len() - 1
-            }
+        let shared_owner = match place {
+            Place::Field { shape, .. }
+            | Place::Input {
+                via: Some(shape), ..
+            } => shared.get(&shape.to_string()).cloned(),
+            _ => None,
         };
-        let names = &mut uses[index].names;
-        if !names.iter().any(|(_, known)| *known == named.ident) {
-            names.push((definition.name.clone(), named.ident.clone()));
+        for owner in std::iter::once(wit::kebab(interface)).chain(shared_owner) {
+            let uses = foreign.entry(owner).or_default();
+            let index = match uses
+                .iter()
+                .position(|used| used.identity == named.interface.identity)
+            {
+                Some(index) => index,
+                None => {
+                    uses.push(Foreign {
+                        identity: named.interface.identity.clone(),
+                        names: Vec::new(),
+                    });
+                    uses.len() - 1
+                }
+            };
+            let names = &mut uses[index].names;
+            if !names.iter().any(|(_, known)| *known == named.ident) {
+                names.push((definition.name.clone(), named.ident.clone()));
+            }
         }
     }
     Ok(Consumption {

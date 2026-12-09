@@ -1,7 +1,7 @@
 //! Convert named records and enum cases at their declaring scopes.
 use super::Conversion;
 use crate::wit;
-use crate::wit_state::{Case, NodeKind};
+use crate::wit_state::{Case, Node, NodeKind};
 use heck::ToUpperCamelCase;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -11,12 +11,13 @@ impl Conversion<'_> {
     /// Encode a named definition without cloning its author value.
     pub(super) fn encode_node(
         &self,
-        kind: &NodeKind,
-        scope: usize,
-        bindings: &TokenStream,
+        id: usize,
+        node: &Node,
+        (bindings, payloads): (&TokenStream, &TokenStream),
         mirror: &Ident,
     ) -> TokenStream {
-        match kind {
+        let scope = node.scope;
+        match &node.kind {
             NodeKind::Record(fields) => {
                 let fields = fields.iter().map(|field| {
                     let ident = &field.ident;
@@ -49,11 +50,7 @@ impl Conversion<'_> {
                         }
                         Case::Fields(fields) => {
                             let names = fields.iter().map(|field| &field.ident);
-                            let named = format_ident!(
-                                "{}{}",
-                                mirror,
-                                wit::kebab(case).to_upper_camel_case(),
-                            );
+                            let named = crate::type_ident(&self.schema.case_name(id, case));
                             let values = fields.iter().map(|field| {
                                 let ident = &field.ident;
                                 let key = crate::rust_ident(&wit::kebab(ident));
@@ -62,7 +59,7 @@ impl Conversion<'_> {
                             });
                             quote! {
                                 Self::#case { #(#names,)* } => ::core::result::Result::Ok(
-                                    #bindings::#mirror::#mirror_case(#bindings::#named {
+                                    #bindings::#mirror::#mirror_case(#payloads::#named {
                                         #(#values,)*
                                     }),
                                 )
@@ -82,12 +79,12 @@ impl Conversion<'_> {
     /// Reconstruct a named definition by consuming its guest mirror.
     pub(super) fn decode_node(
         &self,
-        kind: &NodeKind,
-        scope: usize,
+        node: &Node,
         bindings: &TokenStream,
         mirror: &Ident,
     ) -> TokenStream {
-        match kind {
+        let scope = node.scope;
+        match &node.kind {
             NodeKind::Record(fields) => {
                 let fields = fields.iter().map(|field| {
                     let ident = &field.ident;

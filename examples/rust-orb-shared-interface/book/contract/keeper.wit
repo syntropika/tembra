@@ -1,17 +1,17 @@
 package example:keeper@1.0.0;
 
 interface state-keeper {
-  record value {
-    entries: list<state-type-1>,
+  record entries {
+    entries: list<stored-entry>,
   }
-  record state-type-1 {
+  record stored-entry {
     label: string,
     amount: s64,
   }
   record cursor { owner: u64, revision: u64 }
-  record snapshot { cursor: cursor, value: value }
-  record entries-entry { index: u32, value: state-type-1 }
-  variant entries-change { keep, replace(list<state-type-1>), update(list<entries-entry>) }
+  record snapshot { cursor: cursor, value: entries }
+  record entries-entry { index: u32, value: stored-entry }
+  variant entries-change { keep, replace(list<stored-entry>), update(list<entries-entry>) }
   record patch {
     entries: entries-change,
   }
@@ -23,10 +23,10 @@ interface state-keeper {
   apply: func(expected: cursor, change: patch) -> result<commit, refusal>;
 }
 interface state-keeper-init {
-  use state-keeper.{value};
+  use state-keeper.{entries};
   variant initial-refusal { value(string), rule(string) }
-  initial: func() -> result<value, initial-refusal>;
-  validate: func(value: value) -> result<_, string>;
+  initial: func() -> result<entries, initial-refusal>;
+  validate: func(value: entries) -> result<_, string>;
 }
 
 /// @tembra-state example:ledger/book@1.0.0 {"binding":"example:keeper/state-keeper@1.0.0","init":"example:keeper/state-keeper-init@1.0.0","version":1}

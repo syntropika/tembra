@@ -9,6 +9,7 @@ pub(super) struct Types<'a> {
     resources: BTreeMap<u32, String>,
     names: BTreeMap<u32, String>,
     declarations: BTreeMap<String, &'a TypeName<'a>>,
+    definitions: BTreeMap<u32, String>,
     rendered: BTreeMap<u32, String>,
 }
 
@@ -59,12 +60,25 @@ impl<'a> Types<'a> {
             }
             generated.insert(entry.id, name);
         }
+        let mut definitions = BTreeMap::new();
+        for (name, entry) in &declarations {
+            let id = target(contract, entry.id);
+            if names
+                .get(&id)
+                .is_some_and(|source| source.name == entry.name)
+            {
+                definitions.insert(id, name.clone());
+            } else {
+                definitions.entry(id).or_insert_with(|| name.clone());
+            }
+        }
         Ok(Self {
             contract,
             identity,
             resources,
             names: generated,
             declarations,
+            definitions,
             rendered: BTreeMap::new(),
         })
     }
@@ -75,7 +89,11 @@ impl<'a> Types<'a> {
         for (name, entry) in std::mem::take(&mut self.declarations) {
             let id = target(self.contract, entry.id);
             let kind = self.contract.kind(id).as_str();
-            let definition = self.definition(id)?;
+            let definition = if self.definitions[&id] == name {
+                self.definition(id)?
+            } else {
+                self.definitions[&id].clone()
+            };
             text.push_str(&format!(
                 "/** The WIT {kind} `{}`. */\nexport type {name} = {definition};\n\n",
                 entry.name

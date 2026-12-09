@@ -40,6 +40,41 @@ The SDK shares unchanged immutable branches when applying a patch to a snapshot 
 Complete-state size limits still apply. Copying a changed list and validating the candidate can
 take time proportional to the state size.
 
+### Generated type names
+
+The state interface uses the WIT names of its data types. State-only Rust definitions use their
+kebab-case names. A type shared with a derived service or hook is defined once in a data-only
+interface such as `checkout-types`. The service and the state interface both `use` that definition.
+This lets the component import the shared data without importing the service's methods. Data from
+an imported interface keeps its WIT name. The snapshot's `value` field and the initializer refer to
+the state record by name.
+
+```wit
+interface checkout-types {
+  enum watch-status { starting, watching, unavailable }
+  record notice { revision: u64, status: watch-status }
+}
+
+interface checkout {
+  use checkout-types.{notice, watch-status};
+  last-notice: func() -> notice;
+}
+
+// Excerpt from the generated state import.
+interface state-checkout {
+  use checkout-types.{notice, watch-status};
+  record cursor { owner: u64, revision: u64 }
+  record snapshot { cursor: cursor, value: notice }
+  variant status-change { keep, set(watch-status) }
+}
+```
+
+The generated TypeScript client uses `Notice` for both the method result and
+`StatefulReference<Notice>`. If a Rust-only type and a WIT import have the same name, the import
+keeps its name and the Rust-only type takes a module prefix. Other type clashes use defining
+interface or module prefixes. Helpers take a `state-` prefix when their names are taken. The macro
+reports the conflicting names if the qualified spelling is also taken.
+
 ### Declare WIT state natively
 
 In a macro service, call `declaration.state(initial)?` once in `#[create]` to set the initial value.

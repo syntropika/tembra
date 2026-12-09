@@ -1522,7 +1522,7 @@ fn a_state_holds_a_consumed_type_in_any_form() {
         );
         let text = resolved(&module, &dir);
         assert!(
-            text.contains("use example:shop/catalog@1.0.0.{item as state-use-1};"),
+            text.contains("use example:shop/catalog@1.0.0.{item};"),
             "{field}\n{text}"
         );
     }
@@ -1551,11 +1551,11 @@ fn a_state_holds_consumed_data_and_refuses_handles() {
         )
     };
     for (fields, used) in [
-        ("pub all: Vec<catalog::Item>", "item as state-use-1"),
-        ("pub pick: Option<catalog::Pick>", "pick as state-use-1"),
-        ("pub size: Option<catalog::Size>", "size as state-use-1"),
-        ("pub marks: catalog::Marks", "marks as state-use-1"),
-        ("pub rack: Rack", "tagged as state-use-1"),
+        ("pub all: Vec<catalog::Item>", "item"),
+        ("pub pick: Option<catalog::Pick>", "pick"),
+        ("pub size: Option<catalog::Size>", "size"),
+        ("pub marks: catalog::Marks", "marks"),
+        ("pub rack: Rack", "tagged"),
     ] {
         let text = resolved(&expanded(shopping(&dir), &module(fields)), &dir);
         assert!(
@@ -1619,7 +1619,134 @@ fn a_state_holds_a_consumed_type_named_like_one_of_the_module() {
     );
     let text = resolved(&module, &dir);
     assert!(
-        text.contains("use example:shop/catalog@1.0.0.{entry as state-use-1};"),
+        text.contains("use example:shop/catalog@1.0.0.{entry};"),
         "{text}"
     );
+}
+
+/// Shared, state-only and imported names stay visible through both generated contracts.
+#[test]
+fn state_types_keep_their_names_in_wit_and_typescript() {
+    let dir = consumed(
+        "state-type-names",
+        "package example:catalog@1.0.0; interface catalog {
+            record entry { id: u64 }
+            type alternate-entry = entry;
+        }",
+    );
+    let module = expanded(
+        options(
+            "example:git@1.0.0",
+            Some(&dir),
+            &["example:catalog/catalog@1.0.0"],
+        ),
+        "mod git {
+            pub mod local { pub struct Entry { pub label: String } }
+            pub mod checkout {
+                use super::{catalog, local};
+                pub struct Cursor { pub revision: u64 }
+                pub enum WatchStatus { Starting, Watching, Unavailable }
+                pub struct Notice {
+                    pub revision: u64,
+                    pub status: WatchStatus,
+                    pub alternate: Option<catalog::AlternateEntry>,
+                }
+                #[state]
+                pub struct CheckoutState {
+                    pub notice: Notice,
+                    pub cursor: Cursor,
+                    pub previous: Option<catalog::Entry>,
+                    pub tag: Option<local::Entry>,
+                }
+                #[service] pub struct Checkout;
+                impl Checkout { pub fn inspect(entry: catalog::Entry) -> Notice { todo!() } }
+            }
+        }",
+    );
+    let text = resolved(&module, &dir);
+    let state = text.split_once("interface state-checkout {").unwrap().1;
+    let (state, _) = state.split_once("interface state-checkout-init {").unwrap();
+    assert_eq!(
+        state,
+        r#"
+  use checkout-types.{notice, watch-status};
+  use example:catalog/catalog@1.0.0.{alternate-entry, entry};
+  record checkout-state {
+    notice: notice,
+    cursor: cursor,
+    previous: option<entry>,
+    tag: option<local-entry>,
+  }
+  record cursor {
+    revision: u64,
+  }
+  record local-entry {
+    label: string,
+  }
+  record state-cursor { owner: u64, revision: u64 }
+  record snapshot { cursor: state-cursor, value: checkout-state }
+  variant notice-change { keep, set(notice) }
+  variant cursor-change { keep, set(cursor) }
+  variant previous-change { keep, set(option<entry>) }
+  variant tag-change { keep, set(option<local-entry>) }
+  record patch {
+    notice: notice-change,
+    cursor: cursor-change,
+    previous: previous-change,
+    tag: tag-change,
+  }
+  variant commit { stored(state-cursor), retained(snapshot) }
+  record failure { code: string, reason: string, message: string }
+  variant refusal { outside, cancelled, unavailable(failure) }
+  current: func() -> result<state-cursor, refusal>;
+  read: func() -> result<snapshot, refusal>;
+  apply: func(expected: state-cursor, change: patch) -> result<commit, refusal>;
+}
+"#
+    );
+    assert_eq!(text.matches("record notice {").count(), 1);
+    assert_eq!(text.matches("enum watch-status {").count(), 1);
+    assert!(text.contains(
+        "interface checkout-types {\n  use example:catalog/catalog@1.0.0.{alternate-entry};"
+    ));
+    assert!(text.contains("use state-checkout.{checkout-state};"));
+    assert!(text.contains("initial: func() -> result<checkout-state, initial-refusal>;"));
+
+    let contract =
+        tembra_contracts::Contract::from_source_in(&dir, "git.wit", &text, None).unwrap();
+    let files = contract
+        .write_typescript_clients(&dir.join("clients"), "git.wit")
+        .unwrap();
+    let [client] = files.as_slice() else {
+        panic!("{files:?}")
+    };
+    let client = std::fs::read_to_string(client).unwrap();
+    let declarations: Vec<_> = client
+        .lines()
+        .filter(|line| line.starts_with("export type "))
+        .collect();
+    assert_eq!(
+        declarations,
+        [
+            "export type AlternateEntry = Entry;",
+            "export type CheckoutState = { notice: Notice; cursor: Cursor; previous: Entry | null; tag: LocalEntry | null };",
+            "export type Cursor = { revision: bigint };",
+            "export type Entry = { id: bigint };",
+            "export type LocalEntry = { label: string };",
+            "export type Notice = { revision: bigint; status: WatchStatus; alternate: AlternateEntry | null };",
+            r#"export type WatchStatus = "starting" | "watching" | "unavailable";"#,
+        ]
+    );
+    assert!(client.contains("readonly reference: StatefulReference<CheckoutState>;"));
+    let generated = tokens(&module);
+    for obsolete in [
+        "StateType1",
+        "StateUse1",
+        "state-type-1",
+        "state-use-1",
+        "record value",
+    ] {
+        assert!(!generated.contains(obsolete), "{obsolete}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }

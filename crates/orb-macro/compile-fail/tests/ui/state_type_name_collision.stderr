@@ -1,0 +1,5 @@
+error: WIT state interface `state-ledger` cannot name Rust type `left::Entry` as `left-entry`: it also names Rust type `ledger::LeftEntry`; rename one of them
+  --> tests/ui/state_type_name_collision.rs:24:32
+   |
+24 |             pub pending: left::Entry,
+   |                                ^^^^^

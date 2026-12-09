@@ -199,7 +199,7 @@ starts with this explicit freestanding mode.
 | a free `pub fn` with `#[hook("ns:name/hook@version", priority = n)]`                    | `import` and `export` of that hook interface in the world: a contribution                                                                                            |
 | a unit struct with `#[hook("ns:name/hook@version", composition = c)]`                   | `import` and `export` of that hook interface in the world: a declaration                                                                                             |
 | a unit struct with `#[hook(composition = c, input = Type)]`                             | a hook `interface` of the package under the struct's name, its callback `apply` and the types the input reaches, imported and exported by the world: a declaration   |
-| a struct with named fields and `#[state(version = n)]` in a service's module            | a typed `state-<service>` import and `state-<service>-init` export, with independent structural copies of the state types                                            |
+| a struct with named fields and `#[state(version = n)]` in a service's module            | a typed `state-<service>` import and `state-<service>-init` export, with named state data and uses of shared WIT types                                               |
 | a struct with `#[resource(version = n)]` and a function marked `#[open]`                | `import tembra:guest/resources` and `export tembra:guest/resources-init` in the world; in a service's module, `export tembra:guest/service-resources-init` instead   |
 | `#[validate]` on a `fn(&self) -> Result<(), String>` of a `#[state]` struct             | the typed initializer's `validate` callback; the author's rule runs on initialization, updates and reload                                                            |
 | `#[derive(..)]` on a struct or an enum that enters the WIT                              | nothing in the WIT: the type stays the author's, with its derives, attributes and impls as written                                                                   |
@@ -210,7 +210,7 @@ starts with this explicit freestanding mode.
 Nothing is exported by accident. A service is a unit struct marked `#[service]`, in a module of
 its own; the `pub fn` of its `impl` blocks are its methods, private functions stay private. A struct or enum enters the public service WIT only
 when a service method, a WIT resource's function or a hook's input uses it, directly or through the
-fields of another type that enters. A state independently contributes its own copied WIT schema. The other types of the
+fields of another type that enters. A state contributes a WIT schema that reuses public data definitions. The other types of the
 module, and unit structs without the marker, remain ordinary Rust, whatever they hold: only a type
 that enters the WIT needs a WIT spelling for its fields and cases, so an array field or a case with
 two unnamed payloads is a compile error there and nowhere else.
@@ -476,9 +476,11 @@ pub enum Phase {
 ```
 
 For `Counter`, the world imports `state-counter` and exports `state-counter-init` in the
-Orb's package. The import copies the local state types and uses imported data types from their
-defining interfaces. It defines a typed snapshot, a cursor with the object and revision, and
-typed patches. Its callbacks have these result types:
+Orb's package. The import uses each shared type from its defining interface. A data-only
+interface such as `counter-types` defines types shared by the state import and service export.
+The state import defines any state-only Rust types under their kebab-case names. It also defines
+a typed snapshot, a cursor with the object and revision, and typed patches. Its callbacks have
+these result types:
 
 ```wit
 record failure { code: string, reason: string, message: string }
@@ -488,13 +490,13 @@ read: func() -> result<snapshot, refusal>;
 apply: func(expected: cursor, change: patch) -> result<commit, refusal>;
 ```
 
-The initializer exports:
+For a state record named `Count`, the initializer exports:
 
 ```wit
-use state-counter.{value};
+use state-counter.{count};
 variant initial-refusal { value(string), rule(string) }
-initial: func() -> result<value, initial-refusal>;
-validate: func(value: value) -> result<_, string>;
+initial: func() -> result<count, initial-refusal>;
+validate: func(value: count) -> result<_, string>;
 ```
 
 The initial refusal distinguishes an invalid WIT value from a rule refusal. State-role metadata
@@ -502,10 +504,13 @@ binds both interfaces to the owning service. The executor supplies the state imp
 provider grant. A native host uses the same checked WIT schema. See
 [using the Orb natively](#using-the-orb-natively).
 
-Each state has its own scoped schema. Types named `Balance` in different services remain valid,
-and a state's import never depends on types exported by a service. Field names and enum cases use
-the WIT boundary's spelling. Wide integers retain their exact values; JavaScript observers receive
-`bigint` at WIT `u64` and `s64` positions, while ordinary numeric strings remain strings.
+Each state has its own type namespace. When two source types share a name, the macro qualifies
+them with their defining interface or Rust module. A WIT import keeps its name when it only
+clashes with a Rust-only type. Generated helpers such as `cursor` and `status-change` take a
+`state-` prefix if a type already uses the name. An occupied qualified name produces a compile
+error. Field names and enum cases use the WIT boundary's spelling.
+JavaScript observers receive `bigint` at WIT `u64` and `s64` positions. Ordinary numeric strings
+remain strings.
 
 The component keeps at most one generated mirror per state, including in `no_std` builds. Every
 read checks the current object's owner and revision before reusing that mirror. An update runs the
@@ -2303,11 +2308,12 @@ the version whose rules the macro follows, and the generated code reaches it the
   error naming it. A case with named fields, `Refused { reason: String }`, enters the WIT as a
   record of its own, `<enum>-<case>`, `outcome-refused`, which the bindings give the case as a
   tuple payload and the conversions fill field by field; another type or a function of the
-  interface whose WIT name is the record's is a compile error. WIT state independently copies
-  the local data types it reaches. A resource a public method's type holds is wrapped into the
-  bindings' handle type and taken back from it. A derived hook's input may reach it: the bindings
-  hold a hook's types twice, in its export and in its import, and the author's type converts to and
-  from each. A trait the author's type needs of what it holds, `PartialEq` on a record holding a
+  interface whose WIT name is the record's is a compile error. WIT state defines state-only
+  types in the state interface and uses shared data from its defining interface. A resource a
+  public method's type holds is wrapped into the bindings' handle type and taken back from it.
+  The bindings generate separate import and export types for data defined in a derived hook's
+  interface. A data-only interface supplies one binding type when a hook and a state share data.
+  A trait the author's type needs of what it holds, `PartialEq` on a record holding a
   consumed record, which its bindings give `Debug`, `Clone` and `Copy` only, as
   [the types of a consumed interface](#the-types-of-a-consumed-interface) says, is the compiler's
   error on the author's derive.

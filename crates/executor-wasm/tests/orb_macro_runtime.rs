@@ -3211,7 +3211,9 @@ fn a_state_holds_imported_types_both_ways() {
         let (module, orb) = module_orb(&engine, &module_component(features), "archive");
         let text = words(&module);
         assert!(
-            text.contains("interfacestate-shelf{useexample:catalog/entries@1.0.0.{entryasstate-use-1,markasstate-use-2,accessasstate-use-3};"),
+            text.contains(
+                "interfacestate-shelf{useshelf-types.{watch-status};useexample:catalog/entries@1.0.0.{entry,mark,access};"
+            ),
             "{features}: {text}"
         );
         let mut pool = LocalPool::new();
@@ -3238,11 +3240,22 @@ fn a_state_holds_imported_types_both_ways() {
             "{features}"
         );
         assert_eq!(
+            call("last-status", json!([])),
+            json!({"tag": "ok", "val": {"tag": "watching", "val": {"revision": 1}}}),
+            "{features}"
+        );
+        assert!(
+            text.contains("recordstate-cursor{owner:u64,revision:u64}"),
+            "{text}"
+        );
+        assert_eq!(
             shelf.state::<Canonical>().unwrap().value().unwrap().0,
             json!({
                 "last": lent,
                 "marks": ["fresh", "kept"],
                 "access": {"read": true, "write": true},
+                "cursor": {"revision": 1},
+                "status": {"tag": "watching", "val": {"revision": 1}},
             }),
             "{features}"
         );

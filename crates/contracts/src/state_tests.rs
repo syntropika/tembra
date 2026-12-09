@@ -11,9 +11,9 @@ const INIT: &str = "test:wire/state-counter-init@1.0.0";
 const WIT: &str = r#"
 package test:wire@1.0.0;
 interface state-counter {
-  record value { total: u64, debt: s64, title: option<string>, entries: list<u64>, ratio: f64 }
+  record counter-state { total: u64, debt: s64, title: option<string>, entries: list<u64>, ratio: f64 }
   record cursor { owner: u64, revision: u64 }
-  record snapshot { cursor: cursor, value: value }
+  record snapshot { cursor: cursor, value: counter-state }
   variant total-change { keep, set(u64) }
   variant debt-change { keep, set(s64) }
   variant title-change { keep, set(option<string>) }
@@ -29,10 +29,10 @@ interface state-counter {
   apply: func(expected: cursor, change: patch) -> result<commit, refusal>;
 }
 interface state-counter-init {
-  use state-counter.{value};
+  use state-counter.{counter-state};
   variant initial-refusal { value(string), rule(string) }
-  initial: func() -> result<value, initial-refusal>;
-  validate: func(value: value) -> result<_, string>;
+  initial: func() -> result<counter-state, initial-refusal>;
+  validate: func(value: counter-state) -> result<_, string>;
 }
 interface counter { add: func(amount: u32) -> u32; }
 world orb { import state-counter; export state-counter-init; export counter; }
@@ -209,8 +209,8 @@ fn schema_identity_expands_aliases_and_ignores_package_and_type_order() {
     let one = prepared(WIT);
     let source = WIT
         .replace(
-            "record value {",
-            "type amount = u64; record unused { ignored: string } record value {",
+            "record counter-state {",
+            "type amount = u64; record unused { ignored: string } record counter-state {",
         )
         .replace("total: u64", "total: amount");
     let two = prepared(&source);
@@ -232,12 +232,12 @@ fn malformed_roles_and_callback_shapes_are_refused() {
         WIT.replace("world orb { import state-counter;", "world orb {"),
         WIT.replace("revision: u64", "revision: u32"),
         WIT.replace(
-            "validate: func(value: value)",
+            "validate: func(value: counter-state)",
             "validate: func(value: string)",
         ),
         WIT.replace("set(option<string>)", "set(string)"),
         WIT.replace("index: u32", "index: u64"),
-        WIT.replace("retained(snapshot)", "retained(value)"),
+        WIT.replace("retained(snapshot)", "retained(counter-state)"),
         WIT.replace("option<string>", "option<option<string>>"),
         WIT.replace(
             "current: func() -> result<cursor, refusal>",
@@ -252,12 +252,12 @@ fn malformed_roles_and_callback_shapes_are_refused() {
             "apply: func(expected: cursor, change: patch) -> commit",
         ),
         WIT.replace(
-            "initial: func() -> result<value, initial-refusal>",
-            "initial: func() -> value",
+            "initial: func() -> result<counter-state, initial-refusal>",
+            "initial: func() -> counter-state",
         ),
         WIT.replace(
-            "initial: func() -> result<value, initial-refusal>",
-            "initial: func() -> result<value, string>",
+            "initial: func() -> result<counter-state, initial-refusal>",
+            "initial: func() -> result<counter-state, string>",
         ),
         WIT.replace("cancelled, unavailable(failure)", "unavailable(failure)"),
         WIT.replace("unavailable(failure) }", "unavailable }"),
@@ -314,7 +314,10 @@ fn artifacts_roundtrip_states_and_keep_old_empty_metadata_bytes() {
 #[test]
 fn independently_copied_state_shapes_and_package_names_share_a_fingerprint() {
     let one = prepared(WIT);
-    let local = WIT.replace("use state-counter.{value};", "record value { total: u64, debt: s64, title: option<string>, entries: list<u64>, ratio: f64 }");
+    let local = WIT
+        .replace("use state-counter.{counter-state};", "record value { total: u64, debt: s64, title: option<string>, entries: list<u64>, ratio: f64 }")
+        .replace("result<counter-state, initial-refusal>", "result<value, initial-refusal>")
+        .replace("validate: func(value: counter-state)", "validate: func(value: value)");
     let two = prepared(&local);
     assert_eq!(one.states()[SERVICE].schema, two.states()[SERVICE].schema);
     let renamed = WIT.replace("test:wire", "other:renamed");
@@ -438,28 +441,28 @@ mod patch;
 #[test]
 fn a_state_that_uses_an_imported_record_has_the_schema_of_its_copy() {
     let copied = WIT.replace(
-        "record value { total: u64,",
-        "record entry { label: string, amount: s64 } record value { last: option<entry>, total: u64,",
+        "record counter-state { total: u64,",
+        "record entry { label: string, amount: s64 } record counter-state { last: option<entry>, total: u64,",
     );
     let used = WIT
         .replace(
             "interface state-counter {",
-            "interface catalog { record entry { label: string, amount: s64 } }\ninterface state-counter {\n  use catalog.{entry as state-use-1};",
+            "interface catalog { record entry { label: string, amount: s64 } }\ninterface state-counter {\n  use catalog.{entry};",
         )
         .replace(
-            "record value { total: u64,",
-            "record value { last: option<state-use-1>, total: u64,",
+            "record counter-state { total: u64,",
+            "record counter-state { last: option<entry>, total: u64,",
         );
     let with_last = |source: &str| {
         source
             .replace(
                 "variant ratio-change { keep, set(f64) }",
-                "variant ratio-change { keep, set(f64) } variant last-change { keep, set(option<LAST>) }",
+                "variant ratio-change { keep, set(f64) } variant last-change { keep, set(option<entry>) }",
             )
             .replace("record patch { ", "record patch { last: last-change, ")
     };
-    let copied = prepared(&with_last(&copied).replace("LAST", "entry"));
-    let used = prepared(&with_last(&used).replace("LAST", "state-use-1"));
+    let copied = prepared(&with_last(&copied));
+    let used = prepared(&with_last(&used));
     assert_eq!(
         copied.states()[SERVICE].schema,
         used.states()[SERVICE].schema
