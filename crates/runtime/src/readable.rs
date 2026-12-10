@@ -5,8 +5,8 @@ use std::{
     rc::{Rc, Weak},
 };
 
-type Read<T> = Rc<dyn Fn() -> Result<Rc<T>>>;
-type Check = Rc<dyn Fn() -> Result<()>>;
+type Read<T> = Rc<dyn Fn(core::Id) -> Result<Rc<T>>>;
+type Check = Rc<dyn Fn() -> Result<core::Id>>;
 
 pub(crate) struct Observer {
     pub active: Cell<bool>,
@@ -85,14 +85,13 @@ impl<T: 'static> Readable<T> {
             host,
             object,
             lifetime,
-            read: Rc::new(move || reader.value(reader.kernel().snapshot(object)?.value)),
+            read: Rc::new(move |identity| reader.value(identity)),
         }
     }
 
     /// Read the current snapshot while its owner and consuming reference remain valid.
     pub fn value(&self) -> Result<Rc<T>> {
-        (self.check)()?;
-        (self.read)()
+        (self.read)((self.check)()?)
     }
 
     /// Compute a cached selection. Equal results retain their identity and do not notify observers.
@@ -100,15 +99,15 @@ impl<T: 'static> Readable<T> {
         &self,
         select: impl Fn(&T) -> Result<U> + 'static,
     ) -> Readable<U> {
-        let source = self.clone();
+        let read = self.read.clone();
         let cache = RefCell::new(None::<(Rc<T>, Rc<U>)>);
         Readable {
             host: self.host.clone(),
             object: self.object,
             check: self.check.clone(),
             lifetime: self.lifetime.clone(),
-            read: Rc::new(move || {
-                let value = source.value()?;
+            read: Rc::new(move |identity| {
+                let value = read(identity)?;
                 if let Some((previous, selected)) = &*cache.borrow()
                     && Rc::ptr_eq(previous, &value)
                 {
@@ -130,17 +129,49 @@ impl<T: 'static> Readable<T> {
     /// Deliver the current value immediately and future changes after adoption.
     /// Observer failures are reported by the host and never roll back adopted state.
     pub fn subscribe(&self, handle: impl Fn(Rc<T>) -> Result<()> + 'static) -> Result<Observation> {
-        let value = self.value()?;
+        self.subscribe_read(handle, None::<fn(&Error)>)
+    }
+
+    /// Observe changes and receive failures when reading later snapshots.
+    /// The next successful value is delivered even if it equals the last delivered value.
+    pub fn subscribe_with_error(
+        &self,
+        handle: impl Fn(Rc<T>) -> Result<()> + 'static,
+        on_error: impl Fn(&Error) + 'static,
+    ) -> Result<Observation> {
+        self.subscribe_read(handle, Some(on_error))
+    }
+
+    /// Register only after the initial read and delivery succeed.
+    fn subscribe_read(
+        &self,
+        handle: impl Fn(Rc<T>) -> Result<()> + 'static,
+        on_error: Option<impl Fn(&Error) + 'static>,
+    ) -> Result<Observation> {
+        let identity = (self.check)()?;
+        let value = (self.read)(identity)?;
         handle(value.clone())?;
+        let last_input = Cell::new(identity);
         let previous = RefCell::new(value);
+        let failed = Cell::new(false);
         let source = self.clone();
         let observer = Rc::new(Observer {
             active: Cell::new(true),
             host: self.host.clone(),
             object: self.object,
             invoke: Box::new(move || {
-                let value = source.value()?;
-                if Rc::ptr_eq(&previous.borrow(), &value) {
+                let identity = (source.check)()?;
+                // A native update can publish directly and through the kernel action.
+                if last_input.replace(identity) == identity {
+                    return Ok(());
+                }
+                let value = (source.read)(identity).inspect_err(|error| {
+                    if let Some(on_error) = &on_error {
+                        failed.set(true);
+                        on_error(error);
+                    }
+                })?;
+                if !failed.replace(false) && Rc::ptr_eq(&previous.borrow(), &value) {
                     return Ok(());
                 }
                 *previous.borrow_mut() = value.clone();
@@ -169,8 +200,7 @@ impl<T: WitState> Readable<T> {
             host,
             object,
             lifetime,
-            read: Rc::new(move || {
-                let identity = reader.kernel().snapshot(object)?.value;
+            read: Rc::new(move |identity| {
                 if let Some(value) = reader.stored::<T>(identity)? {
                     return Ok(value);
                 }
@@ -198,8 +228,7 @@ impl Readable<serde_json::Value> {
             host,
             object,
             lifetime: Some(lifetime),
-            read: Rc::new(move || {
-                let identity = reader.kernel().snapshot(object)?.value;
+            read: Rc::new(move |identity| {
                 if let Some((previous, value)) = &*cache.borrow()
                     && *previous == identity
                 {
@@ -224,6 +253,8 @@ fn checker(host: &Host, object: core::Id, lifetime: Option<Rc<ReadLifetime>>) ->
                 "reference is released",
             ));
         }
-        host.kernel().snapshot(object).map(|_| ())
+        host.kernel()
+            .snapshot(object)
+            .map(|snapshot| snapshot.value)
     })
 }

@@ -99,6 +99,7 @@ export class RemoteHost {
         this.#pending.clear();
         this.#ordinary.close();
         this.#releases.close();
+        for (const state of this.#states.values()) state.close();
         this.#states.clear();
       },
     );
@@ -266,9 +267,7 @@ export class RemoteHost {
         )
           throw new TembraError(Errors.Invalid.RpcFrame);
         if (Object.hasOwn(value, "state")) {
-          state = new RemoteState(value.state, check, (error) =>
-            this.channel.options.onError?.(error),
-          );
+          state = new RemoteState(value.state, check, (error) => this.channel.report(error));
           this.#states.set(value.reference, state);
         }
       },
@@ -290,6 +289,7 @@ export class RemoteHost {
       release: () => {
         if (released) return;
         released = true;
+        state?.close();
         this.#states.delete(id);
         this.#release(id);
       },

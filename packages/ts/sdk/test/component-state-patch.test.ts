@@ -340,22 +340,14 @@ test("shared branches preserve selections while reentrant adoption still uses th
   );
   expect(lists).toHaveLength(1);
   expect(roots).toHaveLength(2);
-  let reenter = false;
-  retained.select((value) => {
-    if (reenter) {
-      reenter = false;
-      retained.update(
-        undefined,
-        (inner) => state.typed.apply(inner, patch({ label: { tag: "set", val: "inner" } })) as Book,
-      );
-    }
-    return value.amount;
-  });
-  reenter = true;
   let calls = 0;
   expect(() =>
     retained.updateAt(undefined, "2", (value) => {
       calls++;
+      retained.update(
+        undefined,
+        (inner) => state.typed.apply(inner, patch({ label: { tag: "set", val: "inner" } })) as Book,
+      );
       return state.typed.apply(value, patch({ amount: { tag: "set", val: "3" } })) as Book;
     }),
   ).toThrow("state revision changed");
@@ -366,6 +358,48 @@ test("shared branches preserve selections while reentrant adoption still uses th
   expect(revision).toBe(3);
   expect(lists).toHaveLength(1);
   expect(roots).toHaveLength(3);
+});
+
+test("a read during publication reuses the latest projection without skipping a queued notice", () => {
+  const unexpected = () => {
+    throw new Error("Unexpected backend call");
+  };
+  const backend: StateBackend = {
+    snapshot: unexpected,
+    value: unexpected,
+    adopt: unexpected,
+    check: unexpected,
+    publish: unexpected,
+    report(error: unknown) {
+      throw error;
+    },
+  };
+  const binding = new RetainedStateBinding<{ value: number }>(backend, 17, { value: 0 });
+  const computed: number[] = [];
+  const selected = binding.select(({ value }) => {
+    computed.push(value);
+    return { value };
+  });
+  let latest!: Readonly<{ value: number }>;
+  binding.subscribe(({ value }) => {
+    if (value === 1) latest = selected.value;
+  });
+  const seen: number[] = [];
+  selected.subscribe(({ value }) => {
+    seen.push(value);
+    if (value === 1) expect(selected.value).toBe(latest);
+  });
+  const alsoSeen: number[] = [];
+  selected.subscribe(({ value }) => alsoSeen.push(value));
+
+  const publishFirst = binding.adopt({ value: 1 });
+  const publishSecond = binding.adopt({ value: 2 });
+  publishFirst();
+  publishSecond();
+  expect(computed).toEqual([0, 2, 1]);
+  expect(seen).toEqual([0, 1, 2]);
+  expect(alsoSeen).toEqual(seen);
+  expect(selected.value).toBe(latest);
 });
 
 test("one component keeps independent issued roots and list bounds for alternating objects", () => {

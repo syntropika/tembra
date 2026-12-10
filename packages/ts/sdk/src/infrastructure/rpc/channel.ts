@@ -79,7 +79,7 @@ export class Channel {
             throw new TembraError(Errors.Invalid.RpcFrame);
           receive(message);
         } catch (error) {
-          this.#report(error);
+          this.report(error);
           this.close(error);
         }
       },
@@ -88,7 +88,7 @@ export class Channel {
   }
 
   /** Report adapter failures without letting a reporter prevent connection cleanup. */
-  #report(error: unknown): void {
+  report(error: unknown): void {
     try {
       this.options.onError?.(error);
     } catch {}
@@ -127,12 +127,12 @@ export class Channel {
     try {
       this.#detach?.();
     } catch (detachError) {
-      this.#report(detachError);
+      this.report(detachError);
     }
     try {
       this.transport.close(error);
     } catch (closeError) {
-      this.#report(closeError);
+      this.report(closeError);
     } finally {
       this.ended(error);
     }

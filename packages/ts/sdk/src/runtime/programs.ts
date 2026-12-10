@@ -275,8 +275,7 @@ export class Programs {
     const state = environment.state!;
     const value = validate(candidate, state.options);
     const id = this.session.values.put(value);
-    state.publish = () =>
-      this.session.publish(state.binding.adopt(state.binding.prepare(value), value));
+    state.publish = () => this.session.publish(state.binding.adopt(value));
     return id;
   }
 }

@@ -1,122 +1,90 @@
+import { failure, type TembraError } from "../error.ts";
 import { protect } from "../values.ts";
-import type { PreparedSelection, Readable } from "./types.ts";
+import type { Readable, SubscribeOptions } from "./types.ts";
+
+type Projection<T, R> = { input: Readonly<T> } & (
+  | { value: Readonly<R> }
+  | { error: TembraError; reported: boolean }
+);
 
 export class Selection<T, R> implements Readable<R> {
-  #value: Readonly<R>;
-  #listeners = new Set<(value: Readonly<R>) => void>();
-  #children = new Set<WeakRef<Selection<R, unknown>>>();
-  #active = true;
-  #cleanups: Set<() => void> | undefined;
-  #cleanup: (() => void) | undefined;
-  #remove: (() => void) | undefined;
+  #cached?: Projection<T, R>;
+  #noticed?: Projection<T, R>;
 
-  /** Compute and protect the initial selected value. */
+  /** Validate the current input before exposing the selection. */
   constructor(
+    readonly source: Readable<T>,
     readonly compute: (value: Readonly<T>) => R,
-    value: Readonly<T>,
     readonly report: (error: unknown) => void,
-    readonly check: () => void,
   ) {
-    this.#value = protect(compute(value));
+    void this.value;
+    // The projection can release its source.
+    void source.value;
   }
 
-  /** Read the cached value while its owning reference remains valid. */
+  /** Read the current projection after checking the source's lifetime. */
   get value(): Readonly<R> {
-    this.check();
-    return this.#value;
+    const next = (this.#cached = this.#project(this.source.value));
+    if ("error" in next) throw next.error;
+    return next.value;
   }
 
-  /** Attach weak cleanup so the owner can release this selection. */
-  track(cleanups: Set<() => void> | undefined, remove: () => void): void {
-    this.#cleanups = cleanups;
-    this.#remove = remove;
-    const weak = new WeakRef(this);
-    this.#cleanup = () => weak.deref()?.detach();
-    cleanups?.add(this.#cleanup);
-  }
-
-  /** Release listeners and child selections once. */
-  detach(): void {
-    if (!this.#active) return;
-    this.#active = false;
-    if (this.#cleanup) this.#cleanups?.delete(this.#cleanup);
-    this.#remove?.();
-    this.#listeners.clear();
-    for (const weak of this.#children) weak.deref()?.detach();
-    this.#children.clear();
-  }
-
-  /** Stage derived values before any state notification runs. */
-  prepare(value: Readonly<T>): PreparedSelection | undefined {
-    if (!this.#active) return;
+  /** Reuse either outcome for the same input across reads and subscribers. */
+  #project(input: Readonly<T>): Projection<T, R> {
+    // A listener can read newer adopted state while an earlier notice is still being delivered.
+    if (this.#noticed && Object.is(this.#noticed.input, input)) return this.#noticed;
+    if (this.#cached && Object.is(this.#cached.input, input)) return this.#cached;
     try {
-      this.check();
-    } catch {
-      this.detach();
-      return;
-    }
-    let next: Readonly<R>;
-    try {
-      next = protect(this.compute(value));
+      return { input, value: protect(this.compute(input)) };
     } catch (error) {
-      this.detach();
-      this.report(error);
-      return;
+      return { input, error: failure(error), reported: false };
     }
-    if (!this.#active) return;
-    const children: PreparedSelection[] = [];
-    if (!Object.is(next, this.#value)) {
-      for (const weak of this.#children) {
-        const child = weak.deref();
-        const prepared = child?.prepare(next);
-        if (prepared) children.push(prepared);
-        else this.#children.delete(weak);
-      }
-    }
-    return {
-      /** Adopt staged selections before returning their notification callbacks. */
-      adopt: () => {
-        if (!this.#active || Object.is(next, this.#value)) return () => {};
-        this.#value = next;
-        const notifyChildren = children.map((child) => child.adopt());
-        const listeners = [...this.#listeners];
-        return () => {
-          if (!this.#active) return;
-          for (const notify of notifyChildren) notify();
-          for (const listener of listeners) {
-            try {
-              listener(next);
-            } catch (error) {
-              this.report(error);
-            }
-          }
-        };
-      },
-    };
   }
 
-  /** Derive a child selection with the same validity rule. */
+  /** Compose a selection over this one. */
   select<S>(compute: (value: Readonly<R>) => S): Readable<S> {
-    this.check();
-    const child = new Selection(compute, this.#value, this.report, this.check);
-    this.check();
-    const weak = new WeakRef(child) as WeakRef<Selection<R, unknown>>;
-    this.#children.add(weak);
-    child.track(this.#cleanups, () => this.#children.delete(weak));
-    return child;
+    return new Selection(this, compute, this.report);
   }
 
-  /** Deliver the current value and retain a change listener. */
-  subscribe(listener: (value: Readonly<R>) => void): () => void {
-    this.check();
-    this.#listeners.add(listener);
-    try {
-      listener(this.#value);
-    } catch (error) {
-      this.report(error);
-    }
-    return () => {
-      this.#listeners.delete(listener);
+  /** Deliver changes and recoveries through a subscription tied to the source. */
+  subscribe(
+    listener: (value: Readonly<R>) => void,
+    { onError }: SubscribeOptions = {},
+  ): () => void {
+    let previous = this.value;
+    let initial = true;
+    let failed = false;
+
+    /** Forward a projection failure when the observer requested it. */
+    const deliverError = (error: TembraError) => {
+      if (!onError) return;
+      failed = true;
+      onError(error);
     };
+
+    return this.source.subscribe(
+      (input) => {
+        if (initial) {
+          initial = false;
+          listener(previous);
+          return;
+        }
+        const next = (this.#noticed = this.#project(input));
+        if ("error" in next) {
+          if (!next.reported) {
+            next.reported = true;
+            this.report(next.error);
+          }
+          deliverError(next.error);
+          return;
+        }
+        if (failed || !Object.is(previous, next.value)) {
+          failed = false;
+          previous = next.value;
+          listener(next.value);
+        }
+      },
+      { onError: deliverError },
+    );
   }
 }

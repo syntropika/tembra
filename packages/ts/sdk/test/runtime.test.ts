@@ -64,7 +64,15 @@ describe("minimal orb runtime on the real Rust Node binding", () => {
     const host = createHost();
     await host.install(counter());
     const ref = await host.get("counter", "main");
-    const parity = observedState<{ value: number }>(ref).select((state) => state.value % 2);
+    const state = observedState<{ value: number }>(ref);
+    const parity = state.select((snapshot) => snapshot.value % 2);
+    let computations = 0;
+    const unobserved = state.select((snapshot) => {
+      computations++;
+      return snapshot.value;
+    });
+    const readDuringNotice: number[] = [];
+    state.subscribe(() => readDuringNotice.push(parity.value));
     const seen: number[] = [];
     const detach = parity.subscribe((value: number) => seen.push(value));
     await ref.set(2);
@@ -73,6 +81,10 @@ describe("minimal orb runtime on the real Rust Node binding", () => {
     await ref.increment();
     expect(parity.value).toBe(1);
     expect(seen).toEqual([0, 1]);
+    expect(readDuringNotice).toEqual([0, 0, 1]);
+    expect(computations).toBe(1);
+    expect(unobserved.value).toBe(3);
+    expect(computations).toBe(2);
     detach();
     ref.release();
     await host.close();

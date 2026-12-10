@@ -18,9 +18,22 @@ The kernel checks the call, owner and revision before adoption.
 
 The SDK freezes state objects and arrays recursively. Unchanged branches can retain their
 identity. `state.value` reads the current snapshot. An earlier snapshot keeps its earlier value.
-`select(compute)` caches a derived value and uses `Object.is` to decide if that value changed.
-`subscribe(callback)` delivers the current value and then changes until detached.
-Observer failures do not revert an adopted change.
+`select(compute)` creates a read-only projection of the current state.
+It caches the value or failure for the current input by `Object.is` identity.
+Selections can be chained. Selected values are frozen.
+Reading `.value` throws if the source is invalid or the current projection failed.
+`select(compute)` throws if the initial projection fails.
+
+`subscribe(listener, { onError })` delivers the current value immediately, then changes by
+`Object.is` until detached. The options are optional.
+If the current value fails, subscription throws and registers no listener.
+A later projection failure reaches `onError`, including failures from an inner selection.
+The value listener skips that input. The host or RPC client reports the projection failure once
+per failing input, and the subscription stays active.
+After an error reaches `onError`, the next valid value is delivered even if it equals the last
+delivered value. Without `onError`, delivery remains change-only.
+Exceptions from either callback go to error reporting. Adopted state remains available to other
+observers. Releasing a reference detaches its subscriptions.
 
 ## WIT state
 

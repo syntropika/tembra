@@ -146,7 +146,7 @@ A byte limit also requires a `sizeOf` function.
 Queue overflow stops the listener and reports an error.
 State-readable sources can replace queued values with their latest value.
 
-`state.subscribe()` observes local state directly.
+`state.subscribe()` observes local state directly. See the [state subscription contract](state.md#change-and-observe-sdk-state).
 `self.on()` gives a source managed delivery and lifetime handling.
 Neither mechanism is a persistent event log.
 

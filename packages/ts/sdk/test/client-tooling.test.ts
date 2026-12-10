@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { client } from "../src/tooling/index.ts";
 import { createHost } from "../src/node.ts";
+import { RemoteState } from "../src/infrastructure/rpc/state.ts";
 
 const sdk = fileURLToPath(new URL("../", import.meta.url));
 
@@ -307,12 +308,14 @@ export async function consume(scope: Parameters<typeof get>[0]) {
           address: unknown,
         ) => Promise<{ reference: { state: { value: unknown } } }>;
       };
+      const state = new RemoteState(
+        { total: "9223372036854775807", steps: 3 },
+        () => {},
+        () => {},
+      );
       const counter = await get(
         {
-          get: () =>
-            Promise.resolve({
-              state: { value: Object.freeze({ total: "9223372036854775807", steps: 3 }) },
-            }),
+          get: () => Promise.resolve({ state }),
         },
         { orb: "calculator", key: "main" },
       );

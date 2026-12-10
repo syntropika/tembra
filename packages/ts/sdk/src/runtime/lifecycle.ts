@@ -124,10 +124,10 @@ export class Lifecycle {
         const object = session.objects.get(action.id);
         if (!object?.binding) break;
         const snapshot = session.snapshot(action.id);
-        // Local updates already staged their selectors. Foreign Rust updates enter JS only here.
+        // Local updates already adopted the value. Foreign Rust updates enter JS only here.
         if (!session.values.has(snapshot.value)) {
           const candidate = session.value<any>(snapshot.value);
-          session.publish(object.binding.adopt(object.binding.prepare(candidate), candidate));
+          session.publish(object.binding.adopt(candidate));
         }
         break;
       }

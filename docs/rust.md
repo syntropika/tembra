@@ -647,8 +647,12 @@ read the same `Rc<T>`. Other Rust types decode the canonical WIT value through `
 `Readable::select` caches projections and uses `PartialEq` to retain equal results.
 `subscribe` delivers the current value immediately and returns an `Observation` that
 detaches on drop. A reference-bound view becomes invalid and all its observations stop
-when the reference is released. Notification failures do not revert adopted state.
-The observer handle must be retained for as long as observation is desired.
+when the reference is released. Keep the handle for as long as observation is desired.
+
+`subscribe_with_error` supplies a callback for failures while reading later snapshots and
+selections. The value callback skips failed reads. The next valid value is delivered even
+if it equals the last delivered value. The host records notification failures. Adopted state
+remains available to other observers.
 
 Generated Rust `#[state]` declarations use a per-service WIT schema for initialization,
 reads, updates and reload validation. They need `Default`, but do not require author

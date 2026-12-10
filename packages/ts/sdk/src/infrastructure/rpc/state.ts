@@ -1,4 +1,5 @@
-import type { Readable } from "../../state.ts";
+import { Selection } from "../../state/selection.ts";
+import type { Readable, SubscribeOptions } from "../../state/types.ts";
 import { protect } from "../../values.ts";
 
 export class RemoteState implements Readable<any> {
@@ -22,49 +23,40 @@ export class RemoteState implements Readable<any> {
 
   /** Publish a protected remote snapshot to local observers. */
   adopt(value: unknown): void {
-    this.#value = protect(value);
-    for (const listener of this.#listeners) {
-      try {
-        listener(this.#value);
-      } catch (error) {
-        this.report(error);
-      }
+    const next = protect(value);
+    if (Object.is(this.#value, next)) return;
+    this.#value = next;
+    for (const listener of [...this.#listeners]) {
+      if (this.#listeners.has(listener)) this.#notify(listener, next);
     }
   }
 
-  /** Deliver the current snapshot, then subsequent updates. */
-  subscribe(listener: (value: any) => void): () => void {
-    this.check();
+  /** Deliver the current snapshot, then subsequent changes. */
+  subscribe(listener: (value: any) => void, _options?: SubscribeOptions): () => void {
+    const current = this.value;
     this.#listeners.add(listener);
-    listener(this.#value);
+    this.#notify(listener, current);
     return () => {
       this.#listeners.delete(listener);
     };
   }
 
-  /** Derive a readable value from the remote state. */
+  /** Report callback errors without interrupting state delivery. */
+  #notify(listener: (value: any) => void, value: unknown): void {
+    try {
+      listener(value);
+    } catch (error) {
+      this.report(error);
+    }
+  }
+
+  /** Release observers when the remote reference becomes invalid. */
+  close(): void {
+    this.#listeners.clear();
+  }
+
+  /** Derive a cached projection over the remote snapshot. */
   select<R>(compute: (value: any) => R): Readable<R> {
-    const source = this;
-    return {
-      /** Compute the selected value from the current remote snapshot. */
-      get value() {
-        return compute(source.value);
-      },
-      /** Compose another projection over the same remote source. */
-      select: (next) => source.select((value) => next(compute(value))),
-      /** Notify only when the selected value changes by identity. */
-      subscribe(listener) {
-        let initial = true;
-        let previous: R;
-        return source.subscribe((value) => {
-          const next = compute(value);
-          if (initial || !Object.is(previous, next)) {
-            initial = false;
-            previous = next;
-            listener(next);
-          }
-        });
-      },
-    };
+    return new Selection(this, compute, this.report);
   }
 }

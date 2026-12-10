@@ -6,6 +6,7 @@ import type { Context } from "../runtime/context.ts";
 import type { Environment } from "../runtime/records.ts";
 import type { Session } from "../runtime/session.ts";
 import type { Readable, State, StateOptions } from "../state.ts";
+import { Selection } from "../state/selection.ts";
 import { StateBinding, validate } from "../state.ts";
 import { serviceAcquisition } from "./services.ts";
 import type {
@@ -219,7 +220,7 @@ export function consumerState<T>(
   check: () => void,
   cleanups: Set<() => void>,
 ): Readable<T> {
-  return {
+  const view: Readable<T> = {
     /** Read state while the consuming reference remains valid. */
     get value() {
       check();
@@ -227,11 +228,10 @@ export function consumerState<T>(
     },
     /** Create a selection tied to this reference's cleanup. */
     select(compute) {
-      check();
-      return binding.select(compute, check, cleanups);
+      return new Selection(view, compute, (error) => binding.backend.report(error));
     },
     /** Detach this observer when the consuming reference is released. */
-    subscribe(listener) {
+    subscribe(listener, options) {
       check();
       const detach = binding.subscribe((value) => {
         try {
@@ -240,7 +240,7 @@ export function consumerState<T>(
           return;
         }
         listener(value);
-      });
+      }, options);
       let active = true;
       const cleanup = () => {
         if (!active) return;
@@ -257,4 +257,5 @@ export function consumerState<T>(
       return cleanup;
     },
   };
+  return view;
 }

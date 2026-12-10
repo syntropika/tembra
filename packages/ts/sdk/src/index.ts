@@ -6,7 +6,7 @@ export { jsonCodec } from "./codecs/json.ts";
 export type { Codec } from "./codecs/json.ts";
 export { TembraError } from "./error.ts";
 export type { Context } from "./runtime/context.ts";
-export type { Readable, State, StateOptions } from "./state.ts";
+export type { Readable, State, StateOptions, SubscribeOptions } from "./state.ts";
 
 export {
   Code,

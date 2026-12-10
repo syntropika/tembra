@@ -206,7 +206,14 @@ for (const rpc of [false, true]) {
       const snapshot = counter.reference.state;
       const selection = snapshot.select((value) => value.messages[3]!.u64);
       const seen: bigint[] = [];
-      const detach = selection.subscribe((value) => seen.push(value));
+      const receivedErrors: TembraError[] = [];
+      const otherErrors: TembraError[] = [];
+      const detach = selection.subscribe((value) => seen.push(value), {
+        onError: (error) => receivedErrors.push(error),
+      });
+      const quietlySeen: bigint[] = [];
+      selection.subscribe((value) => quietlySeen.push(value));
+      snapshot.subscribe(() => {}, { onError: (error) => otherErrors.push(error) });
       expect(snapshot.value).toBe(snapshot.value);
       expect(Object.isFrozen(snapshot.value.messages)).toBe(true);
       expect(seen).toEqual([2n ** 64n - 1n]);
@@ -219,11 +226,21 @@ for (const rpc of [false, true]) {
         expect(errors.at(-1)).toMatchObject(errorAt(path));
         expect(errors.at(-1)).toBeInstanceOf(TembraError);
         expect(() => snapshot.value).toThrow(TembraError);
-        expect(() => selection.value).toThrow(TembraError);
-        expect(() => snapshot.subscribe(() => {})).toThrow(TembraError);
+        expect(errors.at(-1)).toBe(receivedErrors.at(-1));
+        expect(errors.at(-1)).toBe(otherErrors.at(-1));
+        expect(() => selection.value).toThrow(receivedErrors.at(-1)!);
+        expect(() => snapshot.subscribe(() => {})).toThrow(receivedErrors.at(-1)!);
+        expect(() => snapshot.select(() => 0)).toThrow(receivedErrors.at(-1)!);
         expect(seen).toHaveLength(1);
       }
       expect(errors).toHaveLength(malformed.length);
+      expect(receivedErrors).toHaveLength(malformed.length);
+      expect(otherErrors).toHaveLength(malformed.length);
+      const recovery = withMessage({});
+      if (connection) connection.adopt(recovery);
+      else state.adopt(recovery);
+      expect(seen).toEqual([2n ** 64n - 1n, 2n ** 64n - 1n]);
+      expect(quietlySeen).toEqual([2n ** 64n - 1n]);
       initial = withMessage({ role: "unknown" });
       if (!connection) state.adopt(initial);
       const acquiredWithInvalidState = await acquire();
@@ -233,7 +250,8 @@ for (const rpc of [false, true]) {
       const next = withMessage({ u64: "42" });
       if (connection) connection.adopt(next);
       else state.adopt(next);
-      expect(seen).toEqual([2n ** 64n - 1n, 42n]);
+      expect(seen).toEqual([2n ** 64n - 1n, 2n ** 64n - 1n, 42n]);
+      expect(quietlySeen).toEqual([2n ** 64n - 1n, 42n]);
       expect(selection.value).toBe(42n);
       detach();
       counter.reference.release();

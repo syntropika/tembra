@@ -1,4 +1,10 @@
 import type { Invocation, Snapshot } from "../bridge/kernel.ts";
+import type { TembraError } from "../error.ts";
+
+export interface SubscribeOptions {
+  /** Receives failures of later values; the value listener is not called for them. */
+  onError?: (error: TembraError) => void;
+}
 
 export interface Readable<T> {
   readonly value: Readonly<T>;
@@ -7,7 +13,7 @@ export interface Readable<T> {
   select<R>(compute: (value: Readonly<T>) => R): Readable<R>;
 
   /** Deliver the current value, then changes, until detached. */
-  subscribe(listener: (value: Readonly<T>) => void): () => void;
+  subscribe(listener: (value: Readonly<T>) => void, options?: SubscribeOptions): () => void;
 }
 
 export interface StateOptions<T> {
@@ -44,9 +50,4 @@ export interface State<T> extends Readable<T> {
 
   /** Refuse stale revisions before invoking the candidate closure. */
   updateAt(context: unknown, expected: string, change: (current: Readonly<T>) => T): Readonly<T>;
-}
-
-export interface PreparedSelection {
-  /** Publish the staged value and return its notification callback. */
-  adopt(): () => void;
 }
