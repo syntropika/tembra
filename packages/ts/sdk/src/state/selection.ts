@@ -47,19 +47,16 @@ export class Selection<T, R> implements Readable<R> {
   }
 
   /** Deliver changes and recoveries through a subscription tied to the source. */
-  subscribe(
-    listener: (value: Readonly<R>) => void,
-    { onError }: SubscribeOptions = {},
-  ): () => void {
+  subscribe(listener: (value: Readonly<R>) => void, { failed }: SubscribeOptions = {}): () => void {
     let previous = this.value;
     let initial = true;
-    let failed = false;
+    let recovering = false;
 
     /** Forward a projection failure when the observer requested it. */
     const deliverError = (error: TembraError) => {
-      if (!onError) return;
-      failed = true;
-      onError(error);
+      if (!failed) return;
+      recovering = true;
+      failed(error);
     };
 
     return this.source.subscribe(
@@ -78,13 +75,13 @@ export class Selection<T, R> implements Readable<R> {
           deliverError(next.error);
           return;
         }
-        if (failed || !Object.is(previous, next.value)) {
-          failed = false;
+        if (recovering || !Object.is(previous, next.value)) {
+          recovering = false;
           previous = next.value;
           listener(next.value);
         }
       },
-      { onError: deliverError },
+      { failed: deliverError },
     );
   }
 }

@@ -209,11 +209,11 @@ for (const rpc of [false, true]) {
       const receivedErrors: TembraError[] = [];
       const otherErrors: TembraError[] = [];
       const detach = selection.subscribe((value) => seen.push(value), {
-        onError: (error) => receivedErrors.push(error),
+        failed: (error) => receivedErrors.push(error),
       });
       const quietlySeen: bigint[] = [];
       selection.subscribe((value) => quietlySeen.push(value));
-      snapshot.subscribe(() => {}, { onError: (error) => otherErrors.push(error) });
+      snapshot.subscribe(() => {}, { failed: (error) => otherErrors.push(error) });
       expect(snapshot.value).toBe(snapshot.value);
       expect(Object.isFrozen(snapshot.value.messages)).toBe(true);
       expect(seen).toEqual([2n ** 64n - 1n]);

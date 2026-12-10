@@ -3,7 +3,7 @@ import type { TembraError } from "../error.ts";
 
 export interface SubscribeOptions {
   /** Receives failures of later values; the value listener is not called for them. */
-  onError?: (error: TembraError) => void;
+  failed?: (error: TembraError) => void;
 }
 
 export interface Readable<T> {

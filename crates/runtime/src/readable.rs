@@ -137,23 +137,23 @@ impl<T: 'static> Readable<T> {
     pub fn subscribe_with_error(
         &self,
         handle: impl Fn(Rc<T>) -> Result<()> + 'static,
-        on_error: impl Fn(&Error) + 'static,
+        failed: impl Fn(&Error) + 'static,
     ) -> Result<Observation> {
-        self.subscribe_read(handle, Some(on_error))
+        self.subscribe_read(handle, Some(failed))
     }
 
     /// Register only after the initial read and delivery succeed.
     fn subscribe_read(
         &self,
         handle: impl Fn(Rc<T>) -> Result<()> + 'static,
-        on_error: Option<impl Fn(&Error) + 'static>,
+        failed: Option<impl Fn(&Error) + 'static>,
     ) -> Result<Observation> {
         let identity = (self.check)()?;
         let value = (self.read)(identity)?;
         handle(value.clone())?;
         let last_input = Cell::new(identity);
         let previous = RefCell::new(value);
-        let failed = Cell::new(false);
+        let recovering = Cell::new(false);
         let source = self.clone();
         let observer = Rc::new(Observer {
             active: Cell::new(true),
@@ -166,12 +166,12 @@ impl<T: 'static> Readable<T> {
                     return Ok(());
                 }
                 let value = (source.read)(identity).inspect_err(|error| {
-                    if let Some(on_error) = &on_error {
-                        failed.set(true);
-                        on_error(error);
+                    if let Some(failed) = &failed {
+                        recovering.set(true);
+                        failed(error);
                     }
                 })?;
-                if !failed.replace(false) && Rc::ptr_eq(&previous.borrow(), &value) {
+                if !recovering.replace(false) && Rc::ptr_eq(&previous.borrow(), &value) {
                     return Ok(());
                 }
                 *previous.borrow_mut() = value.clone();

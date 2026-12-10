@@ -36,8 +36,8 @@ test("local selections share failed inputs and recover without detaching", async
   const selected = state.select(compute);
   const withErrors = mock((_value: number) => {});
   const withoutErrors = mock((_value: number) => {});
-  const onError = mock((_error: TembraError) => {});
-  const options: SubscribeOptions = { onError };
+  const failed = mock((_error: TembraError) => {});
+  const options: SubscribeOptions = { failed };
   selected.subscribe(withErrors, options);
   selected.subscribe(withoutErrors);
   try {
@@ -47,8 +47,8 @@ test("local selections share failed inputs and recover without detaching", async
     expect(compute).toHaveBeenCalledTimes(2);
     expect(withErrors.mock.calls).toEqual([[0]]);
     expect(withoutErrors.mock.calls).toEqual([[0]]);
-    expect(onError).toHaveBeenCalledTimes(1);
-    const error = onError.mock.calls[0]![0];
+    expect(failed).toHaveBeenCalledTimes(1);
+    const error = failed.mock.calls[0]![0];
     expect(error).toBeInstanceOf(TembraError);
     expect(error.cause).toBe(cause);
     expect(host.errors()).toEqual([error]);
@@ -63,7 +63,7 @@ test("local selections share failed inputs and recover without detaching", async
       }),
     ).toThrow(TembraError);
     expect(compute).toHaveBeenCalledTimes(2);
-    expect(onError).toHaveBeenCalledTimes(1);
+    expect(failed).toHaveBeenCalledTimes(1);
     expect(host.errors()).toEqual([]);
 
     await reference.increment();
@@ -95,23 +95,23 @@ test("listener exceptions only go to the host error history", async () => {
   });
   const valueFailure = new Error("value listener");
   const errorFailure = new Error("error listener");
-  const onError = mock((_error: TembraError) => {
+  const failed = mock((_error: TembraError) => {
     throw errorFailure;
   });
   const listener = mock((_value: number) => {
     throw valueFailure;
   });
   try {
-    selected.subscribe(listener, { onError });
+    selected.subscribe(listener, { failed });
     expect(host.errors().map((error) => error.cause)).toEqual([valueFailure]);
-    expect(onError).not.toHaveBeenCalled();
+    expect(failed).not.toHaveBeenCalled();
     await reference.increment();
-    expect(onError).toHaveBeenCalledTimes(1);
+    expect(failed).toHaveBeenCalledTimes(1);
     expect(listener).toHaveBeenCalledTimes(1);
     expect(host.errors().map((error) => error.message)).toEqual(["projection", "error listener"]);
     await reference.increment();
     expect(listener.mock.calls).toEqual([[0], [2]]);
-    expect(onError).toHaveBeenCalledTimes(1);
+    expect(failed).toHaveBeenCalledTimes(1);
     expect(host.errors().map((error) => error.cause)).toEqual([valueFailure]);
   } finally {
     reference.release();

@@ -24,14 +24,14 @@ Selections can be chained. Selected values are frozen.
 Reading `.value` throws if the source is invalid or the current projection failed.
 `select(compute)` throws if the initial projection fails.
 
-`subscribe(listener, { onError })` delivers the current value immediately, then changes by
+`subscribe(listener, { failed })` delivers the current value immediately, then changes by
 `Object.is` until detached. The options are optional.
 If the current value fails, subscription throws and registers no listener.
-A later projection failure reaches `onError`, including failures from an inner selection.
+A later projection failure reaches `failed`, including failures from an inner selection.
 The value listener skips that input. The host or RPC client reports the projection failure once
 per failing input, and the subscription stays active.
-After an error reaches `onError`, the next valid value is delivered even if it equals the last
-delivered value. Without `onError`, delivery remains change-only.
+After an error reaches `failed`, the next valid value is delivered even if it equals the last
+delivered value. Without `failed`, delivery remains change-only.
 Exceptions from either callback go to error reporting. Adopted state remains available to other
 observers. Releasing a reference detaches its subscriptions.
 
