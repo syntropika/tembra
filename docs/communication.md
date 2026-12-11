@@ -66,8 +66,10 @@ Every connection uses RPC protocol version 2. The client starts with
 configured receiving limits, for example
 `{"event":"ready","payload":{"version":2,"maxPending":64,"maxFrame":65536}}`.
 Application requests wait until the announcement is validated. The SDK's `remote.ready`
-resolves then. A mismatched version, missing or repeated greeting or announcement, or response
-before the announcement closes the connection as a protocol error.
+resolves then. A mismatched version, repeated greeting or announcement, or an application frame
+before the required greeting or announcement closes the connection as a protocol error.
+A silent peer leaves negotiation pending until the transport closes. The embedding sets any
+negotiation deadline and closes the transport when it expires.
 
 The JavaScript server defaults to 128 pending ordinary requests and 1 MiB per frame. The Rust
 server defaults to 64 and 64 KiB. Limits must be positive safe integers. Both peers send frames
@@ -117,6 +119,9 @@ of late replies, close the connection if their release cannot be queued. This pr
 discarding ownership cleanup.
 Cancel, resource-acceptance and stream-pull messages bypass ordinary admission.
 Transport implementations must still bound their own queued and in-flight output bytes.
+With the Rust server, use each request ID once per connection, including releases and refused
+requests. IDs may arrive out of order. The server coalesces adjacent IDs and closes the
+connection with `exhausted/request_ids` if the history would require more than 4,096 ranges.
 
 ## Native Rust server
 
@@ -166,7 +171,8 @@ for await (const chunk of chunks) {
 }
 ```
 
-Breaking the loop or calling `chunks.return?.()` cancels the stream. A context signal supplied
+Breaking the loop or calling `chunks.return?.()` cancels the stream. Call `return()` explicitly
+when abandoning an iterator before the first read. A context signal supplied
 to the generated call also cancels it, including after the result arrives. Each iterator has
 one pending read at a time. A producer failure rejects a read with the typed code, reason and
 message, even after earlier reads succeeded. A transport loss fails pending reads and requests.
@@ -186,6 +192,13 @@ cancels the remote call. Call `Client::close_with` when the transport fails and 
   entry and returns the ordinary request slot before sending the stream result. The stream slot
   stays reserved through producer settlement. The default `max_streams` is 8 per connection.
   Further stream calls receive `exhausted/streams`. Zero disables stream admission.
+  The TypeScript client independently defaults to eight open streams. Its `maxStreams` option
+  sets this receiving limit, including zero. The client cancels each excess result and rejects
+  the call with `exhausted/streams`.
+- A compiled producer holds its revision's Store until it physically settles. While that
+  producer depends on remote reads, calls and factory admission on the same revision return
+  `unavailable/wasm_executor_busy`. Calls on other revisions can proceed. Drain or close the
+  stream before retrying against its revision.
 - Each read sends `{"op":"pull","payload":{"id":17,"bytes":65527}}` for one data frame.
   The available byte credit is at most `min(negotiated maxFrame, 65536) - 9`. A shorter frame
   consumes the entire grant. The sender waits for fresh credit, letting requests and notifications
@@ -201,6 +214,10 @@ cancels the remote call. Call `Client::close_with` when the transport fails and 
   after physical settlement. A consumer's ordinary one-way `cancel` with that ID closes the
   portable end and signals the producer's existing call context. Connection closure cancels
   all stream calls and releases their state as callbacks settle. Transport writes are never replayed.
+  Between pulls, a settled producer failure ends the stream and releases its slot. A successful
+  producer's buffered bytes remain available to read. A chunk or terminal preceding its stream
+  result fails the receiving client. The Rust server ignores valid late pulls and cancels after
+  the stream has settled and released its registration.
 
 ## Optional infrastructure
 
