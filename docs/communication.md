@@ -78,11 +78,11 @@ every hop on the transport path, including any relay. Authorization and remote-r
 remain separate from flow control.
 
 The client sends at most the smaller of its `maxPending` and the advertised `maxPending`.
-Further ordinary requests wait in a FIFO on the client. A reply frees a slot, including the
-initial result of a streaming call. FIFO governs transmission, and requests can complete in
-any order. Queued arguments are encoded at submission and cannot change while waiting. Frames
-prepared before the announcement are size-checked again before delivery. Servers retain their own
-admission checks against peers that exceed the announced window.
+Further ordinary requests wait in a FIFO on the client. A reply frees a request slot, including
+the initial result of a streaming call. Clients send the oldest eligible request first, and
+requests can complete in any order. Queued arguments are encoded at submission and cannot
+change while waiting. Frames prepared before the announcement are size-checked again before
+delivery. Servers retain their own admission checks against peers that exceed the announced window.
 
 The queue defaults to 1,024 requests and eight times the client's `maxFrame` in encoded bytes.
 Configure `maxQueued` and `maxQueuedBytes` on `RemoteHost` to change those bounds. For ordinary
@@ -190,11 +190,20 @@ cancels the remote call. Call `Client::close_with` when the transport fails and 
 - A stream result uses the ordinary reply `{"id":17,"ok":{"stream":17}}`. The originating request
   ID identifies the stream for its lifetime. The Rust server reserves one slot before producer
   entry and returns the ordinary request slot before sending the stream result. The stream slot
-  stays reserved through producer settlement. The default `max_streams` is 8 per connection.
-  Further stream calls receive `exhausted/streams`. Zero disables stream admission.
-  The TypeScript client independently defaults to eight open streams. Its `maxStreams` option
-  sets this receiving limit, including zero. The client cancels each excess result and rejects
-  the call with `exhausted/streams`.
+  stays reserved through producer settlement. The server's `Options::max_streams` defaults to 32
+  per connection. It refuses excess submissions with `exhausted/streams`.
+- Clients independently default to 32 pending or open stream results per connection. Set Rust's
+  `ClientOptions::max_streams` or the SDK client's `maxStreams` to configure the limit. A stream call
+  reserves its slot before delivery and gives it back after an initial refusal or a `stream-end`
+  event. Returning an iterator, aborting it, or dropping a Rust stream sends cancellation and keeps
+  the slot until the terminal event. Zero disables stream calls with `exhausted/streams`.
+- While stream slots are full, further stream calls wait in call order in the ordinary request
+  queue. Other requests can use available request slots while stream calls wait. The shared queue
+  defaults to 1,024 requests and 524,288 encoded bytes in Rust, and 1,024 requests and eight times
+  `maxFrame` in the SDK. Configure `max_queued` and `max_queued_bytes` in Rust or `maxQueued` and
+  `maxQueuedBytes` in the SDK. Count exhaustion returns `exhausted/pending_requests` and byte
+  exhaustion returns `exhausted/frame_size`. Dropping a queued Rust future or aborting a queued SDK
+  call removes its frame before delivery. Connection close rejects queued calls with its cause.
 - A compiled producer holds its revision's Store until it physically settles. While that
   producer depends on remote reads, calls and factory admission on the same revision return
   `unavailable/wasm_executor_busy`. Calls on other revisions can proceed. Drain or close the
