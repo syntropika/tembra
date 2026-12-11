@@ -82,7 +82,8 @@ Further ordinary requests wait in a FIFO on the client. A reply frees a request 
 the initial result of a streaming call. Clients send the oldest eligible request first, and
 requests can complete in any order. Queued arguments are encoded at submission and cannot
 change while waiting. Frames prepared before the announcement are size-checked again before
-delivery. Servers retain their own admission checks against peers that exceed the announced window.
+delivery. Clients assign request IDs as frames enter transport. Servers retain their own admission
+checks against peers that exceed the announced window.
 
 The queue defaults to 1,024 requests and eight times the client's `maxFrame` in encoded bytes.
 Configure `maxQueued` and `maxQueuedBytes` on `RemoteHost` to change those bounds. For ordinary
@@ -105,7 +106,9 @@ const remote = new RemoteHost(clientTransport, {
 await remote.ready; // This connection sends at most 32 ordinary requests concurrently.
 ```
 
-Cancellation removes an unsent request without sending a frame or consuming a server slot.
+Cancellation removes an unsent request before delivery. No request or `cancel` frame is sent for
+it, and it consumes no server slot. The SDK can send `release` to clean up owned WIT arguments
+the call already consumed.
 After transport delivery begins, cancellation rejects the caller and sends `cancel`, but retains
 the slot until the server replies. Late acquisitions and resource results are released through
 the existing cleanup path. Closing rejects active and queued requests with the connection's cause.
@@ -203,7 +206,9 @@ cancels the remote call. Call `Client::close_with` when the transport fails and 
   `maxFrame` in the SDK. Configure `max_queued` and `max_queued_bytes` in Rust or `maxQueued` and
   `maxQueuedBytes` in the SDK. Count exhaustion returns `exhausted/pending_requests` and byte
   exhaustion returns `exhausted/frame_size`. Dropping a queued Rust future or aborting a queued SDK
-  call removes its frame before delivery. Connection close rejects queued calls with its cause.
+  call removes its `call` frame before delivery and sends no `cancel` for it. SDK cleanup can send
+  `release` for owned WIT arguments through the separate release window. Connection close rejects
+  queued calls with its cause.
 - A compiled producer holds its revision's Store until it physically settles. While that
   producer depends on remote reads, calls and factory admission on the same revision return
   `unavailable/wasm_executor_busy`. Calls on other revisions can proceed. Drain or close the
