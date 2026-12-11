@@ -3,9 +3,9 @@
 //! Fixtures are real components encoded from small core modules and a WIT world, so they run
 //! without prebuilt guest toolchains: a synchronous import, a P3 `async func` import, and an
 //! async-lifted export that publishes its result before issuing its import (a task tail).
-use futures::{FutureExt, executor::LocalPool};
+use futures::{FutureExt, channel::oneshot, executor::LocalPool, future::Either};
 use serde_json::{Value, json};
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{cell::RefCell, future::Future, rc::Rc, time::Duration};
 use tembra::{Host, Orb, Reference, Service, core::Code};
 use tembra_executor_wasm::{Contract, Engine, Install, Limits};
 
@@ -16,8 +16,14 @@ use components::*;
 /// One observed dependency invocation: caller principal and argument.
 type Calls = Rc<RefCell<Vec<(String, u32)>>>;
 
-/// A trusted Rust provider of `world`'s single export whose result arrives after a real delay.
-fn native(world: &str, name: &str, method: &'static str, delay: Duration, calls: Calls) -> Orb {
+/// A trusted Rust provider that records its invocation when the supplied wait ends.
+fn native<F: Future<Output = ()> + 'static>(
+    world: &str,
+    name: &str,
+    method: &'static str,
+    wait: impl Fn() -> F + 'static,
+    calls: Calls,
+) -> Orb {
     let service = Contract::from_source("deps.wit", WIT, Some(world))
         .unwrap()
         .plan(name, 1, &Default::default())
@@ -30,10 +36,10 @@ fn native(world: &str, name: &str, method: &'static str, delay: Duration, calls:
             .signature(service.signature)
             .method(method, move |_, context, (value,): (u32,)| {
                 let calls = calls.clone();
+                let waiting = wait();
                 async move {
                     let principal = context.principal()?;
-                    futures_timer::Delay::new(delay).await;
-                    // Recorded after the delay: an entry proves physical completion.
+                    waiting.await;
                     calls.borrow_mut().push((principal, value));
                     Ok(value * 3)
                 }
@@ -132,7 +138,7 @@ fn synchronous_import_awaits_a_delayed_native_provider() {
         "math-provider",
         "math",
         "double",
-        Duration::from_millis(50),
+        || futures_timer::Delay::new(Duration::from_millis(50)),
         calls.clone(),
     );
     let consumer = engine
@@ -169,7 +175,7 @@ fn task_tail_imports_keep_their_originating_authority() {
         "slow-provider",
         "slow",
         "delayed",
-        Duration::from_millis(50),
+        || futures_timer::Delay::new(Duration::from_millis(50)),
         calls.clone(),
     );
     let consumer = engine
@@ -283,11 +289,22 @@ fn causal_reentry_through_a_trusted_provider_is_refused() {
 fn cancellation_settles_inflight_work_then_refuses_later_imports() {
     let engine = Engine::new(Limits::default()).unwrap();
     let calls = Calls::default();
+    let (enter, entered) = oneshot::channel();
+    let (resume, resumed) = oneshot::channel();
+    let first_import = RefCell::new(Some((enter, resumed)));
     let math = native(
         "math-provider",
         "math",
         "double",
-        Duration::from_millis(100),
+        move || {
+            let first = first_import.borrow_mut().take();
+            async move {
+                if let Some((enter, resumed)) = first {
+                    enter.send(()).unwrap();
+                    resumed.await.unwrap();
+                }
+            }
+        },
         calls.clone(),
     );
     let consumer = engine
@@ -304,14 +321,19 @@ fn cancellation_settles_inflight_work_then_refuses_later_imports() {
     let error = pool
         .run_until(host.root("alice", move |context| {
             async move {
-                let cancel = context.clone();
-                let (result, ()) = futures::join!(
-                    called.call::<_, Value>(&context, "quadruple", json!([2])),
-                    async move {
-                        futures_timer::Delay::new(Duration::from_millis(20)).await;
-                        cancel.cancel().unwrap();
-                    }
-                );
+                let (issued, response) = called
+                    .issue_portable::<_, Value>(&context, "quadruple", json!([2]))
+                    .await?;
+                let deadline = futures_timer::Delay::new(Duration::from_secs(5));
+                let Either::Left((Ok(()), _)) = futures::future::select(entered, deadline).await
+                else {
+                    panic!("the first dependency call did not start");
+                };
+                context.cancel()?;
+                resume.send(()).unwrap();
+                let result = response.await;
+                // The observer may return before the admitted call finishes its physical work.
+                issued.settled().await;
                 result
             }
             .boxed_local()
@@ -321,8 +343,6 @@ fn cancellation_settles_inflight_work_then_refuses_later_imports() {
         error.message.contains("cancelled") || error.message.contains("component trap"),
         "{error}"
     );
-    // The observer may return first; the host keeps driving the admitted physical call.
-    pool.run_until(futures_timer::Delay::new(Duration::from_millis(300)));
     assert_eq!(
         *calls.borrow(),
         vec![("alice".to_owned(), 2)],
