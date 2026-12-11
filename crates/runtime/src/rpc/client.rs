@@ -1,5 +1,8 @@
 //! A local Rust caller for the same receiving windows and byte stream protocol.
-use super::{Code, Error, MAX_ID, Result, Sender, VERSION, encode, invalid, positive, size_error};
+use super::{
+    Code, DEFAULT_MAX_STREAMS, Error, MAX_ID, Result, Sender, VERSION, encode, invalid, positive,
+    size_error,
+};
 use futures::{channel::oneshot, task::AtomicWaker};
 use serde_json::{Value, json};
 use std::{
@@ -22,9 +25,11 @@ pub struct ClientOptions {
     pub max_frame: usize,
     /// Maximum active ordinary requests and, separately, active releases.
     pub max_pending: usize,
-    /// Maximum ordinary requests waiting to send.
+    /// Maximum pending or open stream results (default 32). Zero refuses all stream calls.
+    pub max_streams: usize,
+    /// Maximum ordinary requests, including stream calls, waiting to send (default 1,024).
     pub max_queued: usize,
-    /// Maximum bytes of ordinary requests waiting to send.
+    /// Maximum encoded bytes of ordinary requests waiting to send (default 524,288).
     pub max_queued_bytes: usize,
 }
 
@@ -34,6 +39,7 @@ impl Default for ClientOptions {
         Self {
             max_frame: 65_536,
             max_pending: 64,
+            max_streams: DEFAULT_MAX_STREAMS,
             max_queued: 1024,
             max_queued_bytes: 8 * 65_536,
         }
@@ -72,8 +78,12 @@ impl Client {
         if options.max_frame == 0 || options.max_frame as u64 > MAX_ID || options.max_pending == 0 {
             return Err(invalid("RPC limits must be positive safe integers"));
         }
-        let ordinary = Window::new(options.max_queued, options.max_queued_bytes);
-        let releases = Window::new(usize::MAX, options.max_frame);
+        let ordinary = Window::new(
+            options.max_queued,
+            options.max_queued_bytes,
+            options.max_streams,
+        );
+        let releases = Window::new(usize::MAX, options.max_frame, 0);
         Ok(Self(Rc::new(Peer {
             frame: Cell::new(options.max_frame),
             options,
@@ -124,7 +134,8 @@ impl Client {
         }
     }
 
-    /// Invoke a checked WIT call with a whole async byte stream result.
+    /// Invoke a checked WIT call once request and stream capacity are available.
+    /// Dropping the future cancels the request, including while it waits for a slot.
     /// The payload uses the captured WIT call envelope, including its signature and input text.
     pub async fn call_stream(&self, payload: Value) -> Result<RemoteByteStream> {
         match self.0.request("call", payload, true).await? {

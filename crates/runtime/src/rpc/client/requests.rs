@@ -1,5 +1,6 @@
 //! Outgoing requests keep captured frames in a byte-bounded FIFO until admitted.
 use super::*;
+use std::collections::BTreeSet;
 
 pub(super) struct Request {
     pub acquire: bool,
@@ -10,6 +11,8 @@ pub(super) struct Request {
 pub(super) struct Window {
     pub limit: usize,
     pub active: BTreeMap<u64, Request>,
+    streams: BTreeSet<u64>,
+    max_streams: usize,
     waiting: BTreeMap<u64, (Vec<u8>, Request)>,
     bytes: usize,
     max_count: usize,
@@ -19,10 +22,12 @@ pub(super) struct Window {
 
 impl Window {
     /// Keep a window closed until its receiving limit is announced.
-    pub fn new(max_count: usize, max_bytes: usize) -> Self {
+    pub fn new(max_count: usize, max_bytes: usize, max_streams: usize) -> Self {
         Self {
             limit: 0,
             active: BTreeMap::new(),
+            streams: BTreeSet::new(),
+            max_streams,
             waiting: BTreeMap::new(),
             bytes: 0,
             max_count,
@@ -33,7 +38,10 @@ impl Window {
 
     /// Capture work in order, spending queue capacity only if it cannot be sent immediately.
     pub fn submit(&mut self, id: u64, frame: Vec<u8>, request: Request) -> Result<()> {
-        if self.draining || !self.waiting.is_empty() || self.active.len() >= self.limit {
+        if request.stream && self.max_streams == 0 {
+            return Err(Error::new(Code::Exhausted, "streams", "open stream limit"));
+        }
+        if self.draining || !self.can_start(&request) || self.next_id().is_some() {
             if self.waiting.len() >= self.max_count {
                 return Err(Error::new(
                     Code::Exhausted,
@@ -57,11 +65,39 @@ impl Window {
         Some((frame, request))
     }
 
-    /// Return the next waiting ID once a slot is available.
-    fn next(&self) -> Option<u64> {
-        (self.active.len() < self.limit)
-            .then(|| self.waiting.first_key_value().map(|(id, _)| *id))
-            .flatten()
+    /// Check both slots that a stream call needs to enter the transport.
+    fn can_start(&self, request: &Request) -> bool {
+        self.active.len() < self.limit && (!request.stream || self.streams.len() < self.max_streams)
+    }
+
+    /// Find the oldest eligible request so stream saturation cannot block ordinary calls.
+    fn next_id(&self) -> Option<u64> {
+        if self.active.len() >= self.limit {
+            return None;
+        }
+        self.waiting
+            .iter()
+            .find_map(|(&id, (_, request))| self.can_start(request).then_some(id))
+    }
+
+    /// Transfer the next eligible frame out of the byte budget.
+    fn next(&mut self) -> Option<(u64, Vec<u8>, Request)> {
+        let id = self.next_id()?;
+        let (frame, request) = self.take(id)?;
+        Some((id, frame, request))
+    }
+
+    /// Reserve both slots before the transport can respond synchronously.
+    fn start(&mut self, id: u64, request: Request) {
+        if request.stream {
+            self.streams.insert(id);
+        }
+        self.active.insert(id, request);
+    }
+
+    /// Return a reservation after an initial refusal or a published stream's terminal frame.
+    pub fn finish_stream(&mut self, id: u64) -> bool {
+        self.streams.remove(&id)
     }
 
     /// Detect frames for requests that have yet to publish an initial result.
@@ -73,6 +109,7 @@ impl Window {
     pub fn close(&mut self, error: &Error) {
         let waiting = std::mem::take(&mut self.waiting);
         let active = std::mem::take(&mut self.active);
+        self.streams.clear();
         self.bytes = 0;
         for mut request in waiting
             .into_values()
@@ -195,6 +232,9 @@ impl Peer {
         };
         let response = self.decode_reply(id, frame, &request);
         let malformed = response.as_ref().err().cloned();
+        if request.stream && matches!(&response, Ok(Err(_))) {
+            self.ordinary.borrow_mut().finish_stream(id);
+        }
         if let Some(send) = request.response {
             let _ = send.send(response.flatten());
         } else {
@@ -270,12 +310,7 @@ impl Peer {
         }
         window.borrow_mut().draining = true;
         loop {
-            let work = {
-                let mut window = window.borrow_mut();
-                window
-                    .next()
-                    .and_then(|id| window.take(id).map(|(frame, request)| (id, frame, request)))
-            };
+            let work = window.borrow_mut().next();
             let Some((id, frame, request)) = work else {
                 break;
             };
@@ -288,7 +323,7 @@ impl Peer {
                 }
                 continue;
             }
-            window.borrow_mut().active.insert(id, request);
+            window.borrow_mut().start(id, request);
             if self.send(frame).is_err() {
                 break;
             }

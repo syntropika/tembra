@@ -22,6 +22,7 @@ export function connect(
     maxPending?: number;
     maxQueued?: number;
     serverPending?: number;
+    serverStreams?: number;
     maxStreams?: number;
   } = {},
 ) {
@@ -31,9 +32,9 @@ export function connect(
     stderr: "pipe",
     env: {
       ...process.env,
-      ...(limits.maxStreams === undefined
+      ...(limits.serverStreams === undefined
         ? {}
-        : { TEMBRA_RPC_MAX_STREAMS: String(limits.maxStreams) }),
+        : { TEMBRA_RPC_MAX_STREAMS: String(limits.serverStreams) }),
       ...(limits.maxReferences ? { TEMBRA_RPC_MAX_REFERENCES: String(limits.maxReferences) } : {}),
       ...(limits.maxFrame ? { TEMBRA_RPC_MAX_FRAME: String(limits.maxFrame) } : {}),
       ...(limits.serverPending ? { TEMBRA_RPC_MAX_PENDING: String(limits.serverPending) } : {}),
@@ -98,6 +99,7 @@ export function connect(
   })();
   const remote = new RemoteHost(transport, {
     ...(limits.maxPending === undefined ? {} : { maxPending: limits.maxPending }),
+    ...(limits.maxStreams === undefined ? {} : { maxStreams: limits.maxStreams }),
     ...(limits.maxQueued === undefined ? {} : { maxQueued: limits.maxQueued }),
     ...(limits.maxFrame === undefined ? {} : { maxFrame: limits.maxFrame }),
   });

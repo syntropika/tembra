@@ -29,7 +29,7 @@ async function peer(options: Limits = {}) {
         const { id, op } = request;
         sent.push(request);
         if (op === "hello")
-          frame({ event: "ready", payload: { version: 2, maxPending: 1, maxFrame: 65_536 } });
+          frame({ event: "ready", payload: { version: 2, maxPending: 64, maxFrame: 65_536 } });
         else if (op === "get")
           frame({ id, ok: { reference: 1, methods: ["read"], resources: 1, signature: "test" } });
       },
@@ -42,6 +42,8 @@ async function peer(options: Limits = {}) {
     remote,
     sent,
     frame,
+    /** Submit a checked stream call even when the frame must wait in the window. */
+    call: () => client.call<AsyncIterableIterator<Uint8Array>>("read", []),
     chunk(id: number) {
       const buffer = Buffer.alloc(10);
       buffer[0] = 0xff;
@@ -62,26 +64,63 @@ async function peer(options: Limits = {}) {
   };
 }
 
-test("the receiving stream limit cancels excess heads and recovers after return before reading", async () => {
-  const wire = await peer({ maxStreams: 1 });
+test("stream reservations cover pending heads, cancellation settlement and initial refusals", async () => {
+  const wire = await peer({ maxStreams: 1, maxPending: 4 });
   try {
     const first = await wire.start();
+    const waiting = wire.call();
+    const afterRefusal = wire.call();
+    void waiting.catch(() => {});
+    void afterRefusal.catch(() => {});
+    const calls = () => wire.sent.filter(({ op }) => op === "call").map(({ id }) => id);
+    expect(calls()).toEqual([first.id]);
     wire.frame({ id: first.id, ok: { stream: first.id } });
     const stream = await first.result;
-    const excess = await wire.start();
-    wire.frame({ id: excess.id, ok: { stream: excess.id } });
-    await expect(excess.result).rejects.toMatchObject({ code: "exhausted", reason: "streams" });
-    expect(wire.sent.at(-1)).toMatchObject({ op: "cancel", payload: { id: excess.id } });
     await stream.return!();
     expect(wire.sent.at(-1)).toMatchObject({ op: "cancel", payload: { id: first.id } });
+    expect(calls()).toEqual([first.id]);
     wire.frame({ event: "stream-end", payload: { id: first.id } });
-    const next = await wire.start();
-    wire.frame({ id: next.id, ok: { stream: next.id } });
-    await (
-      await next.result
-    ).return!();
+    expect(calls()).toEqual([first.id, first.id + 1]);
+    wire.frame({
+      id: first.id + 1,
+      error: { code: "exhausted", reason: "streams", message: "server stream limit" },
+    });
+    await expect(waiting).rejects.toMatchObject({ code: "exhausted", reason: "streams" });
+    expect(calls()).toEqual([first.id, first.id + 1, first.id + 2]);
+    wire.frame({ id: first.id + 2, ok: { stream: first.id + 2 } });
+    wire.frame({ event: "stream-end", payload: { id: first.id + 2 } });
+    await expect((await afterRefusal).next()).resolves.toMatchObject({ done: true });
   } finally {
     wire.remote.close();
+  }
+});
+
+test("stream calls use the ordinary request queue count and byte budgets", async () => {
+  for (const [options, reason] of [
+    [{ maxQueued: 1 }, "pending_requests"],
+    [{ maxQueuedBytes: 0 }, "frame_size"],
+  ] as const) {
+    const wire = await peer({ maxStreams: 1, ...options });
+    try {
+      const { result, id } = await wire.start();
+      wire.frame({ id, ok: { stream: id } });
+      await result;
+      const queued = "maxQueued" in options ? wire.call() : undefined;
+      void queued?.catch(() => {});
+      await expect(wire.call()).rejects.toMatchObject({ code: "exhausted", reason });
+      expect(wire.sent.filter(({ op }) => op === "call")).toHaveLength(1);
+      const ordinary = wire.remote.installedOrbs();
+      const request = wire.sent.at(-1)!;
+      expect(request.op).toBe("describe");
+      wire.frame({ id: request.id, ok: [] });
+      await expect(ordinary).resolves.toEqual([]);
+      wire.remote.close();
+      if (queued) {
+        await expect(queued).rejects.toMatchObject({ code: "gone", reason: "connection" });
+      }
+    } finally {
+      wire.remote.close();
+    }
   }
 });
 

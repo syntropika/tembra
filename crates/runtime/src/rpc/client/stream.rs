@@ -60,6 +60,7 @@ impl Drop for RemoteByteStream {
     /// Cancel a live stream without keeping its owning connection alive.
     fn drop(&mut self) {
         if let Some(peer) = self.peer.upgrade() {
+            // Keep the reservation until the server confirms the producer has settled.
             peer.streams.borrow_mut().remove(&self.id);
             if !self.state.ended.get() && peer.check().is_ok() {
                 let _ = peer.control(json!({"op":"cancel","payload":{"id":self.id}}));
@@ -128,8 +129,12 @@ impl Peer {
             .borrow_mut()
             .remove(&id)
             .and_then(|stream| stream.upgrade());
+        let released = self.ordinary.borrow_mut().finish_stream(id);
         if let Some(stream) = stream {
             stream.finish(error);
+        }
+        if released {
+            self.drain(false);
         }
         Ok(())
     }

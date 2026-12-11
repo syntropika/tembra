@@ -55,16 +55,21 @@ async function withClient<T>(
   wit: URL,
   orb: string,
   verify: (client: T, connection: ReturnType<typeof connect>, root: string) => Promise<void>,
-  expectedFailure?: string,
+  options: {
+    maxStreams?: number;
+    serverStreams?: number;
+    expectedFailure?: string;
+  } = {},
 ) {
   const root = await mkdtemp(
     path.join(process.env.TEMBRA_TEST_ARTIFACTS ?? tmpdir(), "tembra-rpc-streams-"),
   );
+  const { expectedFailure, ...limits } = options;
   const connection = connect("native", {
     maxFrame: frame,
     maxPending: 1,
     serverPending: 1,
-    maxStreams: 1,
+    ...limits,
   });
   try {
     await writeFile(path.join(root, "package.json"), '{"type":"module"}');
@@ -110,28 +115,121 @@ test.skipIf(!process.env.TEMBRA_RPC_HOST)(
 );
 
 test.skipIf(!process.env.TEMBRA_RPC_HOST)(
-  "a stream slot is refused before execution and reused after a partial cancellation",
+  "the Rust server refuses a client above its stream limit and recovers after cancellation",
   async () => {
-    await withClient<Files>(nativeWit, "files", async (files, connection) => {
-      const stats = await connection.remote.get("stream-stats", "main");
-      const stream = await files.readFile(length, null, frame);
-      await expect(files.readFile(1, null, null)).rejects.toMatchObject({
-        code: "exhausted",
-        reason: "streams",
-      });
-      expect((await stream.next()).done).toBe(false);
-      expect((await stream.next()).done).toBe(false);
-      const pending = stream.next();
-      expect(await stats.counts()).toEqual({ started: 1, read: 1, stopped: 0 });
-      await stream.return!();
-      expect((await pending).done).toBe(true);
-      for (let attempt = 0; ; attempt++) {
-        if ((await stats.counts()).stopped === 1) break;
-        if (attempt === 99) throw new Error("Cancelled producer did not settle");
+    await withClient<Files>(
+      nativeWit,
+      "files",
+      async (files, connection) => {
+        const stats = await connection.remote.get("stream-stats", "main");
+        const stream = await files.readFile(length, null, frame);
+        await expect(files.readFile(1, null, null)).rejects.toMatchObject({
+          code: "exhausted",
+          reason: "streams",
+        });
+        expect((await stream.next()).done).toBe(false);
+        expect((await stream.next()).done).toBe(false);
+        const pending = stream.next();
+        expect(await stats.counts()).toEqual({
+          started: 1,
+          read: 1,
+          stopped: 0,
+        });
+        await stream.return!();
+        expect((await pending).done).toBe(true);
+        for (let attempt = 0; ; attempt++) {
+          if ((await stats.counts()).stopped === 1) break;
+          if (attempt === 99) throw new Error("Cancelled producer did not settle");
+        }
+        const empty = await files.readFile(0, null, null);
+        expect((await empty.next()).done).toBe(true);
+      },
+      { serverStreams: 1 },
+    );
+  },
+);
+
+test.skipIf(!process.env.TEMBRA_RPC_HOST)(
+  "forty concurrent generated calls use the default stream slots in call order",
+  async () => {
+    await withClient<Files>(nativeWit, "files", async (files, wire) => {
+      const stats = await wire.remote.get("stream-stats", "main");
+      const calls = Array.from({ length: 40 }, (_, index) => files.readFile(index + 1, null, null));
+      const all = Promise.all(calls);
+      void all.catch(() => {});
+      const opened = await Promise.all(calls.slice(0, 32));
+      const sent = () => wire.sent.filter(({ payload }) => payload?.method === "read-file");
+      expect(sent()).toHaveLength(32);
+      expect(await stats.counts()).toMatchObject({ started: 32, stopped: 0 });
+      for (let index = 32; index < calls.length; index++) {
+        const previous = opened.pop()!;
+        if (index % 2 === 0) {
+          expect((await previous.next()).done).toBe(false);
+          expect((await previous.next()).done).toBe(true);
+        } else {
+          await previous.return!();
+        }
+        const next = await calls[index]!;
+        expect(sent()).toHaveLength(index + 1);
+        expect((await next.next()).value).toHaveLength(index + 1);
+        opened.unshift(next);
       }
-      const empty = await files.readFile(0, null, null);
-      expect((await empty.next()).done).toBe(true);
+      for (const stream of opened) {
+        for await (const chunk of stream) expect(chunk.length).toBeGreaterThan(0);
+      }
+      expect(await all).toHaveLength(40);
+      expect(await stats.counts()).toMatchObject({ started: 40, stopped: 40 });
     });
+  },
+);
+
+test.skipIf(!process.env.TEMBRA_RPC_HOST)(
+  "a queued generated call can abort unsent and a disconnect rejects the remaining stream queue",
+  async () => {
+    await withClient<Files>(
+      nativeWit,
+      "files",
+      async (files, wire) => {
+        const application = createHost();
+        try {
+          const stats = await wire.remote.get("stream-stats", "main");
+          const first = await files.readFile(0, null, null);
+          await application.root(async (context) => {
+            const cancelled = files.readFile(1, null, null, context);
+            void cancelled.catch(() => {});
+            context.cancel();
+            await expect(cancelled).rejects.toMatchObject({
+              code: "cancelled",
+            });
+          });
+          const sent = () => wire.sent.filter(({ payload }) => payload?.method === "read-file");
+          expect(sent()).toHaveLength(1);
+          expect(wire.sent.some(({ op }) => op === "cancel")).toBe(false);
+          const replacement = files.readFile(2, null, null);
+          expect((await first.next()).done).toBe(true);
+          const opened = await replacement;
+          const queued = files.readFile(3, null, null);
+          void queued.catch(() => {});
+          expect(await stats.counts()).toMatchObject({
+            started: 2,
+            stopped: 1,
+          });
+          wire.remote.close();
+          await expect(queued).rejects.toMatchObject({ code: "gone", reason: "connection" });
+          await expect(opened.next()).rejects.toMatchObject({
+            code: "gone",
+            reason: "connection",
+          });
+          expect(sent().map(({ payload }) => payload?.input)).toEqual([
+            "[0,null,null]",
+            "[2,null,null]",
+          ]);
+        } finally {
+          await application.close();
+        }
+      },
+      { maxStreams: 1 },
+    );
   },
 );
 
@@ -190,7 +288,7 @@ test.skipIf(!process.env.TEMBRA_RPC_HOST)(
           Promise.race([wire.child.exited, Bun.sleep(1000).then(() => 0)]),
         ).resolves.not.toBe(0);
       },
-      "duplicate request id",
+      { expectedFailure: "duplicate request id" },
     );
   },
 );
@@ -284,35 +382,40 @@ test.skipIf(noCompiled)(
 test.skipIf(noCompiled)(
   "a compiled stream trap returns its slot without waiting for another pull",
   async () => {
-    await withClient<Frames>(compiledWit, "frames", async (provider, wire, root) => {
-      const native = await generatedClient<Files>(root, nativeWit, "files", wire.remote);
-      const control = await wire.remote.get("control", "main");
-      const trapped = await provider.frames(2, frame, 1);
-      const id = wire.sent.at(-1)!.id;
-      expect((await trapped.next()).done).toBe(false);
-      const deadline = Date.now() + 3000;
-      while (
-        !wire.received.some(
-          (message) => message.event === "stream-end" && message.payload?.id === id,
-        )
-      ) {
-        if (Date.now() >= deadline)
-          throw new Error("The producer did not publish its terminal between pulls");
-        await Bun.sleep(5);
-      }
-      const replacement = await native.readFile(0, null, null);
-      expect((await replacement.next()).done).toBe(true);
-      expect(await control.errors()).toMatchObject([
-        { code: "unavailable", reason: "wasm_executor" },
-      ]);
-      await expect(trapped.next()).rejects.toMatchObject({
-        code: "unavailable",
-        reason: "wasm_executor",
-      });
-      expect((await trapped.next()).done).toBe(true);
-      expect(
-        wire.sent.filter((message) => message.op === "pull" && message.payload?.id === id),
-      ).toHaveLength(1);
-    });
+    await withClient<Frames>(
+      compiledWit,
+      "frames",
+      async (provider, wire, root) => {
+        const native = await generatedClient<Files>(root, nativeWit, "files", wire.remote);
+        const control = await wire.remote.get("control", "main");
+        const trapped = await provider.frames(2, frame, 1);
+        const id = wire.sent.at(-1)!.id;
+        expect((await trapped.next()).done).toBe(false);
+        const deadline = Date.now() + 3000;
+        while (
+          !wire.received.some(
+            (message) => message.event === "stream-end" && message.payload?.id === id,
+          )
+        ) {
+          if (Date.now() >= deadline)
+            throw new Error("The producer did not publish its terminal between pulls");
+          await Bun.sleep(5);
+        }
+        const replacement = await native.readFile(0, null, null);
+        expect((await replacement.next()).done).toBe(true);
+        expect(await control.errors()).toMatchObject([
+          { code: "unavailable", reason: "wasm_executor" },
+        ]);
+        await expect(trapped.next()).rejects.toMatchObject({
+          code: "unavailable",
+          reason: "wasm_executor",
+        });
+        expect((await trapped.next()).done).toBe(true);
+        expect(
+          wire.sent.filter((message) => message.op === "pull" && message.payload?.id === id),
+        ).toHaveLength(1);
+      },
+      { maxStreams: 1, serverStreams: 1 },
+    );
   },
 );

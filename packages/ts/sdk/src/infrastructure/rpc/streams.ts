@@ -9,17 +9,10 @@ export class RemoteStreams {
   readonly #open = new Map<number, RemoteByteStream>();
 
   /** Share the existing connection, frame negotiation and cancellation operation. */
-  constructor(
-    private readonly channel: Channel,
-    private readonly maxOpen: number,
-  ) {}
+  constructor(private readonly channel: Channel) {}
 
   /** Register the end before the call's request slot is returned to the queue. */
-  open(
-    id: number,
-    head: unknown,
-    signal?: AbortSignal,
-  ): AsyncIterableIterator<Uint8Array> | undefined {
+  open(id: number, head: unknown, signal?: AbortSignal): AsyncIterableIterator<Uint8Array> {
     if (
       typeof head !== "object" ||
       head === null ||
@@ -30,10 +23,6 @@ export class RemoteStreams {
       throw new TembraError(Errors.Invalid.RpcFrame);
     const bytes = Math.min(this.channel.frameLimit, MAX_CHUNK_FRAME) - CHUNK_HEADER;
     if (bytes <= 0) throw new TembraError(Errors.Invalid.RpcFrame);
-    if (this.#open.size >= this.maxOpen) {
-      this.#send(RpcOp.Cancel, { id });
-      return;
-    }
     const stream = new RemoteByteStream(
       bytes,
       () => this.#send(STREAM_PULL, { id, bytes }),
@@ -64,8 +53,8 @@ export class RemoteStreams {
     if (stream) stream.chunk(frame.subarray(CHUNK_HEADER));
   }
 
-  /** Preserve a remote terminal error for the waiting or next read. */
-  end(payload: unknown, checkOrder: (id: number) => void): void {
+  /** Preserve the terminal outcome and identify the reservation the producer has returned. */
+  end(payload: unknown, checkOrder: (id: number) => void): number {
     if (
       typeof payload !== "object" ||
       payload === null ||
@@ -79,6 +68,7 @@ export class RemoteStreams {
     const error = "error" in payload ? payload.error : undefined;
     if (error !== undefined && !isDescriptor(error)) throw new TembraError(Errors.Invalid.RpcFrame);
     this.#open.get(payload.id)?.finish(error === undefined ? undefined : new TembraError(error));
+    return payload.id;
   }
 
   /** Reject pending reads and detach all stream cancellation listeners. */

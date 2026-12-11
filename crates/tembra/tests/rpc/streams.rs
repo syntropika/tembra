@@ -21,11 +21,19 @@ struct Pair {
     stats: Rc<fixture::Stats>,
     chunks: Rc<Cell<usize>>,
     state_events: Rc<Cell<usize>>,
+    sent: Frames,
     acquired: Value,
 }
 
 impl Pair {
     fn new(max_streams: usize) -> Self {
+        Self::with_options(ClientOptions::default(), |limits| {
+            limits.max_pending = 1;
+            limits.max_streams = max_streams;
+        })
+    }
+
+    fn with_options(client_options: ClientOptions, configure: impl FnOnce(&mut Options)) -> Self {
         let mut pool = LocalPool::new();
         let host = Host::new(pool.spawner());
         let stats = Rc::new(fixture::Stats::default());
@@ -50,9 +58,8 @@ impl Pair {
         let client_link = Rc::new(RefCell::new(std::rc::Weak::<Client>::new()));
         let target = client_link.clone();
         let mut limits = options();
-        limits.max_pending = 1;
-        limits.max_streams = max_streams;
         limits.max_frame = FRAME * 2;
+        configure(&mut limits);
         let server = Rc::new(serve(host.clone(), limits, move |bytes| {
             assert!(bytes.len() <= FRAME);
             if bytes.first() == Some(&0xff) {
@@ -63,9 +70,14 @@ impl Pair {
             target.borrow().upgrade().unwrap().receive(&bytes)
         }));
         let target = Rc::downgrade(&server);
+        let sent = Frames::default();
+        let outgoing = sent.clone();
         let client = Rc::new(
-            Client::new(ClientOptions::default(), move |bytes| {
+            Client::new(client_options, move |bytes| {
                 assert!(bytes.len() <= FRAME);
+                outgoing
+                    .borrow_mut()
+                    .push(serde_json::from_slice(&bytes).unwrap());
                 target.upgrade().unwrap().receive(&bytes)
             })
             .unwrap(),
@@ -88,6 +100,7 @@ impl Pair {
             stats,
             chunks,
             state_events,
+            sent,
             acquired,
         }
     }
@@ -98,11 +111,16 @@ impl Pair {
         fail: Option<u32>,
         pause: Option<u32>,
     ) -> tembra::Result<RemoteByteStream> {
-        self.pool.run_until(self.client.call_stream(json!({
+        let payload = self.stream_payload(length, fail, pause);
+        self.pool.run_until(self.client.call_stream(payload))
+    }
+
+    fn stream_payload(&self, length: u32, fail: Option<u32>, pause: Option<u32>) -> Value {
+        json!({
             "reference": self.acquired["reference"], "method": "read-file",
             "input": json!([length, fail, pause]).to_string(),
             "capabilities": {"signature": self.acquired["signature"]},
-        })))
+        })
     }
 
     fn check_cleanup(&mut self) {
@@ -169,7 +187,7 @@ fn a_large_stream_uses_one_credit_per_chunk_and_releases_the_request_window() {
 }
 
 #[test]
-fn dropping_a_partial_stream_releases_its_producer_and_concurrent_slot() {
+fn the_server_refuses_a_peer_above_its_stream_limit_and_recovers_after_cancellation() {
     let mut pair = Pair::new(1);
     let mut stream = pair
         .request_stream(TOTAL, None, Some(fixture::CHUNK))
@@ -192,6 +210,135 @@ fn dropping_a_partial_stream_releases_its_producer_and_concurrent_slot() {
     assert_eq!(pair.stats.stopped.get(), 1);
     let mut replacement = pair.request_stream(0, None, None).unwrap();
     assert!(pair.pool.run_until(replacement.next()).is_none());
+    pair.check_cleanup();
+}
+
+#[test]
+fn forty_concurrent_stream_calls_use_the_default_slots_in_call_order() {
+    let mut pair = Pair::with_options(ClientOptions::default(), |_| {});
+    let client = pair.client.clone();
+    let mut calls: Vec<_> = (1..=40)
+        .map(|length| Box::pin(client.call_stream(pair.stream_payload(length, None, None))))
+        .collect();
+    pair.pool.run_until(async {
+        for call in &mut calls {
+            assert!(poll!(call).is_pending());
+        }
+    });
+    assert_eq!(pair.sent.borrow().len(), 34); // Greeting, acquisition and 32 calls.
+    let opened = pair
+        .pool
+        .run_until(futures::future::join_all(calls.drain(..32)));
+    assert_eq!(pair.stats.started.get(), 32);
+    assert!(
+        pair.pool
+            .run_until(pair.client.request("describe", Value::Null))
+            .unwrap()
+            .is_array()
+    );
+    let mut opened: Vec<_> = opened.into_iter().map(Result::unwrap).collect();
+    for (index, call) in calls.into_iter().enumerate() {
+        let mut first = opened.pop().unwrap();
+        if index % 2 == 0 {
+            assert!(pair.pool.run_until(first.next()).unwrap().is_ok());
+            assert!(pair.pool.run_until(first.next()).is_none());
+        } else {
+            let sent = pair.sent.borrow().len();
+            drop(first);
+            assert_eq!(pair.sent.borrow().len(), sent + 1); // Only cancel leaves before settlement.
+        }
+        let mut next = pair.pool.run_until(call).unwrap();
+        assert_eq!(pair.stats.started.get(), 33 + index as u32);
+        assert_eq!(
+            pair.pool.run_until(next.next()).unwrap().unwrap().len(),
+            33 + index
+        );
+        opened.insert(0, next);
+    }
+    for mut stream in opened {
+        while let Some(chunk) = pair.pool.run_until(stream.next()) {
+            chunk.unwrap();
+        }
+    }
+    assert_eq!(pair.stats.stopped.get(), 40);
+    pair.check_cleanup();
+}
+
+#[test]
+fn dropping_a_queued_stream_call_returns_both_queue_budgets_without_sending() {
+    let mut pair = Pair::with_options(
+        ClientOptions {
+            max_streams: 1,
+            max_queued: 1,
+            max_queued_bytes: 256,
+            ..ClientOptions::default()
+        },
+        |_| {},
+    );
+    let mut first = pair.request_stream(0, None, None).unwrap();
+    let client = pair.client.clone();
+    let mut oversized = pair.stream_payload(0, None, None);
+    oversized["padding"] = json!("x".repeat(256));
+    let error = pair
+        .pool
+        .run_until(pair.client.call_stream(oversized))
+        .err()
+        .unwrap();
+    assert_eq!(error.reason, "frame_size");
+    let mut cancelled = Box::pin(client.call_stream(pair.stream_payload(1, None, None)));
+    pair.pool
+        .run_until(async { assert!(poll!(&mut cancelled).is_pending()) });
+    assert_eq!(
+        pair.request_stream(2, None, None).err().unwrap().reason,
+        "pending_requests"
+    );
+    assert!(
+        pair.pool
+            .run_until(client.request("describe", Value::Null))
+            .unwrap()
+            .is_array()
+    );
+    drop(cancelled);
+    assert_eq!(pair.sent.borrow().len(), 4);
+    let mut next = Box::pin(client.call_stream(pair.stream_payload(3, None, None)));
+    pair.pool
+        .run_until(async { assert!(poll!(&mut next).is_pending()) });
+    assert!(pair.pool.run_until(first.next()).is_none());
+    let mut next = pair.pool.run_until(next).unwrap();
+    assert_eq!(pair.pool.run_until(next.next()).unwrap().unwrap().len(), 3);
+    assert!(pair.pool.run_until(next.next()).is_none());
+    assert_eq!(pair.stats.started.get(), 2);
+    assert_eq!(
+        pair.sent
+            .borrow()
+            .iter()
+            .filter(|frame| frame["op"] == "call")
+            .map(|frame| frame["id"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [2, 7]
+    );
+    pair.check_cleanup();
+}
+
+#[test]
+fn closing_rejects_stream_calls_waiting_for_a_slot_with_the_transport_cause() {
+    let mut pair = Pair::with_options(
+        ClientOptions {
+            max_streams: 1,
+            ..ClientOptions::default()
+        },
+        |_| {},
+    );
+    let mut first = pair.request_stream(0, None, None).unwrap();
+    let mut queued = Box::pin(pair.client.call_stream(pair.stream_payload(0, None, None)));
+    pair.pool
+        .run_until(async { assert!(poll!(&mut queued).is_pending()) });
+    let cause = Error::new(Code::Unavailable, "relay", "relay disconnected");
+    pair.client.close_with(cause.clone());
+    assert_eq!(pair.pool.run_until(queued).err(), Some(cause.clone()));
+    assert_eq!(pair.pool.run_until(first.next()), Some(Err(cause)));
+    assert_eq!(pair.sent.borrow().len(), 3);
+    assert_eq!(pair.stats.started.get(), 1);
     pair.check_cleanup();
 }
 

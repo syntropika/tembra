@@ -24,6 +24,7 @@ use resources::{Capabilities, Target};
 
 const VERSION: u64 = 2;
 const MAX_ID: u64 = 9_007_199_254_740_991;
+const DEFAULT_MAX_STREAMS: usize = 32;
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -63,7 +64,7 @@ pub struct Options {
     pub max_pending: usize,
     /// Maximum acquired remote claims (default 32).
     pub max_references: usize,
-    /// Maximum pending or open stream results (default 8). Zero refuses all streams.
+    /// Maximum pending or open stream results (default 32). Zero refuses all streams.
     pub max_streams: usize,
 }
 
@@ -81,7 +82,7 @@ impl Options {
             max_frame: 65_536,
             max_pending: 64,
             max_references: 32,
-            max_streams: 8,
+            max_streams: DEFAULT_MAX_STREAMS,
         }
     }
 }

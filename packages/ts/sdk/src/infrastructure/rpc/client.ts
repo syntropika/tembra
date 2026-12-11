@@ -51,7 +51,7 @@ export class RemoteHost {
     // Callers can issue requests immediately; they need not observe readiness separately.
     void this.ready.catch(() => {});
     const maxFrame = options.maxFrame ?? DEFAULT_MAX_FRAME;
-    const maxStreams = options.maxStreams ?? 8;
+    const maxStreams = options.maxStreams ?? 32;
     if (!Number.isSafeInteger(maxStreams) || maxStreams < 0)
       throw new TembraError(
         Errors.Invalid.RpcRequest,
@@ -61,6 +61,7 @@ export class RemoteHost {
       0,
       options.maxQueued ?? 1024,
       options.maxQueuedBytes ?? 8 * maxFrame,
+      maxStreams,
     );
     this.#releases = new RequestWindow(0, Number.MAX_SAFE_INTEGER, maxFrame);
     this.channel = new Channel(
@@ -98,7 +99,8 @@ export class RemoteHost {
             "The server must announce its RPC window first",
           );
         if (event === STREAM_END) {
-          this.#streams.end(message.payload, this.#checkStreamOrder);
+          const id = this.#streams.end(message.payload, this.#checkStreamOrder);
+          this.#ordinary.finishStream(id);
           return;
         }
         if (event === RpcEvent.State) {
@@ -133,7 +135,7 @@ export class RemoteHost {
         this.#pending.delete(id);
         if (error) pending.reject(new TembraError(error));
         else pending.resolve(ok);
-        pending.window.release(id);
+        pending.window.release(id, success);
       },
       (error) => {
         failed(error);
@@ -150,7 +152,7 @@ export class RemoteHost {
         this.#streams.chunk(frame, this.#checkStreamOrder);
       },
     );
-    this.#streams = new RemoteStreams(this.channel, maxStreams);
+    this.#streams = new RemoteStreams(this.channel);
     this.#greeted = true;
     void this.channel
       .send({ op: RpcOp.Hello, payload: { version: RPC_VERSION, maxFrame } })
@@ -196,9 +198,7 @@ export class RemoteHost {
         resolve: (value: any) => {
           try {
             if (stream) {
-              const opened = this.#streams.open(id, value, signal);
-              if (opened) resolve(opened);
-              else reject(new TembraError(Errors.Exhausted.Streams));
+              resolve(this.#streams.open(id, value, signal));
               return;
             }
             received?.(value);
@@ -252,7 +252,7 @@ export class RemoteHost {
         const frame = this.channel.prepare({ id, op, payload });
         // A codec may synchronously cancel while preparing the frame.
         if (signal) checkSignal(signal);
-        window.submit(id, frame, (captured) => {
+        window.submit(id, frame, stream, (captured) => {
           pending.started = true;
           void this.channel
             .sendPrepared(captured, () => {
