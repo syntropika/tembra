@@ -183,6 +183,48 @@ test.skipIf(!process.env.TEMBRA_RPC_HOST)(
   },
 );
 
+for (const maxStreams of [0, 1]) {
+  test.skipIf(!process.env.TEMBRA_RPC_HOST)(
+    `unsent ${maxStreams === 0 ? "refused" : "aborted"} stream calls leave no gaps in the Rust server's request history`,
+    async () => {
+      await withClient<Files>(
+        nativeWit,
+        "files",
+        async (files, wire) => {
+          const application = createHost();
+          try {
+            const open = maxStreams === 1 ? await files.readFile(0, null, null) : undefined;
+            for (let index = 0; index < 4097; index++) {
+              if (open) {
+                await application.root(async (context) => {
+                  const queued = files.readFile(1, null, null, context);
+                  context.cancel();
+                  await expect(queued).rejects.toMatchObject({
+                    code: "cancelled",
+                  });
+                });
+              } else {
+                await expect(files.readFile(1, null, null)).rejects.toMatchObject({
+                  code: "exhausted",
+                  reason: "streams",
+                });
+              }
+              expect(await wire.remote.installedOrbs()).toBeArray();
+            }
+            if (open) expect((await open.next()).done).toBe(true);
+            const ids = wire.sent.flatMap(({ id }) => (id === undefined ? [] : [id]));
+            expect(ids).toEqual(ids.map((_, index) => index + 1));
+          } finally {
+            await application.close();
+          }
+        },
+        { maxStreams },
+      );
+    },
+    30_000,
+  );
+}
+
 test.skipIf(!process.env.TEMBRA_RPC_HOST)(
   "a queued generated call can abort unsent and a disconnect rejects the remaining stream queue",
   async () => {

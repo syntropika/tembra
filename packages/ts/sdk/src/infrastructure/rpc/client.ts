@@ -6,7 +6,7 @@ import { isDescriptor, TembraError } from "../../error.ts";
 import { Errors } from "../../errors.ts";
 import type { Context } from "../../runtime/context.ts";
 
-import { Channel, DEFAULT_MAX_FRAME, type Limits, type Transport } from "./channel.ts";
+import { Channel, DEFAULT_MAX_FRAME, type Limits, type Transport, type Wire } from "./channel.ts";
 import { RPC_VERSION, STREAM_END } from "./protocol.ts";
 import { RemoteStreams } from "./streams.ts";
 import { RemoteState } from "./state.ts";
@@ -23,12 +23,11 @@ export class RemoteHost {
   readonly ready: Promise<void>;
   #next = 0;
   #pending = new Map<
-    number,
+    number | symbol,
     {
       readonly window: RequestWindow;
-      started: boolean;
       /** Deliver the response to its pending caller. */
-      resolve(value: any): void;
+      resolve(id: number, value: any): void;
       /** Reject the caller when its request or connection fails. */
       reject(error: unknown): void;
     }
@@ -131,10 +130,10 @@ export class RemoteHost {
         )
           throw new TembraError(Errors.Invalid.RpcFrame);
         const pending = this.#pending.get(id);
-        if (!pending || !pending.started) return;
+        if (!pending) return;
         this.#pending.delete(id);
         if (error) pending.reject(new TembraError(error));
-        else pending.resolve(ok);
+        else pending.resolve(id, ok);
         pending.window.release(id, success);
       },
       (error) => {
@@ -187,15 +186,13 @@ export class RemoteHost {
       typeof payload === "object" &&
       payload !== null &&
       "capabilities" in payload;
-    const id = ++this.#next;
-    if (!Number.isSafeInteger(id)) throw new TembraError(Errors.Exhausted.RequestIds);
+    const token = Symbol();
+    let key: number | symbol = token;
     let abort: (() => void) | undefined;
-    let deliveryStarted = false;
     const result = new Promise((resolve, reject) => {
       const pending = {
         window,
-        started: false,
-        resolve: (value: any) => {
+        resolve: (id: number, value: any) => {
           try {
             if (stream) {
               resolve(this.#streams.open(id, value, signal));
@@ -216,50 +213,60 @@ export class RemoteHost {
         },
         reject,
       };
-      this.#pending.set(id, pending);
+      this.#pending.set(token, pending);
       abort = () => {
-        if (this.#pending.get(id) !== pending) return;
-        if (deliveryStarted) {
+        if (this.#pending.get(key) !== pending) return;
+        if (typeof key === "number") {
+          const id = key;
           this.#pending.set(id, {
             window,
-            started: true,
-            resolve: (value) => {
-              if (op === RpcOp.Get) this.#release(value?.reference);
+            resolve: (id, value) => {
+              if (stream) this.#streams.validateHead(id, value);
+              else if (op === RpcOp.Get) this.#release(value?.reference);
               else if (resources) this.#releaseResult(value);
             },
             reject: () => {},
           });
         } else {
-          this.#pending.delete(id);
-          window.release(id);
+          this.#pending.delete(token);
+          window.release(token);
         }
         reject(signal?.reason ?? new TembraError(Errors.Cancelled.Request));
-        if (deliveryStarted)
+        if (typeof key === "number")
           void this.channel
-            .send({ op: RpcOp.Cancel, payload: { id } })
+            .send({ op: RpcOp.Cancel, payload: { id: key } })
             .catch((error) => this.channel.close(error));
       };
       signal?.addEventListener("abort", abort, { once: true });
       /** Return only slots whose frame never reached the transport; uncertain writes close the peer. */
       const failed = (error: unknown) => {
-        if (deliveryStarted) this.channel.close(error);
-        if (this.#pending.get(id) !== pending) return;
-        this.#pending.delete(id);
+        if (typeof key === "number") this.channel.close(error);
+        if (this.#pending.get(key) !== pending) return;
+        this.#pending.delete(key);
         reject(error);
-        window.release(id);
+        window.release(key);
       };
       void (async () => {
-        const frame = this.channel.prepare({ id, op, payload });
+        const provisional = this.#nextId();
+        const frame = this.channel.prepare({ id: provisional, op, payload });
         // A codec may synchronously cancel while preparing the frame.
         if (signal) checkSignal(signal);
-        window.submit(id, frame, stream, (captured) => {
-          pending.started = true;
-          void this.channel
-            .sendPrepared(captured, () => {
-              if (signal) checkSignal(signal);
-              deliveryStarted = true;
-            })
-            .catch(failed);
+        window.submit(token, frame, stream, (captured) => {
+          try {
+            const { id, frame } = this.#bindRequestId(provisional, captured);
+            void this.channel
+              .sendPrepared(frame, () => {
+                if (signal) checkSignal(signal);
+                this.#next = id;
+                key = id;
+                window.deliver(token, id);
+                this.#pending.delete(token);
+                this.#pending.set(id, pending);
+              })
+              .catch(failed);
+          } catch (error) {
+            failed(error);
+          }
         });
       })().catch(failed);
     });
@@ -268,6 +275,27 @@ export class RemoteHost {
     } finally {
       if (abort) signal?.removeEventListener("abort", abort);
     }
+  }
+
+  /** Peek at the next protocol ID without spending it on unsent work. */
+  #nextId(): number {
+    const id = this.#next + 1;
+    if (!Number.isSafeInteger(id)) throw new TembraError(Errors.Exhausted.RequestIds);
+    return id;
+  }
+
+  /** Rebind captured bytes if another request entered transport first. */
+  #bindRequestId(provisional: number, frame: Uint8Array) {
+    let id = this.#nextId();
+    if (id !== provisional) {
+      const captured = this.channel.codec.deserialize(frame) as Wire;
+      // A custom codec can reenter the client while it decodes or encodes.
+      do {
+        id = this.#nextId();
+        frame = this.channel.prepare({ ...captured, id });
+      } while (id !== this.#nextId());
+    }
+    return { id, frame };
   }
 
   /** Release a service reference, including late or unusable acquisitions, within its reserved budget. */

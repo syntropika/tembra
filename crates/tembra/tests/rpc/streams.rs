@@ -315,7 +315,7 @@ fn dropping_a_queued_stream_call_returns_both_queue_budgets_without_sending() {
             .filter(|frame| frame["op"] == "call")
             .map(|frame| frame["id"].as_u64().unwrap())
             .collect::<Vec<_>>(),
-        [2, 7]
+        [2, 4]
     );
     pair.check_cleanup();
 }
@@ -482,4 +482,181 @@ fn an_unchecked_call_to_a_stream_method_is_refused_before_execution() {
     );
     assert_eq!(pair.stats.started.get(), 0);
     pair.check_cleanup();
+}
+
+#[test]
+fn unsent_stream_calls_leave_no_gaps_in_the_servers_request_history() {
+    for max_streams in [0, 1] {
+        let mut pair = Pair::with_options(
+            ClientOptions {
+                max_streams,
+                ..ClientOptions::default()
+            },
+            |_| {},
+        );
+        let mut open = (max_streams == 1).then(|| pair.request_stream(0, None, None).unwrap());
+        for _ in 0..4097 {
+            let client = &pair.client;
+            let payload = pair.stream_payload(1, None, None);
+            pair.pool.run_until(async {
+                if max_streams == 0 {
+                    assert_eq!(
+                        client.call_stream(payload).await.err().unwrap().reason,
+                        "streams"
+                    );
+                } else {
+                    let mut queued = Box::pin(client.call_stream(payload));
+                    assert!(poll!(&mut queued).is_pending());
+                    drop(queued);
+                }
+                assert!(
+                    client
+                        .request("describe", Value::Null)
+                        .await
+                        .unwrap()
+                        .is_array()
+                );
+            });
+        }
+        if let Some(stream) = open.as_mut() {
+            assert!(pair.pool.run_until(stream.next()).is_none());
+        }
+        assert!(!pair.server.is_closed());
+        let frames = pair.sent.borrow();
+        let ids = frames
+            .iter()
+            .filter_map(|frame| frame["id"].as_u64())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, (1..=ids.len() as u64).collect::<Vec<_>>());
+        drop(frames);
+        pair.check_cleanup();
+    }
+}
+
+#[test]
+fn a_reentrant_ordinary_request_reserves_capacity_without_spending_the_stream_queue() {
+    use futures::future::LocalBoxFuture;
+
+    let mut pool = LocalPool::new();
+    let sent = Frames::default();
+    let output = sent.clone();
+    let link = Rc::new(RefCell::new(std::rc::Weak::<Client>::new()));
+    let incoming = link.clone();
+    let reentrant = Rc::new(RefCell::new(
+        None::<LocalBoxFuture<'static, tembra::Result<Value>>>,
+    ));
+    let next = reentrant.clone();
+    let client = Rc::new(
+        Client::new(
+            ClientOptions {
+                max_streams: 1,
+                max_pending: 2,
+                max_queued: 1,
+                ..ClientOptions::default()
+            },
+            move |frame| {
+                let frame: Value = serde_json::from_slice(&frame).unwrap();
+                let outer = frame["payload"] == "outer";
+                output.borrow_mut().push(frame);
+                if outer {
+                    let client = incoming.borrow().upgrade().unwrap();
+                    // Both requests must be admitted, even though one is dropped before delivery.
+                    {
+                        let mut cancelled =
+                            Box::pin(client.request("describe", json!("cancelled")));
+                        assert!((&mut cancelled).now_or_never().is_none());
+                    }
+                    let mut retained =
+                        async move { client.request("describe", json!("retained")).await }
+                            .boxed_local();
+                    assert!((&mut retained).now_or_never().is_none());
+                    *next.borrow_mut() = Some(retained);
+                    assert_eq!(output.borrow().len(), 3);
+                }
+                Ok(())
+            },
+        )
+        .unwrap(),
+    );
+    *link.borrow_mut() = Rc::downgrade(&client);
+    client.start().unwrap();
+    client
+        .receive(br#"{"event":"ready","payload":{"version":2,"maxFrame":65536,"maxPending":2}}"#)
+        .unwrap();
+    pool.run_until(async {
+        let mut opened = Box::pin(client.call_stream(json!({})));
+        assert!(poll!(&mut opened).is_pending());
+        client.receive(br#"{"id":1,"ok":{"stream":1}}"#).unwrap();
+        let stream = opened.await.unwrap();
+
+        let mut waiting = Box::pin(client.call_stream(json!({})));
+        assert!(poll!(&mut waiting).is_pending());
+        let mut outer = Box::pin(client.request("describe", json!("outer")));
+        assert!(poll!(&mut outer).is_pending());
+        assert_eq!(sent.borrow().len(), 4);
+        assert_eq!(sent.borrow()[3]["payload"], "retained");
+        assert_eq!(sent.borrow()[3]["id"], 3);
+        client.receive(br#"{"id":3,"ok":true}"#).unwrap();
+        client.receive(br#"{"id":2,"ok":true}"#).unwrap();
+        let retained = reentrant.borrow_mut().take().unwrap();
+        assert_eq!(retained.await.unwrap(), true);
+        assert_eq!(outer.await.unwrap(), true);
+
+        client
+            .receive(br#"{"event":"stream-end","payload":{"id":1}}"#)
+            .unwrap();
+        client.receive(br#"{"id":4,"ok":{"stream":4}}"#).unwrap();
+        drop(waiting.await.unwrap());
+        drop(stream);
+    });
+}
+
+#[test]
+fn a_late_stream_head_is_validated_and_keeps_its_slot_until_terminal() {
+    for valid in [false, true] {
+        let mut pool = LocalPool::new();
+        let sent = Frames::default();
+        let output = sent.clone();
+        let client = Client::new(
+            ClientOptions {
+                max_streams: 1,
+                ..ClientOptions::default()
+            },
+            move |bytes| {
+                output
+                    .borrow_mut()
+                    .push(serde_json::from_slice(&bytes).unwrap());
+                Ok(())
+            },
+        )
+        .unwrap();
+        client.start().unwrap();
+        client
+            .receive(
+                br#"{"event":"ready","payload":{"version":2,"maxFrame":65536,"maxPending":2}}"#,
+            )
+            .unwrap();
+        pool.run_until(async {
+            let mut first = Box::pin(client.call_stream(json!({})));
+            let mut queued = Box::pin(client.call_stream(json!({})));
+            assert!(poll!(&mut first).is_pending());
+            assert!(poll!(&mut queued).is_pending());
+            drop(first);
+            if valid {
+                client.receive(br#"{"id":1,"ok":{"stream":1}}"#).unwrap();
+                assert!(sent.borrow().iter().all(|frame| frame["id"] != 2));
+                client
+                    .receive(br#"{"event":"stream-end","payload":{"id":1}}"#)
+                    .unwrap();
+                assert_eq!(sent.borrow().last().unwrap()["id"], 2);
+                client.receive(br#"{"id":2,"ok":{"stream":2}}"#).unwrap();
+                drop(queued.await.unwrap());
+            } else {
+                let error = client.receive(br#"{"id":1,"ok":null}"#).unwrap_err();
+                assert_eq!(error.code, Code::Invalid);
+                assert_eq!(queued.await.err(), Some(error));
+                assert!(sent.borrow().iter().all(|frame| frame["id"] != 2));
+            }
+        });
+    }
 }

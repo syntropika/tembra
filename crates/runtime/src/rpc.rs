@@ -414,7 +414,7 @@ impl Inner {
 }
 
 /// Encode one JSON frame without growing past its byte budget.
-fn encode(message: &Value, limit: usize) -> Result<Vec<u8>> {
+fn encode(message: &impl serde::Serialize, limit: usize) -> Result<Vec<u8>> {
     struct Bounded {
         bytes: Vec<u8>,
         limit: usize,

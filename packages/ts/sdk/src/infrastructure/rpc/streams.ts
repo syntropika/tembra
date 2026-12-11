@@ -11,8 +11,8 @@ export class RemoteStreams {
   /** Share the existing connection, frame negotiation and cancellation operation. */
   constructor(private readonly channel: Channel) {}
 
-  /** Register the end before the call's request slot is returned to the queue. */
-  open(id: number, head: unknown, signal?: AbortSignal): AsyncIterableIterator<Uint8Array> {
+  /** Check even a cancelled call's initial result before waiting for its terminal frame. */
+  validateHead(id: number, head: unknown): number {
     if (
       typeof head !== "object" ||
       head === null ||
@@ -23,6 +23,12 @@ export class RemoteStreams {
       throw new TembraError(Errors.Invalid.RpcFrame);
     const bytes = Math.min(this.channel.frameLimit, MAX_CHUNK_FRAME) - CHUNK_HEADER;
     if (bytes <= 0) throw new TembraError(Errors.Invalid.RpcFrame);
+    return bytes;
+  }
+
+  /** Register the end before the call's request slot is returned to the queue. */
+  open(id: number, head: unknown, signal?: AbortSignal): AsyncIterableIterator<Uint8Array> {
+    const bytes = this.validateHead(id, head);
     const stream = new RemoteByteStream(
       bytes,
       () => this.#send(STREAM_PULL, { id, bytes }),

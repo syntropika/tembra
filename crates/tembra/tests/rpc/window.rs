@@ -175,7 +175,7 @@ fn the_rust_client_queues_before_ready_and_releases_unsent_cancellations() {
         assert_eq!(sent.borrow().len(), 2);
         client.receive(br#"{"id":1,"ok":true}"#).unwrap();
         assert_eq!(sent.borrow()[2]["payload"], "last");
-        client.receive(br#"{"id":4,"ok":true}"#).unwrap();
+        client.receive(br#"{"id":2,"ok":true}"#).unwrap();
         assert_eq!(first.await.unwrap(), true);
         assert_eq!(last.await.unwrap(), true);
     });

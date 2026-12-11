@@ -284,11 +284,11 @@ test("aborted acquisitions and their cleanup retain a bounded pending budget", a
     id: 2,
     error: { code: "cancelled", reason: "request", message: "Cancelled" },
   });
-  connection.receive({ id: 5, ok: { reference: 4, methods: [], state: { value: 4 } } });
+  connection.receive({ id: 4, ok: { reference: 4, methods: [], state: { value: 4 } } });
   expect(observedState<{ value: number }>(await recovered).value).toEqual({ value: 4 });
-  connection.receive({ id: 4, ok: null });
+  connection.receive({ id: 3, ok: null });
   expect(connection.sent.filter((message) => message.op === "release")).toEqual([
-    { id: 4, op: "release", payload: { reference: 1 } },
+    { id: 3, op: "release", payload: { reference: 1 } },
   ]);
   remote.close();
 });

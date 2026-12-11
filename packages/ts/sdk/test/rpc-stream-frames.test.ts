@@ -1,15 +1,27 @@
 import { expect, test } from "bun:test";
 import { Buffer } from "node:buffer";
+import { createHost } from "../src/node.ts";
+import type { Context } from "../src/runtime/context.ts";
 import { jsonCodec } from "../src/codec.ts";
 import { RemoteHost, type Limits } from "../src/rpc.ts";
-import { witClient, type WitClientSchema } from "../src/runtime/wit-client.ts";
+import { witClient, type WitClientSchema, type WitResource } from "../src/runtime/wit-client.ts";
 
+const identity = "test:orb/files";
 const schema = {
-  identity: "test:orb/files",
+  identity,
   signature: "test",
-  resources: {},
-  functions: { read: { params: [], result: 0 } },
-  types: [{ id: 0, definition: { kind: { stream: "u8" } } }],
+  resources: { file: 1 },
+  functions: {
+    read: { params: [], result: 0 },
+    "read-sized": { params: [{ name: "size", type: "u32" }], result: 0 },
+    "read-owned": { params: [{ name: "file", type: 2 }], result: 0 },
+    open: { params: [], result: 2 },
+  },
+  types: [
+    { id: 0, definition: { kind: { stream: "u8" } } },
+    { id: 1, definition: { kind: "resource", owner: identity, name: "file" } },
+    { id: 2, definition: { kind: { handle: { own: 1 } } } },
+  ],
   javascriptNames: {},
 } satisfies WitClientSchema;
 
@@ -43,7 +55,8 @@ async function peer(options: Limits = {}) {
     sent,
     frame,
     /** Submit a checked stream call even when the frame must wait in the window. */
-    call: () => client.call<AsyncIterableIterator<Uint8Array>>("read", []),
+    call: (context?: Context) => client.call<AsyncIterableIterator<Uint8Array>>("read", [context]),
+    client,
     chunk(id: number) {
       const buffer = Buffer.alloc(10);
       buffer[0] = 0xff;
@@ -182,3 +195,135 @@ for (const [label, fields] of [
     }
   });
 }
+
+test("two queued stream calls own their encoded bytes when a codec reuses a Node Buffer", async () => {
+  const scratch = Buffer.alloc(4096);
+  const wire = await peer({
+    maxStreams: 1,
+    codec: {
+      ...jsonCodec,
+      serialize(value) {
+        const bytes = jsonCodec.serialize(value);
+        scratch.set(bytes);
+        return scratch.subarray(0, bytes.length);
+      },
+    },
+  });
+  const calls = () =>
+    wire.sent.filter(({ op }) => op === "call") as {
+      id: number;
+      payload: { input: string };
+    }[];
+  try {
+    const { result, id } = await wire.start();
+    wire.frame({ id, ok: { stream: id } });
+    await result;
+    const queued = [12, 34].map((size) =>
+      wire.client.call<AsyncIterableIterator<Uint8Array>>("read-sized", [size]),
+    );
+    const settled = Promise.all(queued);
+    void settled.catch(() => {});
+    expect(calls()).toHaveLength(1);
+    wire.frame({ event: "stream-end", payload: { id } });
+    for (const [offset, input] of ["[12]", "[34]"].entries()) {
+      const current = calls().at(-1)!;
+      expect(current).toMatchObject({
+        id: id + offset + 1,
+        payload: { input },
+      });
+      wire.frame({ id: current.id, ok: { stream: current.id } });
+      wire.frame({ event: "stream-end", payload: { id: current.id } });
+    }
+    expect(await settled).toHaveLength(2);
+  } finally {
+    wire.remote.close();
+  }
+});
+
+for (const valid of [false, true]) {
+  test(`an aborted stream call validates its late ${valid ? "valid" : "invalid"} head`, async () => {
+    const wire = await peer({ maxStreams: 1 });
+    const application = createHost();
+    try {
+      await application.root(async (context) => {
+        const cancelled = wire.call(context);
+        const id = wire.sent.at(-1)!.id;
+        expect(wire.sent.at(-1)?.op).toBe("call");
+        const queued = wire.call();
+        void queued.catch(() => {});
+        context.cancel();
+        await expect(cancelled).rejects.toMatchObject({ code: "cancelled" });
+        wire.frame({ id, ok: valid ? { stream: id } : null });
+        const calls = () => wire.sent.filter(({ op }) => op === "call");
+        expect(calls()).toHaveLength(1);
+        if (valid) {
+          expect(wire.remote.channel.closed).toBe(false);
+          wire.frame({ event: "stream-end", payload: { id } });
+          expect(calls()).toHaveLength(2);
+          const next = calls()[1]!.id;
+          wire.frame({ id: next, ok: { stream: next } });
+          wire.frame({ event: "stream-end", payload: { id: next } });
+          await expect((await queued).next()).resolves.toMatchObject({
+            done: true,
+          });
+        } else {
+          expect(wire.remote.channel.closed).toBe(true);
+          await expect(queued).rejects.toMatchObject({
+            code: "invalid",
+            reason: "rpc_frame",
+          });
+        }
+      });
+    } finally {
+      wire.remote.close();
+      await application.close();
+    }
+  });
+}
+
+test("aborting a queued stream call releases its consumed own argument through the cleanup window", async () => {
+  const wire = await peer({ maxStreams: 1 });
+  const application = createHost();
+  try {
+    const opening = wire.client.call<WitResource>("open", []);
+    const descriptor = {
+      reference: 2,
+      token: "a".repeat(64),
+      interface: schema.identity,
+      name: "file",
+      revision: "1",
+    };
+    wire.frame({
+      id: wire.sent.at(-1)!.id,
+      ok: { output: "0", owned: [descriptor] },
+    });
+    const owned = await opening;
+    const first = await wire.start();
+    wire.frame({ id: first.id, ok: { stream: first.id } });
+    await first.result;
+    // Keep the ordinary request window full as well as the stream window.
+    const ordinary = wire.remote.installedOrbs();
+    const ordinaryId = wire.sent.at(-1)!.id;
+    const before = wire.sent.length;
+    await application.root(async (context) => {
+      const queued = wire.client.call("read-owned", [owned, context]);
+      context.cancel();
+      await expect(queued).rejects.toMatchObject({ code: "cancelled" });
+    });
+    expect(wire.sent.slice(before)).toEqual([
+      {
+        id: ordinaryId + 1,
+        op: "release",
+        payload: { reference: 2, resource: descriptor },
+      },
+    ]);
+    wire.frame({ id: ordinaryId + 1, ok: null });
+    wire.frame({ id: ordinaryId, ok: [] });
+    await ordinary;
+    wire.frame({ event: "stream-end", payload: { id: first.id } });
+    expect(wire.sent).toHaveLength(before + 1);
+  } finally {
+    wire.remote.close();
+    await application.close();
+  }
+});
