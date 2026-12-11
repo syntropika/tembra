@@ -360,13 +360,17 @@ fn whole_byte_stream_results_of_async_exports_are_the_only_stream_shape() {
         "resource session { frames: async func() -> stream<u8>; }",
     ] {
         let refused = contract(body);
-        assert!(refused.check_resource_profile().is_err(), "{body}");
-        assert!(
+        for error in [
+            refused.check_resource_profile().unwrap_err(),
             refused
                 .check_import_resource_profile("test:resources/sessions@1.0.0")
-                .is_err(),
-            "{body}"
-        );
+                .unwrap_err(),
+        ] {
+            assert!(
+                error.to_string().contains("whole stream<u8> result"),
+                "{body}: {error}"
+            );
+        }
     }
 }
 

@@ -1,0 +1,9 @@
+package example:rpc-streams@1.0.0;
+
+interface files {
+    read-file: async func(size: u32, fail-after: option<u32>, pause-after: option<u32>) -> stream<u8>;
+}
+
+world provider {
+    export files;
+}

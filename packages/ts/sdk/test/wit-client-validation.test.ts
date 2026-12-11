@@ -133,7 +133,7 @@ function server(read: () => unknown, initial: () => unknown, report: (error: unk
       send(bytes) {
         const { id, op } = jsonCodec.deserialize(bytes) as { id: number; op: string };
         if (op === "hello") {
-          reply({ event: "ready", payload: { maxPending: 8, maxFrame: 1 << 20 } });
+          reply({ event: "ready", payload: { version: 2, maxPending: 8, maxFrame: 1 << 20 } });
         } else if (op === "get") {
           reply({
             id,

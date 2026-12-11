@@ -1,4 +1,5 @@
-/** Real Rust RPC frames travel over bounded newline-framed standard streams. */
+/** Real Rust RPC frames travel over bounded length-prefixed standard streams. */
+import { readFrames, frameHeader } from "../../../test/rpc-frames.ts";
 import { expect } from "bun:test";
 import { jsonCodec } from "../../src/codec.ts";
 import { RemoteHost, type Transport } from "../../src/rpc.ts";
@@ -21,6 +22,7 @@ export function connect(
     maxPending?: number;
     maxQueued?: number;
     serverPending?: number;
+    maxStreams?: number;
   } = {},
 ) {
   const child = Bun.spawn([process.env.TEMBRA_RPC_HOST!, mode], {
@@ -29,6 +31,9 @@ export function connect(
     stderr: "pipe",
     env: {
       ...process.env,
+      ...(limits.maxStreams === undefined
+        ? {}
+        : { TEMBRA_RPC_MAX_STREAMS: String(limits.maxStreams) }),
       ...(limits.maxReferences ? { TEMBRA_RPC_MAX_REFERENCES: String(limits.maxReferences) } : {}),
       ...(limits.maxFrame ? { TEMBRA_RPC_MAX_FRAME: String(limits.maxFrame) } : {}),
       ...(limits.serverPending ? { TEMBRA_RPC_MAX_PENDING: String(limits.serverPending) } : {}),
@@ -38,6 +43,7 @@ export function connect(
   const sent: Frame[] = [];
   const received: Frame[] = [];
   const held: Uint8Array[] = [];
+  const chunkSizes: number[] = [];
   let filter: ((frame: Frame) => boolean) | undefined;
   let receive = (_frame: Uint8Array) => {};
   let ended = (_error?: unknown) => {};
@@ -47,8 +53,8 @@ export function connect(
     async send(bytes) {
       const frame = jsonCodec.deserialize(bytes) as Frame;
       sent.push(frame);
+      child.stdin.write(frameHeader(bytes));
       child.stdin.write(bytes);
-      child.stdin.write("\n");
       await child.stdin.flush();
       await sending?.(frame);
     },
@@ -63,39 +69,31 @@ export function connect(
     close() {
       if (!closed) {
         closed = true;
-        child.stdin.end();
+        try {
+          child.stdin.end();
+        } catch {
+          /* The peer may have closed the pipe. */
+        }
       }
     },
   };
   const output = (async () => {
-    const reader = child.stdout.getReader();
-    let pending = new Uint8Array();
     try {
-      for (;;) {
-        const chunk = await reader.read();
-        if (chunk.done) break;
-        const bytes = new Uint8Array(pending.length + chunk.value.length);
-        bytes.set(pending);
-        bytes.set(chunk.value, pending.length);
-        let start = 0;
-        for (let index = 0; index < bytes.length; index++) {
-          if (bytes[index] !== 10) continue;
-          const frame = bytes.slice(start, index);
-          const value = jsonCodec.deserialize(frame) as Frame;
-          received.push(value);
-          if (filter?.(value)) held.push(frame);
-          else receive(frame);
-          start = index + 1;
+      await readFrames(child.stdout, (frame) => {
+        if (frame[0] === 0xff) {
+          chunkSizes.push(frame.length);
+          receive(frame);
+          return;
         }
-        pending = bytes.slice(start);
-      }
-      expect(pending.length).toBe(0);
+        const value = jsonCodec.deserialize(frame) as Frame;
+        received.push(value);
+        if (filter?.(value)) held.push(frame);
+        else receive(frame);
+      });
       ended();
     } catch (error) {
       ended(error);
       throw error;
-    } finally {
-      reader.releaseLock();
     }
   })();
   const remote = new RemoteHost(transport, {
@@ -108,6 +106,7 @@ export function connect(
     child,
     sent,
     received,
+    chunkSizes,
     output,
     stderr,
     /** Reject one real write only after its bytes were delivered and cancellation can race it. */

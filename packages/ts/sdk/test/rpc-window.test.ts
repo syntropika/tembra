@@ -31,7 +31,7 @@ function connection(options: Limits = {}) {
     transport,
     frame,
     announce: (maxPending = 2, maxFrame = 1024 * 1024) =>
-      frame({ event: "ready", payload: { maxPending, maxFrame } }),
+      frame({ event: "ready", payload: { version: 2, maxPending, maxFrame } }),
     requests: () => sent.filter((value) => value.id !== undefined),
     reply: (id: number) => frame({ id, ok: id }),
   };
@@ -44,7 +44,7 @@ test("requests wait for the required announcement, then use the smaller FIFO win
   ] as const) {
     const wire = connection({ maxPending: client });
     const calls = Array.from({ length: 6 }, () => wire.remote.installedOrbs());
-    expect(wire.sent).toEqual([{ op: "hello" }]);
+    expect(wire.sent).toEqual([{ op: "hello", payload: { version: 2, maxFrame: 1048576 } }]);
     wire.announce(server);
     await wire.remote.ready;
     expect(wire.requests().map((value) => value.id)).toEqual([1, 2]);
@@ -189,9 +189,11 @@ test("closing rejects active and queued requests with the original cause without
 for (const payload of [
   null,
   {},
-  { maxPending: 0, maxFrame: 128 },
-  { maxPending: 2, maxFrame: -1 },
-  { maxPending: 1.5, maxFrame: 128 },
+  { maxPending: 2, maxFrame: 128 },
+  { version: 1, maxPending: 2, maxFrame: 128 },
+  { version: 2, maxPending: 0, maxFrame: 128 },
+  { version: 2, maxPending: 2, maxFrame: -1 },
+  { version: 2, maxPending: 1.5, maxFrame: 128 },
 ]) {
   test(`invalid announced limits close the channel: ${JSON.stringify(payload)}`, async () => {
     const wire = connection();

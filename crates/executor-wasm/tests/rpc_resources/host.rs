@@ -7,7 +7,7 @@ use futures::{
 use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
-    io::{self, BufRead, Write},
+    io::{self, Read, Write},
     path::Path,
     rc::Rc,
 };
@@ -20,6 +20,8 @@ const CODEC: &str = "example:rpc-resources/codec@1.0.0";
 const GATE: &str = "example:rpc-resources/gate@1.0.0";
 
 mod shapes;
+#[path = "../../../tembra/tests/support/rpc-streams.rs"]
+mod streams;
 mod transport;
 
 /// Select either executor behind the same portable RPC server and WIT contract.
@@ -136,19 +138,36 @@ fn main() -> Result<()> {
             let replacement = replace();
             async move { host.reload(vec![replacement?], 5000).await }
         }));
-    host.install(vec![
+    let mut orbs = vec![
         gate_orb,
         create()?,
         control,
         unprepared,
         shapes::pace(),
+        streams::orb(Rc::default()),
         shapes::provider(mode == "wasm")?,
-    ])?;
+    ];
+    if let Some(path) = std::env::var_os("TEMBRA_RPC_STREAM_COMPONENT") {
+        let bytes = std::fs::read(path).expect("stream component bytes");
+        let contract = Contract::from_dir(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/wit/streams"),
+            Some("producer"),
+        )
+        .expect("stream component contract");
+        let artifact = contract
+            .component_artifact(&bytes, "frames", 1, &Default::default())
+            .expect("stream component artifact");
+        orbs.push(Engine::new(Limits::default())?.load(&artifact, Install::default())?);
+    }
+    host.install(orbs)?;
     let mut options = rpc::Options::new("rpc-reader".into(), |service, _| {
         service == format!("codec::{CODEC}")
             || service == "codec::example:rpc-resources/values@1.0.0"
             || service == "unprepared::example:rpc-resources/values@1.0.0"
             || service == "control"
+            || service == "stream-stats"
+            || service == streams::SERVICE
+            || service == "frames::tembra-test:streams/frames@1.0.0"
             || service == format!("shapes::{}", shapes::INTERFACE)
     });
     if let Ok(value) = std::env::var("TEMBRA_RPC_MAX_REFERENCES") {
@@ -159,6 +178,9 @@ fn main() -> Result<()> {
     }
     if let Ok(value) = std::env::var("TEMBRA_RPC_MAX_PENDING") {
         options.max_pending = value.parse().expect("pending limit");
+    }
+    if let Ok(value) = std::env::var("TEMBRA_RPC_MAX_STREAMS") {
+        options.max_streams = value.parse().expect("stream limit");
     }
     transport::run(&mut pool, host, options, stopped, move || {
         let pending = std::mem::take(&mut *gate.waiters.borrow_mut());

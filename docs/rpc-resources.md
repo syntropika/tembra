@@ -119,7 +119,9 @@ Ordinary serde methods use data calls.
   the existing requirement to import that defining interface; the receiving executor must support
   the original claim. Native authored arguments redeem values only at their issuing object.
   Explicit `borrow<T>` parameters remain unsupported; method receivers keep their implicit borrow.
-- New WIT stream/future profiles, maps, fixed-length lists and nested nullable options are excluded.
+- The Rust server delivers [whole async byte stream results](communication.md#rpc-byte-streams)
+  through checked WIT calls. Stream arguments, nested streams, non-byte streams, general futures,
+  maps, fixed-length lists and nested nullable options are outside the profile.
 - Native macro exporters retain their existing restriction on authored resource structs nested
   inside records or variants. The portable transport supports those shapes; manual native portable
   exporters and compiled exporters exercise them in the RPC tests.
@@ -140,9 +142,10 @@ synchronous and asynchronous methods, moves, aliases, containers, cancellation, 
 ordinary saturation, bounded release cleanup, release while running, host closure, disconnect,
 reload, forged and cross-session handles,
 acquisition limits and oversized results. Rejected delivery is checked against provider counters.
-Each host exits with no calls, roots or references remaining.
+Each host exits with no calls, roots or references remaining. The byte stream cases also
+exercise the generated TypeScript iterator over real native and compiled Rust-hosted providers.
 
 `just test-rpc-browser` runs the generated client in Chrome through a WebSocket bridge to that Rust
-host for both provider types. `just test-native-rpc` includes the byte integration matrix, and the
+host for both provider types and reads a byte stream over the same connection. `just test-native-rpc` includes the byte integration matrix, and the
 browser acceptance suite includes the Chrome check. `just ci` runs repository checks; it does not
 run the separate browser acceptance suite. These commands describe coverage, not a CI result.

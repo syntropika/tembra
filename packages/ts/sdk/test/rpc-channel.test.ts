@@ -19,7 +19,7 @@ function transport() {
         receive(
           jsonCodec.serialize({
             event: "ready",
-            payload: { maxPending: 128, maxFrame: 1024 * 1024 },
+            payload: { version: 2, maxPending: 128, maxFrame: 1024 * 1024 },
           }),
         );
         return;

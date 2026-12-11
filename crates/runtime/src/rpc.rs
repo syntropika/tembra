@@ -1,4 +1,4 @@
-//! Optional server for the SDK's existing JSON byte protocol.
+//! RPC over application-owned byte channels.
 //!
 //! The embedding authenticates the peer, fixes its principal and supplies a bounded byte sender.
 //! There is no socket, reconnect policy or second lifecycle engine here. See [`serve`].
@@ -13,12 +13,16 @@ use std::{
     rc::{Rc, Weak},
 };
 
+mod client;
 mod delivery;
 mod requests;
 pub(crate) mod resources;
+mod streams;
+pub use client::{Client, ClientOptions, RemoteByteStream};
 use requests::PreparedCall;
 use resources::{Capabilities, Target};
 
+const VERSION: u64 = 2;
 const MAX_ID: u64 = 9_007_199_254_740_991;
 
 #[derive(Clone, Copy, Deserialize)]
@@ -31,6 +35,7 @@ enum Op {
     Call,
     Cancel,
     Accept,
+    Pull,
     #[serde(other)]
     Unknown,
 }
@@ -58,6 +63,8 @@ pub struct Options {
     pub max_pending: usize,
     /// Maximum acquired remote claims (default 32).
     pub max_references: usize,
+    /// Maximum pending or open stream results (default 8). Zero refuses all streams.
+    pub max_streams: usize,
 }
 
 impl Options {
@@ -74,6 +81,7 @@ impl Options {
             max_frame: 65_536,
             max_pending: 64,
             max_references: 32,
+            max_streams: 8,
         }
     }
 }
@@ -93,13 +101,14 @@ struct Inner {
     send: Sender,
     options: Options,
     closed: Cell<bool>,
-    greeted: Cell<bool>,
+    peer_frame: Cell<Option<usize>>,
     closed_waker: futures::task::AtomicWaker,
     cause: RefCell<Option<Error>>,
     next: Cell<u64>,
     claims: RefCell<BTreeMap<u64, Claim>>,
     requests: RefCell<BTreeMap<u64, bool>>,
     calls: RefCell<BTreeMap<u64, Context>>,
+    streams: RefCell<BTreeMap<u64, Rc<streams::Credit>>>,
 }
 
 /// One byte channel's claims, calls and observations. Dropping it closes that channel.
@@ -108,9 +117,8 @@ pub struct Connection(Rc<Inner>);
 
 /// Serve the existing SDK RPC vocabulary over an externally owned byte channel.
 ///
-/// The first incoming frame must be `{"op":"hello"}`. The server answers a `ready` event with
-/// its configured `maxPending` and `maxFrame`. Requests before that greeting and repeated
-/// greetings close the connection. Clients queue application work until they receive the event.
+/// The client greets with its protocol version and receiving frame limit. The server answers
+/// with a `ready` event containing its own limits. Both directions use the smaller frame size.
 ///
 /// The sender must accept the entire frame synchronously or return a structured error. It must
 /// never block the host executor: move blocking I/O elsewhere and refuse a full queue. It must
@@ -146,13 +154,14 @@ pub fn serve(
         send: Rc::new(send),
         options,
         closed: Cell::new(false),
-        greeted: Cell::new(false),
+        peer_frame: Cell::new(None),
         closed_waker: futures::task::AtomicWaker::new(),
         cause: RefCell::new(None),
         next: Cell::new(0),
         claims: RefCell::new(BTreeMap::new()),
         requests: RefCell::new(BTreeMap::new()),
         calls: RefCell::new(BTreeMap::new()),
+        streams: RefCell::new(BTreeMap::new()),
     }))
 }
 
@@ -184,7 +193,7 @@ impl Connection {
 
     fn receive_open(&self, bytes: &[u8]) -> Result<()> {
         let inner = &self.0;
-        if bytes.len() > inner.options.max_frame {
+        if bytes.len() > inner.send_limit() {
             return Err(size_error());
         }
         let mut request: Request = serde_json::from_slice(bytes).map_err(invalid)?;
@@ -196,17 +205,30 @@ impl Connection {
             {
                 return Err(invalid("RPC limits must be positive safe integers"));
             }
-            if request.id.is_some() || !request.payload.is_null() || inner.greeted.replace(true) {
+            if request.id.is_some() || inner.peer_frame.get().is_some() {
                 return Err(invalid("invalid or repeated RPC greeting"));
             }
+            if request.payload.get("version").and_then(Value::as_u64) != Some(VERSION) {
+                return Err(invalid("unsupported RPC protocol version"));
+            }
+            let limit = request
+                .payload
+                .get("maxFrame")
+                .and_then(positive)
+                .ok_or_else(|| invalid("invalid peer frame limit"))?;
+            inner.peer_frame.set(Some(limit));
             let frame = inner.encode(&json!({"event": "ready", "payload": {
+                "version": VERSION,
                 "maxPending": inner.options.max_pending,
                 "maxFrame": inner.options.max_frame,
             }}))?;
             return (inner.send)(frame);
         }
-        if !inner.greeted.get() {
+        if inner.peer_frame.get().is_none() {
             return Err(invalid("an RPC greeting is required"));
+        }
+        if matches!(request.op, Op::Pull) {
+            return inner.pull(request.payload);
         }
         if matches!(request.op, Op::Cancel | Op::Accept) {
             let id = request
@@ -234,6 +256,7 @@ impl Connection {
             .filter(|id| *id > 0 && *id <= MAX_ID)
             .ok_or_else(|| invalid("invalid request id"))?;
         if inner.requests.borrow().contains_key(&id)
+            || inner.streams.borrow().contains_key(&id)
             || inner
                 .claims
                 .borrow()
@@ -265,6 +288,18 @@ impl Connection {
             let result = state
                 .dispatch(id, request.op, request.payload, prepared)
                 .await;
+            let result = match result {
+                Ok(Reply::StreamEnd(outcome)) => {
+                    if !state.closed.get()
+                        && let Err(error) = state.stream_end(id, outcome)
+                    {
+                        state.close(Some(error));
+                    }
+                    return Ok(());
+                }
+                Ok(Reply::Value(value)) => Ok(value),
+                Err(error) => Err(error),
+            };
             // The reply returns this slot to a client, which may send its next frame synchronously.
             state.requests.borrow_mut().remove(&id);
             if !state.closed.get() {
@@ -346,7 +381,25 @@ impl Drop for Connection {
     }
 }
 
+enum Reply {
+    Value(Value),
+    StreamEnd(Result<()>),
+}
+
+/// Decode a positive limit that is representable on both peers.
+fn positive(value: &Value) -> Option<usize> {
+    let value = value.as_u64().filter(|n| *n > 0 && *n <= MAX_ID)?;
+    usize::try_from(value).ok()
+}
+
 impl Inner {
+    /// Apply both peers' frame limits to outgoing frames.
+    fn send_limit(&self) -> usize {
+        self.options
+            .max_frame
+            .min(self.peer_frame.get().unwrap_or(usize::MAX))
+    }
+
     fn close(&self, cause: Option<Error>) {
         if self.closed.replace(true) {
             return;
@@ -362,30 +415,37 @@ impl Inner {
     }
 
     fn encode(&self, message: &Value) -> Result<Vec<u8>> {
-        struct Bounded {
-            bytes: Vec<u8>,
-            limit: usize,
-        }
-        impl Write for Bounded {
-            fn write(&mut self, input: &[u8]) -> std::io::Result<usize> {
-                if input.len() > self.limit.saturating_sub(self.bytes.len()) {
-                    return Err(std::io::Error::other("frame limit"));
-                }
-                self.bytes.extend_from_slice(input);
-                Ok(input.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let mut output = Bounded {
-            bytes: Vec::new(),
-            limit: self.options.max_frame,
-        };
-        serde_json::to_writer(&mut output, message).map_err(|_| size_error())?;
-        Ok(output.bytes)
+        encode(message, self.send_limit())
     }
+}
 
+/// Encode one JSON frame without growing past its byte budget.
+fn encode(message: &Value, limit: usize) -> Result<Vec<u8>> {
+    struct Bounded {
+        bytes: Vec<u8>,
+        limit: usize,
+    }
+    impl Write for Bounded {
+        fn write(&mut self, input: &[u8]) -> std::io::Result<usize> {
+            if input.len() > self.limit.saturating_sub(self.bytes.len()) {
+                return Err(std::io::Error::other("frame limit"));
+            }
+            self.bytes.extend_from_slice(input);
+            Ok(input.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut output = Bounded {
+        bytes: Vec::new(),
+        limit,
+    };
+    serde_json::to_writer(&mut output, message).map_err(|_| size_error())?;
+    Ok(output.bytes)
+}
+
+impl Inner {
     fn respond(&self, id: u64, result: Result<Value>) -> Result<()> {
         let message = match result {
             Ok(ok) => json!({"id":id,"ok":ok}),
@@ -435,16 +495,16 @@ impl Inner {
         op: Op,
         payload: Value,
         prepared: Option<Result<PreparedCall>>,
-    ) -> Result<Value> {
+    ) -> Result<Reply> {
         if self.closed.get() || self.requests.borrow().get(&id) == Some(&true) {
             return Err(Error::new(Code::Cancelled, "request", "request cancelled"));
         }
         match op {
-            Op::Describe => Ok(self.describe()),
-            Op::Get => self.get(id, payload).await,
+            Op::Describe => Ok(Reply::Value(self.describe())),
+            Op::Get => self.get(id, payload).await.map(Reply::Value),
             Op::Call => self.call(id, prepared.expect("prepared call")?).await,
             Op::Unknown => Err(Error::invalid("rpc_operation", "unknown RPC operation")),
-            Op::Hello | Op::Cancel | Op::Accept | Op::Release => unreachable!(),
+            Op::Hello | Op::Cancel | Op::Accept | Op::Release | Op::Pull => unreachable!(),
         }
     }
 

@@ -47,6 +47,7 @@ interface RemoteDelivery {
     capture: CapturedInvocation,
     received: (value: unknown) => void,
     signal?: AbortSignal,
+    stream?: boolean,
   ): Promise<unknown>;
   /** Release through the existing connection claim table. */
   release(resource: RpcResource): void;
@@ -66,7 +67,7 @@ export function resourceBackend(remote: RemoteDelivery, schema: WitClientSchema)
       if (ctx) ctx.check();
       return operation(ctx);
     },
-    async invoke(method, _args, capture, ctx) {
+    async invoke(method, _args, capture, ctx, stream) {
       if (!capture.receiver) remote.check();
       const receiver = capture.receiver
         ? resource(capture.receiver.redeem(remote.identity, 0, capture.receiver.nominal))
@@ -80,7 +81,7 @@ export function resourceBackend(remote: RemoteDelivery, schema: WitClientSchema)
       capture.arguments?.accept();
       try {
         let output: string | undefined;
-        await remote.request(
+        const result = await remote.request(
           {
             reference: receiver?.reference ?? remote.reference,
             method,
@@ -113,8 +114,9 @@ export function resourceBackend(remote: RemoteDelivery, schema: WitClientSchema)
             output = result.output;
           },
           ctx?.signal,
+          stream,
         );
-        return output;
+        return stream ? (result as AsyncIterableIterator<Uint8Array>) : output;
       } catch (error) {
         for (const item of owned) remote.release(item);
         throw error;

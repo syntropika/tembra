@@ -232,9 +232,6 @@ impl Inner {
             .contract
             .resource_signature(slot)
             .map_err(|error| Error::invalid("contract", error.to_string()))?;
-        if roles.stream_result {
-            return Err(unsupported());
-        }
         match (target, roles.receiver, &capabilities.receiver) {
             (Target::Service(_), None, None) => {}
             (Target::Resource(owner, actual), Some(nominal), Some(supplied))

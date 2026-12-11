@@ -10,6 +10,9 @@ use crate::{
 };
 use serde_json::Value;
 
+const BYTE_STREAM_RESULT: &str =
+    "only a whole stream<u8> result of an asynchronous freestanding function is supported";
+
 /// Capability roles of a checked function. `receiver` is the implicit first `self` parameter;
 /// `owned_results` marks resource handles anywhere in the result; `stream_result` marks a
 /// `stream<u8>` returned as the complete result of an asynchronous freestanding function.
@@ -351,11 +354,7 @@ impl PreparedContract {
         if let Some(result) = function.result {
             if self.byte_stream(result) {
                 if !matches!(function.kind, FunctionKind::AsyncFreestanding) {
-                    return Err(Error(
-                        "a byte stream is carried only as the whole result of an asynchronous \
-                         freestanding function"
-                            .into(),
-                    ));
+                    return Err(Error(BYTE_STREAM_RESULT.into()));
                 }
                 stream_result = true;
             } else if let Ty::Ref(ty) = self.resolved(result)
@@ -423,6 +422,7 @@ impl PreparedContract {
                 }
                 Ok(true)
             }
+            Kind::Stream(_) => Err(Error(BYTE_STREAM_RESULT.into())),
             Kind::Alias(inner) | Kind::List(inner) => {
                 self.resource_value_type(interface, *inner, depth + 1, arguments)
             }

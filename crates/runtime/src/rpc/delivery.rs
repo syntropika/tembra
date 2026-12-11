@@ -1,7 +1,7 @@
 //! Atomically publish portable owners only after a complete bounded response is ready.
 use super::*;
 use crate::portable::Delivered;
-use resources::{Profile, Resource, Target, unsupported};
+use resources::{Profile, Resource, Target};
 
 impl Inner {
     /// Publish checked owners atomically after the entire response fits the frame budget.
@@ -18,7 +18,11 @@ impl Inner {
             streams,
         } = delivered;
         if !streams.is_empty() {
-            return Err(unsupported());
+            return Err(Error::new(
+                Code::Unsupported,
+                "stream",
+                "RPC carries streams only as whole asynchronous stream<u8> results",
+            ));
         }
         if self.claims.borrow().len().saturating_add(owned.len()) > self.options.max_references {
             return Err(Error::new(

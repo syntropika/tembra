@@ -237,7 +237,9 @@ fn rpc_initial_and_observed_state_encode_only_schema_integer_positions_as_bigint
             Ok(())
         },
     );
-    connection.receive(br#"{"op":"hello"}"#).unwrap();
+    connection
+        .receive(br#"{"op":"hello","payload":{"version":2,"maxFrame":1048576}}"#)
+        .unwrap();
     connection
         .receive(
             &serde_json::to_vec(

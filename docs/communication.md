@@ -61,24 +61,26 @@ can exchange owned WIT resources with native and compiled providers on the Rust 
 
 ## RPC flow control
 
-Every connection starts with a mandatory greeting. The SDK sends `{"op":"hello"}` once. The
-server answers `{"event":"ready","payload":{"maxPending":64,"maxFrame":65536}}`, using its
-configured receiving limits. Application requests wait until that announcement is validated.
-`remote.ready` resolves then. A request without a greeting, a repeated greeting or announcement,
-or a response before the announcement closes the connection as a protocol error. Both peers must
-support this exchange; there is no fallback to the previous protocol.
+Every connection uses RPC protocol version 2. The client starts with
+`{"op":"hello","payload":{"version":2,"maxFrame":65536}}`. The server responds with its
+configured receiving limits, for example
+`{"event":"ready","payload":{"version":2,"maxPending":64,"maxFrame":65536}}`.
+Application requests wait until the announcement is validated. The SDK's `remote.ready`
+resolves then. A mismatched version, missing or repeated greeting or announcement, or response
+before the announcement closes the connection as a protocol error.
 
-Infrastructure chooses the server's limits; Tembra does not estimate them from CPU or memory.
-The TypeScript server defaults to 128 pending ordinary requests and 1 MiB per frame. The Rust
-server defaults to 64 and 64 KiB. Both announce their actual configured values. Limits must be
-positive safe integers. Authorization and remote-reference limits remain separate from flow control.
+The JavaScript server defaults to 128 pending ordinary requests and 1 MiB per frame. The Rust
+server defaults to 64 and 64 KiB. Limits must be positive safe integers. Both peers send frames
+within the smaller of the two `maxFrame` values. Embeddings configure their frame limits to fit
+every hop on the transport path, including any relay. Authorization and remote-reference limits
+remain separate from flow control.
 
 The client sends at most the smaller of its `maxPending` and the advertised `maxPending`.
-It also limits outgoing frames to the smaller frame size, while its own `maxFrame` still bounds
-incoming frames. Further ordinary requests wait in a FIFO on the client; a reply frees a slot.
-FIFO governs transmission, not completion order. Queued arguments are encoded at submission and
-cannot change while waiting. Frames prepared before the announcement are size-checked again before
-delivery. Servers retain their own admission checks against peers that exceed the announced window.
+Further ordinary requests wait in a FIFO on the client. A reply frees a slot, including the
+initial result of a streaming call. FIFO governs transmission, and requests can complete in
+any order. Queued arguments are encoded at submission and cannot change while waiting. Frames
+prepared before the announcement are size-checked again before delivery. Servers retain their own
+admission checks against peers that exceed the announced window.
 
 The queue defaults to 1,024 requests and eight times the client's `maxFrame` in encoded bytes.
 Configure `maxQueued` and `maxQueuedBytes` on `RemoteHost` to change those bounds. For ordinary
@@ -113,21 +115,20 @@ cleanup. Their active window uses the same negotiated bound; queued release byte
 to the client's `maxFrame`. High-level reference and resource release operations, including cleanup
 of late replies, close the connection if their release cannot be queued. This prevents silently
 discarding ownership cleanup.
-Cancel and resource-acceptance messages bypass ordinary admission.
+Cancel, resource-acceptance and stream-pull messages bypass ordinary admission.
 Transport implementations must still bound their own queued and in-flight output bytes.
 
 ## Native Rust server
 
 Enable `tembra`'s `rpc` feature and use `tembra::rpc::serve(host, options, send)`.
 Construct `Options::new(principal, allow)` from trusted infrastructure. The policy receives `None`
-for catalog discovery and `Some(key)` for acquisition. Configure `max_frame`, `max_pending` and
-`max_references` before serving. Enable `views` when using native service access policies.
+for catalog discovery and `Some(key)` for acquisition. Configure `max_frame`, `max_pending`,
+`max_references` and `max_streams` before serving. Enable `views` when using native service access policies.
 
 Feed complete incoming frames to `Connection::receive`. The sender accepts an entire encoded frame
 or returns an error; it must never block the host executor and must bound queued and in-flight bytes.
-Perform blocking I/O elsewhere and refuse a full queue. The required greeting advertises this
-server's receiving window before application requests. The SDK applies the advertised outgoing frame
-limit; the embedding must still configure the client's incoming limit for the server's responses.
+Perform blocking I/O elsewhere and refuse a full queue. Carry complete, ordered byte frames in
+both directions. Metadata frames use JSON on the Rust server, and stream chunks carry raw bytes.
 Monitor `Connection::closed()` in the same transport pump as input/output and propagate
 `close_cause()` when closing the real channel.
 Use `close_with(error)` on transport failure. One task may await closure at a time. The connection
@@ -147,6 +148,59 @@ rather than passing the cause as a socket close code. Nonfatal observer reports 
 do not imply closure.
 
 Run `just test-native-rpc` for actual Rust/SDK byte conformance.
+
+## RPC byte streams
+
+A checked WIT call to the Rust server can publish a byte stream as the whole result of an async
+freestanding function. The result arrives while the producer still owns its physical work.
+The SDK's generated client returns a `Promise<AsyncIterableIterator<Uint8Array>>`:
+
+```wit
+read-file: async func(path: string) -> stream<u8>;
+```
+
+```ts
+const chunks = await files.readFile(path);
+for await (const chunk of chunks) {
+  await destination.write(chunk);
+}
+```
+
+Breaking the loop or calling `chunks.return?.()` cancels the stream. A context signal supplied
+to the generated call also cancels it, including after the result arrives. Each iterator has
+one pending read at a time. A producer failure rejects a read with the typed code, reason and
+message, even after earlier reads succeeded. A transport loss fails pending reads and requests.
+
+The Rust caller uses `tembra::rpc::Client`. Create it with a bounded sender, attach its
+`receive` callback to the transport, and call `start` to send its greeting. Use
+`request("get", ...)` with `resources: 1` to acquire the reference and signature. Pass the
+[captured WIT call payload](rpc-resources.md#protocol) to `call_stream`. The resulting
+`RemoteByteStream` implements `futures::Stream<Item = tembra::Result<Vec<u8>>>`. Dropping it
+cancels the remote call. Call `Client::close_with` when the transport fails and monitor
+`Client::closed` for terminal failures detected by Tembra.
+
+### Stream limits and wire frames
+
+- A stream result uses the ordinary reply `{"id":17,"ok":{"stream":17}}`. The originating request
+  ID identifies the stream for its lifetime. The Rust server reserves one slot before producer
+  entry and returns the ordinary request slot before sending the stream result. The stream slot
+  stays reserved through producer settlement. The default `max_streams` is 8 per connection.
+  Further stream calls receive `exhausted/streams`. Zero disables stream admission.
+- Each read sends `{"op":"pull","payload":{"id":17,"bytes":65527}}` for one data frame.
+  The available byte credit is at most `min(negotiated maxFrame, 65536) - 9`. A shorter frame
+  consumes the entire grant. The sender waits for fresh credit, letting requests and notifications
+  use the transport between chunks. The receiver holds at most one granted chunk. The sender
+  holds at most one portable producer chunk of up to 64 KiB and splits it across grants as needed.
+  The native and compiled producer paths use the same flow control.
+- Each chunk starts with byte `0xff`, followed by the unsigned 64-bit little-endian stream ID
+  and the raw bytes. The ID is a positive JavaScript safe integer. RPC metadata uses the peer's
+  codec, which must reserve `0xff` as a leading byte. Raw bytes use the existing byte transport
+  directly and add nine bytes of framing per chunk.
+- A clean end sends `{"event":"stream-end","payload":{"id":17}}`. A failure adds an `error` field
+  inside `payload` with the usual `code`, `reason` and `message`. The server ends the stream
+  after physical settlement. A consumer's ordinary one-way `cancel` with that ID closes the
+  portable end and signals the producer's existing call context. Connection closure cancels
+  all stream calls and releases their state as callbacks settle. Transport writes are never replayed.
 
 ## Optional infrastructure
 

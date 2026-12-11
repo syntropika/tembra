@@ -7,6 +7,8 @@ import { Errors } from "../../errors.ts";
 import type { Context } from "../../runtime/context.ts";
 
 import { Channel, DEFAULT_MAX_FRAME, type Limits, type Transport } from "./channel.ts";
+import { RPC_VERSION, STREAM_END } from "./protocol.ts";
+import { RemoteStreams } from "./streams.ts";
 import { RemoteState } from "./state.ts";
 import { RequestWindow } from "./window.ts";
 import { bindWitReference } from "../../runtime/wit-client.ts";
@@ -35,6 +37,8 @@ export class RemoteHost {
   readonly #ordinary: RequestWindow;
   readonly #releases: RequestWindow;
   #ready = false;
+  #greeted = false;
+  readonly #streams: RemoteStreams;
 
   /** Attach response routing and revoke state on disconnect. */
   constructor(transport: Transport, options: Limits = {}) {
@@ -60,9 +64,11 @@ export class RemoteHost {
         if (message.event === RpcEvent.Ready) {
           const window = message.payload;
           if (
+            !this.#greeted ||
             this.#ready ||
             message.id !== undefined ||
             !window ||
+            window.version !== RPC_VERSION ||
             !Number.isSafeInteger(window.maxPending) ||
             window.maxPending <= 0 ||
             !Number.isSafeInteger(window.maxFrame) ||
@@ -82,6 +88,10 @@ export class RemoteHost {
             Errors.Invalid.RpcFrame,
             "The server must announce its RPC window first",
           );
+        if (message.event === STREAM_END) {
+          this.#streams.end(message.payload);
+          return;
+        }
         if (message.event === RpcEvent.State) {
           this.#states.get(message.payload.reference)?.adopt(message.payload.value);
           return;
@@ -101,9 +111,18 @@ export class RemoteHost {
         this.#releases.close();
         for (const state of this.#states.values()) state.close();
         this.#states.clear();
+        this.#streams?.close(error);
+      },
+      (frame) => {
+        if (!this.#ready) throw new TembraError(Errors.Invalid.RpcFrame);
+        this.#streams.chunk(frame);
       },
     );
-    void this.channel.send({ op: RpcOp.Hello }).catch((error) => this.channel.close(error));
+    this.#streams = new RemoteStreams(this.channel);
+    this.#greeted = true;
+    void this.channel
+      .send({ op: RpcOp.Hello, payload: { version: RPC_VERSION, maxFrame } })
+      .catch((error) => this.channel.close(error));
   }
 
   /** Correlate one bounded remote request with optional cancellation. */
@@ -117,6 +136,7 @@ export class RemoteHost {
     payload: unknown,
     signal?: AbortSignal,
     received?: (value: any) => void,
+    stream = false,
   ): Promise<any> {
     if (signal) checkSignal(signal);
     if (this.channel.closed) throw new TembraError(Errors.Gone.Connection);
@@ -137,6 +157,10 @@ export class RemoteHost {
         started: false,
         resolve: (value: any) => {
           try {
+            if (stream) {
+              resolve(this.#streams.open(id, value, signal));
+              return;
+            }
             received?.(value);
             if (resources && Array.isArray(value?.owned) && value.owned.length > 0) {
               void this.channel
@@ -334,8 +358,8 @@ export class RemoteHost {
           resources: acquired.resources as unknown,
           signature: acquired.signature as unknown,
           check,
-          request: async (payload, _capture: CapturedInvocation, received, signal) =>
-            this.#request(RpcOp.Call, payload, signal, received),
+          request: async (payload, _capture: CapturedInvocation, received, signal, stream) =>
+            this.#request(RpcOp.Call, payload, signal, received, stream),
           release: (item) => this.#releaseResource(item),
         },
         schema,

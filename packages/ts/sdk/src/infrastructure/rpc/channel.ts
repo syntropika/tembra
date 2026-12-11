@@ -5,6 +5,8 @@ import { jsonCodec } from "../../codecs/json.ts";
 import { failure, TembraError } from "../../error.ts";
 import { Errors } from "../../errors.ts";
 
+import { CHUNK_TAG, type STREAM_END, type STREAM_PULL } from "./protocol.ts";
+
 export const DEFAULT_MAX_FRAME = 1024 * 1024;
 
 /** Adapters for WebSocket, MessagePort, or an application channel implement this byte boundary. */
@@ -31,11 +33,11 @@ export interface Limits {
 }
 export interface Wire {
   id?: number;
-  op?: RpcOp;
+  op?: RpcOp | typeof STREAM_PULL;
   payload?: any;
   ok?: any;
   error?: { code: Code; reason: string; message: string };
-  event?: RpcEvent;
+  event?: RpcEvent | typeof STREAM_END;
 }
 /** Produce the portable fields of a structured error. */
 export function errorValue(error: unknown) {
@@ -57,6 +59,7 @@ export class Channel {
     readonly options: Limits,
     receive: (message: Wire) => void,
     readonly ended: (error: unknown) => void,
+    chunk?: (frame: Uint8Array) => void,
   ) {
     this.codec = options.codec ?? jsonCodec;
     this.maxFrame = options.maxFrame ?? DEFAULT_MAX_FRAME;
@@ -73,7 +76,12 @@ export class Channel {
       (frame) => {
         if (this.closed) return;
         try {
-          if (frame.length > this.maxFrame) throw new TembraError(Errors.Exhausted.FrameSize);
+          if (frame.length > this.#sendLimit) throw new TembraError(Errors.Exhausted.FrameSize);
+          if (frame[0] === CHUNK_TAG) {
+            if (!chunk) throw new TembraError(Errors.Invalid.RpcFrame);
+            chunk(frame);
+            return;
+          }
           const message = this.codec.deserialize(frame);
           if (!message || typeof message !== "object" || Array.isArray(message))
             throw new TembraError(Errors.Invalid.RpcFrame);
@@ -85,6 +93,13 @@ export class Channel {
       },
       (error) => this.close(error),
     );
+    if (this.closed) {
+      try {
+        this.#detach();
+      } catch (error) {
+        this.report(error);
+      }
+    }
   }
 
   /** Report adapter failures without letting a reporter prevent connection cleanup. */
@@ -99,11 +114,17 @@ export class Channel {
     this.#sendLimit = Math.min(this.maxFrame, maxFrame);
   }
 
+  /** Read the negotiated frame limit in both directions. */
+  get frameLimit(): number {
+    return this.#sendLimit;
+  }
+
   /** Capture encoded bytes before a request waits, so later mutations cannot change its arguments. */
   prepare(message: Wire): Uint8Array {
     if (this.closed) throw new TembraError(Errors.Gone.Connection);
     const frame = this.codec.serialize(message);
     if (frame.length > this.#sendLimit) throw new TembraError(Errors.Exhausted.FrameSize);
+    if (frame[0] === CHUNK_TAG) throw new TembraError(Errors.Invalid.RpcFrame);
     return frame;
   }
 

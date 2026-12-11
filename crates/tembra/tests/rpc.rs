@@ -16,6 +16,8 @@ mod fixtures;
 
 #[path = "rpc/resources.rs"]
 mod resources;
+#[path = "rpc/streams.rs"]
+mod streams;
 
 #[path = "rpc/window.rs"]
 mod window;
@@ -37,7 +39,9 @@ fn connection(host: &Host, options: Options) -> (Rc<Connection>, Frames) {
             .push(serde_json::from_slice(&bytes).unwrap());
         Ok(())
     });
-    connection.receive(br#"{"op":"hello"}"#).unwrap();
+    connection
+        .receive(br#"{"op":"hello","payload":{"version":2,"maxFrame":1048576}}"#)
+        .unwrap();
     frames.borrow_mut().clear();
     (Rc::new(connection), frames)
 }
@@ -205,7 +209,9 @@ fn reentrant_sender_mutation_publishes_the_latest_state_after_the_get_reply() {
         }
         Ok(())
     });
-    connection.receive(br#"{"op":"hello"}"#).unwrap();
+    connection
+        .receive(br#"{"op":"hello","payload":{"version":2,"maxFrame":1048576}}"#)
+        .unwrap();
     frames.borrow_mut().clear();
     get(&connection, 1, "counter");
     pool.run_until_stalled();
@@ -615,10 +621,10 @@ fn an_unencodable_refusal_closes_without_sending_an_oversized_frame() {
     ])
     .unwrap();
     let mut limits = options();
-    limits.max_frame = 64;
+    limits.max_frame = 96;
     let (connection, frames) = connection(&host, limits);
     let request = serde_json::to_vec(&json!({"id": 1, "op": "describe"})).unwrap();
-    assert!(request.len() <= 64);
+    assert!(request.len() <= 96);
     connection.receive(&request).unwrap();
     pool.run_until_stalled();
     assert!(connection.is_closed());
@@ -675,7 +681,9 @@ fn sender_frame_size_failure_is_terminal_and_never_retries_as_a_refusal() {
             "transport queue full",
         ))
     });
-    connection.receive(br#"{"op":"hello"}"#).unwrap();
+    connection
+        .receive(br#"{"op":"hello","payload":{"version":2,"maxFrame":1048576}}"#)
+        .unwrap();
     request(&connection, 1, "describe", Value::Null);
     pool.run_until_stalled();
     assert!(connection.is_closed());
@@ -724,7 +732,9 @@ fn sender_failure_closes_with_the_transport_cause() {
             Err(Error::invalid("transport", "sender stopped"))
         }
     });
-    connection.receive(br#"{"op":"hello"}"#).unwrap();
+    connection
+        .receive(br#"{"op":"hello","payload":{"version":2,"maxFrame":1048576}}"#)
+        .unwrap();
     get(&connection, 1, "example");
     pool.run_until_stalled();
     assert!(connection.is_closed());
@@ -965,7 +975,9 @@ fn assert_shared_state_failure_isolated(failure: SharedStateFailure) {
         sent.borrow_mut().push(frame);
         Ok(())
     });
-    broken.receive(br#"{"op":"hello"}"#).unwrap();
+    broken
+        .receive(br#"{"op":"hello","payload":{"version":2,"maxFrame":1048576}}"#)
+        .unwrap();
     broken_frames.borrow_mut().clear();
     get(&broken, 1, "shared");
     pool.run_until_stalled();
