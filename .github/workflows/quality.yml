@@ -172,7 +172,7 @@ jobs:
       - run: just build-http-handler "$RUNNER_TEMP/http-handler"
       # The runner image provides Google Chrome; fail here if that changes.
       - run: google-chrome --version
-      - name: Qualify all Orb artifacts
+      - name: Qualify all Orb artifacts and compiled RPC streams
         shell: bash
         run: >-
           just test-wasm-acceptance --out "$RUNNER_TEMP/acceptance"

@@ -151,7 +151,7 @@ test-wasm-acceptance *args:
 test-hook-lifecycle: build-node build-wasm build-sdk
     cargo test --locked -p tembra-core -p tembra-runtime -p tembra -p tembra-executor-wasm --all-features
 
-# Exchange actual SDK RPC frames with native and compiled Rust-hosted providers.
+# Exchange actual SDK RPC frames with native and stable-built Rust-hosted providers.
 test-native-rpc:
     cargo build --locked -p tembra --features rpc,authoring --example rpc
     TEMBRA_NATIVE_RPC="$(realpath "${CARGO_TARGET_DIR:-target}")/debug/examples/rpc" bun test packages/ts/sdk/test/rpc-native.test.ts
@@ -163,11 +163,15 @@ build-rpc-resources:
     cargo rustc --locked --release --target wasm32-unknown-unknown --manifest-path crates/orb-macro/runtime-fixture/Cargo.toml --no-default-features --features rpc-provider --target-dir "${CARGO_TARGET_DIR:-target}/orb-macro" -- -Clinker=wasm-component-ld
     cp "${CARGO_TARGET_DIR:-target}/orb-macro/wasm32-unknown-unknown/release/tembra_orb_runtime_fixture.wasm" "${CARGO_TARGET_DIR:-target}/orb-macro/rpc-provider.wasm"
     cargo rustc --locked --release --target wasm32-unknown-unknown --manifest-path crates/executor-wasm/rust-resource-provider/Cargo.toml --target-dir "${CARGO_TARGET_DIR:-target}/orb-macro" -- -Clinker=wasm-component-ld
-    just build-streams "${CARGO_TARGET_DIR:-target}/orb-macro"
 
 # Exercise owned resources over real RPC bytes with both executor types.
 test-rpc-resources: build-rpc-resources
-    TEMBRA_RPC_HOST="$(realpath "${CARGO_TARGET_DIR:-target}")/debug/examples/rpc_resources" TEMBRA_RPC_COMPONENT="$(realpath "${CARGO_TARGET_DIR:-target}")/orb-macro/rpc-provider.wasm" TEMBRA_RPC_SHAPES_COMPONENT="$(realpath "${CARGO_TARGET_DIR:-target}")/orb-macro/wasm32-unknown-unknown/release/tembra_wasm_resource_provider.wasm" TEMBRA_RPC_STREAM_COMPONENT="$(realpath "${CARGO_TARGET_DIR:-target}")/orb-macro/wasm32-unknown-unknown/release/tembra_wasm_stream_producer.wasm" bun test packages/ts/sdk/test/rpc-resources.test.ts packages/ts/sdk/test/rpc-data.test.ts packages/ts/sdk/test/rpc-streams.test.ts
+    TEMBRA_RPC_HOST="$(realpath "${CARGO_TARGET_DIR:-target}")/debug/examples/rpc_resources" TEMBRA_RPC_COMPONENT="$(realpath "${CARGO_TARGET_DIR:-target}")/orb-macro/rpc-provider.wasm" TEMBRA_RPC_SHAPES_COMPONENT="$(realpath "${CARGO_TARGET_DIR:-target}")/orb-macro/wasm32-unknown-unknown/release/tembra_wasm_resource_provider.wasm" bun test packages/ts/sdk/test/rpc-resources.test.ts packages/ts/sdk/test/rpc-data.test.ts packages/ts/sdk/test/rpc-streams.test.ts
+
+# Test compiled streaming over RPC using the producer already built for acceptance.
+test-rpc-compiled-streams producer:
+    cargo build --locked -p tembra-executor-wasm --example rpc_resources
+    TEMBRA_RPC_HOST="$(realpath "${CARGO_TARGET_DIR:-target}")/debug/examples/rpc_resources" TEMBRA_RPC_STREAM_COMPONENT="$(realpath "$1")" bun test packages/ts/sdk/test/rpc-streams.test.ts --test-name-pattern '^a compiled'
 
 # Use the generated client in Chrome over WebSocket RPC to the real Rust host.
 test-rpc-browser: build-rpc-resources
