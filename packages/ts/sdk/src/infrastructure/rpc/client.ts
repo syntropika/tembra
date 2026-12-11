@@ -2,7 +2,7 @@ import { checkSignal } from "../../runtime/signals.ts";
 import type { DynamicReference } from "../../authoring/types.ts";
 import { Status } from "../../bridge/identifiers.ts";
 import { RpcEvent, RpcOp } from "../../bridge/protocol.ts";
-import { TembraError } from "../../error.ts";
+import { isDescriptor, TembraError } from "../../error.ts";
 import { Errors } from "../../errors.ts";
 import type { Context } from "../../runtime/context.ts";
 
@@ -51,6 +51,12 @@ export class RemoteHost {
     // Callers can issue requests immediately; they need not observe readiness separately.
     void this.ready.catch(() => {});
     const maxFrame = options.maxFrame ?? DEFAULT_MAX_FRAME;
+    const maxStreams = options.maxStreams ?? 8;
+    if (!Number.isSafeInteger(maxStreams) || maxStreams < 0)
+      throw new TembraError(
+        Errors.Invalid.RpcRequest,
+        "The stream limit must be a nonnegative safe integer",
+      );
     this.#ordinary = new RequestWindow(
       0,
       options.maxQueued ?? 1024,
@@ -61,12 +67,15 @@ export class RemoteHost {
       transport,
       options,
       (message) => {
-        if (message.event === RpcEvent.Ready) {
+        const hasEvent = Object.hasOwn(message, "event");
+        const event = hasEvent ? message.event : undefined;
+        if (hasEvent && ["id", "op", "ok", "error"].some((key) => Object.hasOwn(message, key)))
+          throw new TembraError(Errors.Invalid.RpcFrame);
+        if (event === RpcEvent.Ready) {
           const window = message.payload;
           if (
             !this.#greeted ||
             this.#ready ||
-            message.id !== undefined ||
             !window ||
             window.version !== RPC_VERSION ||
             !Number.isSafeInteger(window.maxPending) ||
@@ -88,20 +97,43 @@ export class RemoteHost {
             Errors.Invalid.RpcFrame,
             "The server must announce its RPC window first",
           );
-        if (message.event === STREAM_END) {
-          this.#streams.end(message.payload);
+        if (event === STREAM_END) {
+          this.#streams.end(message.payload, this.#checkStreamOrder);
           return;
         }
-        if (message.event === RpcEvent.State) {
-          this.#states.get(message.payload.reference)?.adopt(message.payload.value);
+        if (event === RpcEvent.State) {
+          const state = message.payload;
+          if (
+            !Number.isSafeInteger(state?.reference) ||
+            state.reference <= 0 ||
+            !Object.hasOwn(state, "value")
+          )
+            throw new TembraError(Errors.Invalid.RpcFrame);
+          this.#states.get(state.reference)?.adopt(state.value);
           return;
         }
-        const pending = message.id && this.#pending.get(message.id);
+        const { id, ok } = message;
+        const success = Object.hasOwn(message, "ok");
+        const failure = Object.hasOwn(message, "error");
+        const error = failure ? message.error : undefined;
+        if (
+          hasEvent ||
+          !Object.hasOwn(message, "id") ||
+          id === undefined ||
+          !Number.isSafeInteger(id) ||
+          id <= 0 ||
+          Object.hasOwn(message, "op") ||
+          Object.hasOwn(message, "payload") ||
+          success === failure ||
+          (failure && !isDescriptor(error))
+        )
+          throw new TembraError(Errors.Invalid.RpcFrame);
+        const pending = this.#pending.get(id);
         if (!pending || !pending.started) return;
-        this.#pending.delete(message.id!);
-        if (message.error) pending.reject(new TembraError(message.error));
-        else pending.resolve(message.ok);
-        pending.window.release(message.id!);
+        this.#pending.delete(id);
+        if (error) pending.reject(new TembraError(error));
+        else pending.resolve(ok);
+        pending.window.release(id);
       },
       (error) => {
         failed(error);
@@ -115,15 +147,21 @@ export class RemoteHost {
       },
       (frame) => {
         if (!this.#ready) throw new TembraError(Errors.Invalid.RpcFrame);
-        this.#streams.chunk(frame);
+        this.#streams.chunk(frame, this.#checkStreamOrder);
       },
     );
-    this.#streams = new RemoteStreams(this.channel);
+    this.#streams = new RemoteStreams(this.channel, maxStreams);
     this.#greeted = true;
     void this.channel
       .send({ op: RpcOp.Hello, payload: { version: RPC_VERSION, maxFrame } })
       .catch((error) => this.channel.close(error));
   }
+
+  /** Reject stream frames for calls that have not yet received their initial reply. */
+  #checkStreamOrder = (id: number): void => {
+    if (this.#pending.has(id))
+      throw new TembraError(Errors.Invalid.RpcFrame, "A stream frame preceded its initial result");
+  };
 
   /** Correlate one bounded remote request with optional cancellation. */
   request(op: RpcOp, payload: unknown, signal?: AbortSignal): Promise<any> {
@@ -158,7 +196,9 @@ export class RemoteHost {
         resolve: (value: any) => {
           try {
             if (stream) {
-              resolve(this.#streams.open(id, value, signal));
+              const opened = this.#streams.open(id, value, signal);
+              if (opened) resolve(opened);
+              else reject(new TembraError(Errors.Exhausted.Streams));
               return;
             }
             received?.(value);

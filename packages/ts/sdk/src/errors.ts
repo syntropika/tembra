@@ -61,6 +61,7 @@ export const Errors = Object.freeze({
       "The remote reference limit was reached",
     ),
     RequestIds: define(Code.Exhausted, Reason.RequestIds, "Request identities are exhausted"),
+    Streams: define(Code.Exhausted, Reason.Streams, "The open stream limit was reached"),
     SubscriptionQueue: define(
       Code.Exhausted,
       Reason.SubscriptionQueue,

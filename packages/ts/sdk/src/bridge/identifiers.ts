@@ -114,6 +114,7 @@ export const Reason = Object.freeze({
   Owner: "owner",
   Payload: "payload",
   PendingRequests: "pending_requests",
+  Streams: "streams",
   PrepareDeadline: "prepare_deadline",
   Priority: "priority",
   Program: "program",

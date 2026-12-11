@@ -25,6 +25,8 @@ export interface Limits {
   codec?: Codec;
   maxFrame?: number;
   maxPending?: number;
+  /** Maximum open byte streams on a client (default eight; zero refuses all streams). */
+  maxStreams?: number;
   /** Maximum ordinary requests waiting in the client (default 1,024; zero disables waiting). */
   maxQueued?: number;
   /** Maximum encoded bytes waiting in the client (default eight times maxFrame). */

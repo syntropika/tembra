@@ -9,10 +9,17 @@ export class RemoteStreams {
   readonly #open = new Map<number, RemoteByteStream>();
 
   /** Share the existing connection, frame negotiation and cancellation operation. */
-  constructor(private readonly channel: Channel) {}
+  constructor(
+    private readonly channel: Channel,
+    private readonly maxOpen: number,
+  ) {}
 
   /** Register the end before the call's request slot is returned to the queue. */
-  open(id: number, head: unknown, signal?: AbortSignal): AsyncIterableIterator<Uint8Array> {
+  open(
+    id: number,
+    head: unknown,
+    signal?: AbortSignal,
+  ): AsyncIterableIterator<Uint8Array> | undefined {
     if (
       typeof head !== "object" ||
       head === null ||
@@ -23,6 +30,10 @@ export class RemoteStreams {
       throw new TembraError(Errors.Invalid.RpcFrame);
     const bytes = Math.min(this.channel.frameLimit, MAX_CHUNK_FRAME) - CHUNK_HEADER;
     if (bytes <= 0) throw new TembraError(Errors.Invalid.RpcFrame);
+    if (this.#open.size >= this.maxOpen) {
+      this.#send(RpcOp.Cancel, { id });
+      return;
+    }
     const stream = new RemoteByteStream(
       bytes,
       () => this.#send(STREAM_PULL, { id, bytes }),
@@ -38,7 +49,7 @@ export class RemoteStreams {
   }
 
   /** Deliver raw bytes only against a live grant. Cancelled IDs may have in-flight frames. */
-  chunk(frame: Uint8Array): void {
+  chunk(frame: Uint8Array, checkOrder: (id: number) => void): void {
     if (
       frame.length <= CHUNK_HEADER ||
       frame.length > Math.min(this.channel.frameLimit, MAX_CHUNK_FRAME)
@@ -48,12 +59,13 @@ export class RemoteStreams {
       new DataView(frame.buffer, frame.byteOffset, CHUNK_HEADER).getBigUint64(1, true),
     );
     if (!Number.isSafeInteger(id) || id <= 0) throw new TembraError(Errors.Invalid.RpcFrame);
+    checkOrder(id);
     const stream = this.#open.get(id);
     if (stream) stream.chunk(frame.subarray(CHUNK_HEADER));
   }
 
   /** Preserve a remote terminal error for the waiting or next read. */
-  end(payload: unknown): void {
+  end(payload: unknown, checkOrder: (id: number) => void): void {
     if (
       typeof payload !== "object" ||
       payload === null ||
@@ -63,6 +75,7 @@ export class RemoteStreams {
       payload.id <= 0
     )
       throw new TembraError(Errors.Invalid.RpcFrame);
+    checkOrder(payload.id);
     const error = "error" in payload ? payload.error : undefined;
     if (error !== undefined && !isDescriptor(error)) throw new TembraError(Errors.Invalid.RpcFrame);
     this.#open.get(payload.id)?.finish(error === undefined ? undefined : new TembraError(error));
@@ -142,7 +155,7 @@ class RemoteByteStream implements AsyncIterableIterator<Uint8Array> {
     const pending = this.#pending;
     if (!pending || bytes.byteLength > this.bytes) throw new TembraError(Errors.Invalid.RpcFrame);
     this.#pending = undefined;
-    pending.resolve({ done: false, value: bytes.slice() });
+    pending.resolve({ done: false, value: new Uint8Array(bytes) });
   }
 
   /** Release registration before waking a caller with EOF or a failure. */
