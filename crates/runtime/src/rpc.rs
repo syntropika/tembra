@@ -19,7 +19,7 @@ mod requests;
 pub(crate) mod resources;
 mod streams;
 pub use client::{Client, ClientOptions, RemoteByteStream};
-use requests::PreparedCall;
+use requests::{PreparedCall, RequestIds};
 use resources::{Capabilities, Target};
 
 const VERSION: u64 = 2;
@@ -106,6 +106,7 @@ struct Inner {
     cause: RefCell<Option<Error>>,
     next: Cell<u64>,
     claims: RefCell<BTreeMap<u64, Claim>>,
+    request_ids: RefCell<RequestIds>,
     requests: RefCell<BTreeMap<u64, bool>>,
     calls: RefCell<BTreeMap<u64, Context>>,
     streams: RefCell<BTreeMap<u64, Rc<streams::Credit>>>,
@@ -159,6 +160,7 @@ pub fn serve(
         cause: RefCell::new(None),
         next: Cell::new(0),
         claims: RefCell::new(BTreeMap::new()),
+        request_ids: RefCell::default(),
         requests: RefCell::new(BTreeMap::new()),
         calls: RefCell::new(BTreeMap::new()),
         streams: RefCell::new(BTreeMap::new()),
@@ -177,7 +179,7 @@ impl Connection {
     /// Admit one complete incoming JSON frame. Responses run on the host's executor.
     ///
     /// # Errors
-    /// Malformed envelopes, duplicate active IDs or oversized input close this connection and
+    /// Malformed envelopes, reused IDs or oversized input close this connection and
     /// return its cause. Payload errors and exhausted admission return structured request errors.
     /// No malformed frame affects another connection. Receiving after close returns `gone/connection`.
     pub fn receive(&self, bytes: &[u8]) -> Result<()> {
@@ -255,16 +257,7 @@ impl Connection {
             .id
             .filter(|id| *id > 0 && *id <= MAX_ID)
             .ok_or_else(|| invalid("invalid request id"))?;
-        if inner.requests.borrow().contains_key(&id)
-            || inner.streams.borrow().contains_key(&id)
-            || inner
-                .claims
-                .borrow()
-                .values()
-                .any(|claim| claim.delivery == Some(id))
-        {
-            return Err(invalid("duplicate request id"));
-        }
+        inner.request_ids.borrow_mut().insert(id)?;
         // Release revokes authority in frame order and cannot be blocked by pending callbacks.
         if matches!(request.op, Op::Release) {
             return inner.respond(id, inner.release(request.payload));

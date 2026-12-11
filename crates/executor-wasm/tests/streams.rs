@@ -14,6 +14,9 @@ use std::{
 use tembra::{Host, Reference, core, portable::ByteStream};
 use tembra_executor_wasm::{Contract, Engine, Install, Limits};
 
+#[path = "streams/rpc.rs"]
+mod rpc;
+
 const SERVICE: &str = "frames::tembra-test:streams/frames@1.0.0";
 /// The pipe's byte capacity (`worker::standard::PIPE_BYTES`).
 const PIPE_BYTES: usize = 64 << 10;

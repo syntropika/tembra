@@ -13,6 +13,11 @@ const frame = 65_536;
 const length = 16 * 1024 * 1024;
 type Stream = AsyncIterableIterator<Uint8Array>;
 
+interface Frames {
+  frames(count: number, size: number, mode: number): Promise<Stream>;
+  ping(value: number): Promise<number>;
+}
+
 interface Files {
   readFile(
     size: number,
@@ -26,11 +31,31 @@ const nativeWit = new URL(
   "../../../../crates/tembra/tests/support/rpc-streams/streams.wit",
   import.meta.url,
 );
+const compiledWit = new URL(
+  "../../../../crates/executor-wasm/tests/wit/streams/streams.wit",
+  import.meta.url,
+);
+const noCompiled = !process.env.TEMBRA_RPC_HOST || !process.env.TEMBRA_RPC_STREAM_COMPONENT;
+
+/** Generate the checked wrapper for a provider on this connection. */
+async function generatedClient<T>(root: string, wit: URL, orb: string, remote: RemoteHost) {
+  const [file] = await client({
+    wit: wit.pathname,
+    out: path.join(root, orb),
+    world: orb === "files" ? "provider" : "producer",
+  });
+  expect(await Bun.file(file!).text()).toContain("Promise<AsyncIterableIterator<Uint8Array>>");
+  const { get } = (await import(file!)) as {
+    get(remote: RemoteHost, address: { orb: string; key: string }): Promise<T>;
+  };
+  return get(remote, { orb, key: "main" });
+}
 
 async function withClient<T>(
   wit: URL,
   orb: string,
-  verify: (client: T, connection: ReturnType<typeof connect>) => Promise<void>,
+  verify: (client: T, connection: ReturnType<typeof connect>, root: string) => Promise<void>,
+  expectedFailure?: string,
 ) {
   const root = await mkdtemp(
     path.join(process.env.TEMBRA_TEST_ARTIFACTS ?? tmpdir(), "tembra-rpc-streams-"),
@@ -42,12 +67,6 @@ async function withClient<T>(
     maxStreams: 1,
   });
   try {
-    const [file] = await client({
-      wit: wit.pathname,
-      out: root,
-      world: orb === "files" ? "provider" : "producer",
-    });
-    expect(await Bun.file(file!).text()).toContain("Promise<AsyncIterableIterator<Uint8Array>>");
     await writeFile(path.join(root, "package.json"), '{"type":"module"}');
     await mkdir(path.join(root, "node_modules/@syntropika"), { recursive: true });
     await symlink(
@@ -55,13 +74,10 @@ async function withClient<T>(
       path.join(root, "node_modules/@syntropika/tembra-sdk"),
       "dir",
     );
-    const { get } = (await import(file!)) as {
-      get(remote: RemoteHost, address: { orb: string; key: string }): Promise<T>;
-    };
-    await verify(await get(connection.remote, { orb, key: "main" }), connection);
+    await verify(await generatedClient<T>(root, wit, orb, connection.remote), connection, root);
   } finally {
     try {
-      await connection.close();
+      await connection.close(expectedFailure);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -137,6 +153,49 @@ test.skipIf(!process.env.TEMBRA_RPC_HOST)(
 );
 
 test.skipIf(!process.env.TEMBRA_RPC_HOST)(
+  "a Rust producer panic becomes a typed terminal and returns the stream slot",
+  async () => {
+    await withClient<Files>(nativeWit, "files", async (files, connection) => {
+      const stats = await connection.remote.get("stream-stats", "main");
+      const stream = await files.readFile(length, 0xffff_ffff, null);
+      expect((await stream.next()).done).toBe(false);
+      expect((await stream.next()).done).toBe(false);
+      await expect(stream.next()).rejects.toMatchObject({
+        code: "unavailable",
+        reason: "callback",
+      });
+      expect(await stats.counts()).toMatchObject({ stopped: 1 });
+      expect((await stream.next()).done).toBe(true);
+      const empty = await files.readFile(0, null, null);
+      expect((await empty.next()).done).toBe(true);
+    });
+  },
+);
+
+test.skipIf(!process.env.TEMBRA_RPC_HOST)(
+  "a reused stream ID fails the Rust channel after it ignores late controls",
+  async () => {
+    await withClient<Files>(
+      nativeWit,
+      "files",
+      async (files, wire) => {
+        const stream = await files.readFile(0, null, null);
+        const id = wire.sent.at(-1)!.id!;
+        expect((await stream.next()).done).toBe(true);
+        await wire.send({ op: "cancel", payload: { id } });
+        await wire.send({ op: "pull", payload: { id, bytes: 1 } });
+        expect(await wire.remote.installedOrbs()).toBeArray();
+        await wire.send({ id, op: "describe" });
+        await expect(
+          Promise.race([wire.child.exited, Bun.sleep(1000).then(() => 0)]),
+        ).resolves.not.toBe(0);
+      },
+      "duplicate request id",
+    );
+  },
+);
+
+test.skipIf(!process.env.TEMBRA_RPC_HOST)(
   "losing the transport fails a pending stream read and settles the host",
   async () => {
     await withClient<Files>(nativeWit, "files", async (files, connection) => {
@@ -173,32 +232,87 @@ test.skipIf(!process.env.TEMBRA_RPC_HOST)(
   },
 );
 
-test.skipIf(!process.env.TEMBRA_RPC_HOST || !process.env.TEMBRA_RPC_STREAM_COMPONENT)(
+test.skipIf(noCompiled)(
   "a compiled component streams to the same generated TypeScript client",
   async () => {
-    const wit = new URL(
-      "../../../../crates/executor-wasm/tests/wit/streams/streams.wit",
-      import.meta.url,
-    );
-    await withClient<{ frames(count: number, size: number, mode: number): Promise<Stream> }>(
-      wit,
-      "frames",
-      async (provider) => {
-        const count = 32;
-        const size = 16_384;
-        let offset = 0;
-        for await (const chunk of await provider.frames(count, size, 0)) {
-          expect(
-            chunk.every((byte, index) => {
-              const position = offset + index;
-              return byte === (Math.floor(position / size) + (position % size)) % 256;
-            }),
-          ).toBe(true);
-          offset += chunk.byteLength;
-        }
-        expect(offset).toBe(count * size);
-      },
-    );
+    await withClient<Frames>(compiledWit, "frames", async (provider) => {
+      const count = 32;
+      const size = 16_384;
+      let offset = 0;
+      for await (const chunk of await provider.frames(count, size, 0)) {
+        expect(
+          chunk.every((byte, index) => {
+            const position = offset + index;
+            return byte === (Math.floor(position / size) + (position % size)) % 256;
+          }),
+        ).toBe(true);
+        offset += chunk.byteLength;
+      }
+      expect(offset).toBe(count * size);
+    });
   },
   15_000,
+);
+
+test.skipIf(noCompiled)(
+  "a compiled stream refuses a call to its busy revision without blocking another revision",
+  async () => {
+    await withClient<Frames>(compiledWit, "frames", async (provider, wire) => {
+      const stats = await wire.remote.get("stream-stats", "main");
+      const stream = await provider.frames(32, 16_384, 0);
+      const first = await stream.next();
+      expect(first.done).toBe(false);
+      const ping = Promise.allSettled([provider.ping(41)]);
+      const other = stats.counts();
+      expect(await ping).toMatchObject([
+        {
+          status: "rejected",
+          reason: { code: "unavailable", reason: "wasm_executor_busy" },
+        },
+      ]);
+      expect(await other).toMatchObject({ started: 0 });
+      let received = first.value.byteLength;
+      for await (const chunk of stream) {
+        received += chunk.byteLength;
+      }
+      expect(received).toBe(32 * 16_384);
+      expect(await provider.ping(41)).toBe(42);
+    });
+  },
+);
+
+test.skipIf(noCompiled)(
+  "a compiled stream trap returns its slot without waiting for another pull",
+  async () => {
+    await withClient<Frames>(compiledWit, "frames", async (provider, wire, root) => {
+      const native = await generatedClient<Files>(root, nativeWit, "files", wire.remote);
+      const control = await wire.remote.get("control", "main");
+      const trapped = await provider.frames(2, frame, 1);
+      const id = wire.sent.at(-1)!.id;
+      expect((await trapped.next()).done).toBe(false);
+      const deadline = Date.now() + 3000;
+      while (
+        !wire.received.some(
+          (message) => message.event === "stream-end" && message.payload?.id === id,
+        )
+      ) {
+        if (Date.now() >= deadline)
+          throw new Error("The producer did not publish its terminal between pulls");
+        await Bun.sleep(5);
+      }
+      const replacement = await native.readFile(0, null, null);
+      expect((await replacement.next()).done).toBe(true);
+      expect(await control.errors()).toMatchObject([
+        { code: "unavailable", reason: "wasm_executor" },
+      ]);
+      await expect(trapped.next()).rejects.toMatchObject({
+        code: "unavailable",
+        reason: "wasm_executor",
+      });
+      expect((await trapped.next()).done).toBe(true);
+      expect(
+        wire.sent.filter((message) => message.op === "pull" && message.payload?.id === id),
+      ).toHaveLength(1);
+    });
+  },
 );

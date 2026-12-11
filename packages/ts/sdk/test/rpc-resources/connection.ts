@@ -109,6 +109,10 @@ export function connect(
     chunkSizes,
     output,
     stderr,
+    /** Send a raw control or request without the SDK's identity allocator. */
+    send(frame: Frame) {
+      return transport.send(jsonCodec.serialize(frame));
+    },
     /** Reject one real write only after its bytes were delivered and cancellation can race it. */
     failSend(predicate: (frame: Frame) => boolean) {
       let reject!: (error: unknown) => void;
@@ -137,7 +141,7 @@ export function connect(
       for (const frame of held.splice(0)) receive(frame);
     },
     /** Close and require the real host to account for all its kernel claims and calls. */
-    async close() {
+    async close(expectedFailure?: string) {
       remote.close();
       const status = await Promise.race([child.exited, Bun.sleep(5000).then(() => undefined)]);
       if (status === undefined) {
@@ -146,8 +150,13 @@ export function connect(
         throw new Error("RPC host did not settle on disconnect");
       }
       await output;
-      if (status !== 0) throw new Error(await stderr);
-      expect(JSON.parse(await stderr)).toEqual({ references: 0, calls: 0, roots: 0 });
+      const log = await stderr;
+      if (expectedFailure) {
+        expect(status).not.toBe(0);
+        expect(log).toContain(expectedFailure);
+      } else if (status !== 0) throw new Error(log);
+      const diagnostics = log.split("\n").find((line) => line.startsWith("{"));
+      expect(JSON.parse(diagnostics ?? "null")).toEqual({ references: 0, calls: 0, roots: 0 });
     },
   };
 }

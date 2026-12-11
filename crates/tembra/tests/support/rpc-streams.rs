@@ -15,6 +15,7 @@ use tembra::{
 pub const SERVICE: &str = "files::example:rpc-streams/files@1.0.0";
 const INTERFACE: &str = "example:rpc-streams/files@1.0.0";
 pub const CHUNK: u32 = 65_536;
+pub const PANIC_AFTER_CHUNK: u32 = u32::MAX;
 
 #[derive(Default)]
 pub struct Stats {
@@ -89,6 +90,10 @@ struct Source {
 
 impl ByteSource for Source {
     fn poll_next(&mut self, _: &mut Context<'_>) -> Poll<Option<Result<Vec<u8>>>> {
+        assert!(
+            self.fail != Some(PANIC_AFTER_CHUNK) || self.offset != CHUNK,
+            "fixture producer panicked after sending data"
+        );
         if self.fail == Some(self.offset) {
             return Poll::Ready(Some(Err(Error::new(
                 Code::Unavailable,

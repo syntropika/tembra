@@ -1,6 +1,7 @@
 //! Bounded pull delivery and physical ownership over reentrant Rust RPC transports.
 use super::*;
 use futures::{StreamExt, poll};
+use std::task::Poll;
 use tembra::{
     contracts::Contract,
     rpc::{Client, ClientOptions, RemoteByteStream},
@@ -209,6 +210,77 @@ fn a_producer_failure_after_data_preserves_the_typed_error() {
         (Code::Unavailable, "file_read", "fixture read failed")
     );
     assert!(pair.pool.run_until(stream.next()).is_none());
+    pair.check_cleanup();
+}
+
+#[test]
+fn a_panicking_producer_ends_the_read_and_releases_its_slot() {
+    let mut pair = Pair::new(1);
+    let mut stream = pair
+        .request_stream(TOTAL, Some(fixture::PANIC_AFTER_CHUNK), None)
+        .unwrap();
+    for _ in 0..2 {
+        assert!(pair.pool.run_until(stream.next()).unwrap().is_ok());
+    }
+    let mut read = std::pin::pin!(stream.next());
+    pair.pool
+        .run_until(async { assert!(poll!(read.as_mut()).is_pending()) });
+    pair.pool.run_until_stalled();
+    let Poll::Ready(Some(Err(error))) = pair.pool.run_until(async { poll!(read.as_mut()) }) else {
+        panic!("panicking producer did not publish a terminal failure");
+    };
+    assert_eq!(
+        (error.code, error.reason.as_str()),
+        (Code::Unavailable, "callback")
+    );
+    assert_eq!(pair.stats.stopped.get(), 1);
+    let mut next = pair.request_stream(0, None, None).unwrap();
+    assert!(pair.pool.run_until(next.next()).is_none());
+    pair.check_cleanup();
+}
+
+#[test]
+fn a_stream_frame_before_its_result_fails_the_pending_call() {
+    for binary in [false, true] {
+        let client = Client::new(ClientOptions::default(), |_| Ok(())).unwrap();
+        client.start().unwrap();
+        client
+            .receive(
+                br#"{"event":"ready","payload":{"version":2,"maxFrame":65536,"maxPending":1}}"#,
+            )
+            .unwrap();
+        let mut call = std::pin::pin!(client.call_stream(json!({})));
+        let mut pool = LocalPool::new();
+        pool.run_until(async { assert!(poll!(call.as_mut()).is_pending()) });
+        let frame = if binary {
+            [0xff, 1, 0, 0, 0, 0, 0, 0, 0, 42].to_vec()
+        } else {
+            br#"{"event":"stream-end","payload":{"id":1}}"#.to_vec()
+        };
+        let error = client.receive(&frame).unwrap_err();
+        assert_eq!(error.code, Code::Invalid);
+        assert_eq!(pool.run_until(call).err(), Some(error));
+    }
+}
+
+#[test]
+fn a_settled_stream_id_cannot_be_reused_after_late_controls() {
+    let mut pair = Pair::new(1);
+    let mut stream = pair.request_stream(0, None, None).unwrap();
+    assert!(pair.pool.run_until(stream.next()).is_none());
+    pair.server
+        .receive(br#"{"op":"pull","payload":{"id":2,"bytes":1}}"#)
+        .unwrap();
+    pair.server
+        .receive(br#"{"op":"cancel","payload":{"id":2}}"#)
+        .unwrap();
+    assert!(!pair.server.is_closed());
+    let error = pair
+        .server
+        .receive(br#"{"id":2,"op":"describe"}"#)
+        .unwrap_err();
+    assert_eq!(error.code, Code::Invalid);
+    assert!(pair.server.is_closed());
     pair.check_cleanup();
 }
 

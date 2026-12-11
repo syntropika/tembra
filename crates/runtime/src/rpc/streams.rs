@@ -69,17 +69,23 @@ impl Inner {
         let sending = async {
             let mut chunk = Vec::new();
             let mut offset = 0;
+            let mut settled = false;
             loop {
                 let bytes = poll_fn(|cx| {
+                    if !settled && let Poll::Ready(result) = stream.poll_settled(cx) {
+                        result?;
+                        // A successful producer can still have unread bytes in either buffer.
+                        settled = true;
+                    }
                     credit.waker.register(cx.waker());
                     let bytes = credit.bytes.get();
                     if bytes == 0 {
                         Poll::Pending
                     } else {
-                        Poll::Ready(bytes)
+                        Poll::Ready(Ok(bytes))
                     }
                 })
-                .await;
+                .await?;
                 while offset == chunk.len() {
                     let Some(next) = stream.next().await else {
                         return Ok(());

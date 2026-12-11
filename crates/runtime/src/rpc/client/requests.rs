@@ -64,6 +64,11 @@ impl Window {
             .flatten()
     }
 
+    /// Detect frames for requests that have yet to publish an initial result.
+    pub fn contains(&self, id: u64) -> bool {
+        self.active.contains_key(&id) || self.waiting.contains_key(&id)
+    }
+
     /// Discard queued frames and wake every waiter with the transport's cause.
     pub fn close(&mut self, error: &Error) {
         let waiting = std::mem::take(&mut self.waiting);

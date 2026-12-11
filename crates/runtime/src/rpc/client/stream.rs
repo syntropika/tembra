@@ -106,6 +106,7 @@ impl Peer {
         if id == 0 || id > MAX_ID {
             return Err(invalid("invalid stream id"));
         }
+        self.check_stream_order(id)?;
         let stream = self.streams.borrow().get(&id).and_then(Weak::upgrade);
         if let Some(stream) = stream {
             if !stream.granted.replace(false) {
@@ -120,6 +121,7 @@ impl Peer {
     /// Deliver a typed producer failure or close a successfully exhausted stream.
     pub(super) fn receive_end(&self, payload: &Value) -> Result<()> {
         let id = wire_id(&payload["id"])?;
+        self.check_stream_order(id)?;
         let error = payload.get("error").map(wire_error).transpose()?;
         let stream = self
             .streams
@@ -128,6 +130,14 @@ impl Peer {
             .and_then(|stream| stream.upgrade());
         if let Some(stream) = stream {
             stream.finish(error);
+        }
+        Ok(())
+    }
+
+    /// Reject a stream frame before its reply while allowing races with stream cancellation.
+    fn check_stream_order(&self, id: u64) -> Result<()> {
+        if self.ordinary.borrow().contains(id) || self.releases.borrow().contains(id) {
+            return Err(invalid("stream frame preceded its initial result"));
         }
         Ok(())
     }

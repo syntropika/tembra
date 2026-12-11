@@ -3,6 +3,35 @@ use super::*;
 use crate::portable::{ByteStream, Payload};
 use resources::Profile;
 
+/// Retire request IDs for the connection's lifetime. Releases can overtake queued IDs.
+#[derive(Default)]
+pub(super) struct RequestIds(BTreeMap<u64, u64>);
+
+impl RequestIds {
+    const MAX_RANGES: usize = 4096;
+
+    /// Record one ID while bounding the space used by sparse or out-of-order peers.
+    pub(super) fn insert(&mut self, id: u64) -> Result<()> {
+        let previous = self.0.range(..=id).next_back();
+        if previous.is_some_and(|(_, &end)| end >= id) {
+            return Err(invalid("duplicate request id"));
+        }
+        let start = previous
+            .filter(|&(_, &end)| end + 1 == id)
+            .map(|(&start, _)| start);
+        let following = self.0.remove(&(id + 1));
+        if start.is_none() && following.is_none() && self.0.len() >= Self::MAX_RANGES {
+            return Err(Error::new(
+                Code::Exhausted,
+                "request_ids",
+                "request IDs exceed the connection's range limit",
+            ));
+        }
+        self.0.insert(start.unwrap_or(id), following.unwrap_or(id));
+        Ok(())
+    }
+}
+
 /// A received frame owns its receiver reservation and every irreversible argument move.
 pub(super) struct PreparedCall {
     target: Target,
@@ -12,6 +41,19 @@ pub(super) struct PreparedCall {
     arguments: Value,
     payload: Option<Payload>,
     stream: bool,
+}
+
+struct CallRegistration<'a> {
+    state: &'a Inner,
+    id: u64,
+}
+
+impl Drop for CallRegistration<'_> {
+    /// Return the root and stream registrations even if the request unwinds.
+    fn drop(&mut self) {
+        self.state.calls.borrow_mut().remove(&self.id);
+        self.state.streams.borrow_mut().remove(&self.id);
+    }
 }
 
 impl Inner {
@@ -129,7 +171,8 @@ impl Inner {
                         return Err(Error::new(Code::Cancelled, "request", "request cancelled"));
                     }
                     state.calls.borrow_mut().insert(id, ctx.clone());
-                    let result = match prepared.payload {
+                    let _registration = CallRegistration { state: &state, id };
+                    match prepared.payload {
                         Some(payload) if prepared.stream => {
                             state
                                 .call_stream(
@@ -158,12 +201,7 @@ impl Inner {
                             .rpc_call(&ctx, &prepared.method, prepared.arguments)
                             .await
                             .map(Reply::Value),
-                    };
-                    state.calls.borrow_mut().remove(&id);
-                    if prepared.stream {
-                        state.streams.borrow_mut().remove(&id);
                     }
-                    result
                 }
                 .boxed_local()
             })
@@ -201,7 +239,11 @@ impl Inner {
                 return Err(error);
             }
         };
-        if let Err(error) = context.signal().check() {
+        if let Err(error) = context
+            .signal()
+            .check()
+            .and_then(|()| stream.start_remote())
+        {
             drop(stream);
             issued.settled().await;
             return Err(error);
@@ -219,5 +261,31 @@ impl Inner {
         };
         issued.settled().await;
         Ok(Reply::StreamEnd(outcome))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn out_of_order_ids_compact_the_bounded_history() {
+        let mut ids = RequestIds::default();
+        let limit = RequestIds::MAX_RANGES as u64;
+        for id in (1..=limit).map(|id| id * 2) {
+            ids.insert(id).unwrap();
+        }
+        let next_sparse = (limit + 1) * 2;
+        let error = ids.insert(next_sparse).unwrap_err();
+        assert_eq!(
+            (error.code, error.reason.as_str()),
+            (Code::Exhausted, "request_ids")
+        );
+        for id in (1..=limit).map(|id| id * 2 - 1) {
+            ids.insert(id).unwrap();
+        }
+        assert_eq!(ids.0, BTreeMap::from([(1, limit * 2)]));
+        assert_eq!(ids.insert(limit).unwrap_err().code, Code::Invalid);
+        ids.insert(next_sparse).unwrap();
     }
 }

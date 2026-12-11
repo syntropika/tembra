@@ -129,6 +129,15 @@ fn main() -> Result<()> {
             let cancelled = stats.cancelled.get();
             async move { Ok(json!({"started": started, "cancelled": cancelled, "references": diagnostics.references, "calls": diagnostics.calls})) }
         })
+        .method("errors", {
+            let host = host.clone();
+            move |_, _, (): ()| {
+                let errors = host.errors().into_iter()
+                    .map(|error| json!({"code": error.code.as_str(), "reason": error.reason, "message": error.message}))
+                    .collect::<Vec<_>>();
+                async move { Ok(errors) }
+            }
+        })
         .method("close", move |_, _, (): ()| {
             if let Some(shutdown) = shutdown.borrow_mut().take() { let _ = shutdown.send(()); }
             async { Ok(()) }
