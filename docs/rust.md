@@ -5,7 +5,7 @@ The default build contains the native host only; it does not compile Wasmtime, T
 
 ```toml
 [dependencies]
-tembra = "0.11.2"
+tembra = "0.11.3"
 ```
 
 The facade has seven public features:
