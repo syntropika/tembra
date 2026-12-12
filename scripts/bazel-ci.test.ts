@@ -70,7 +70,6 @@ test("merged pull request cleanup deletes only matching cache IDs and tolerates 
   expect(cleanup.concurrency.group).toBe("bazel-pr-cache-${{ github.event.pull_request.number }}");
   const directory = mkdtempSync(path.join(tmpdir(), "tembra-bazel-cache-cleanup-"));
   try {
-    const calls = path.join(directory, "calls");
     const gh = `gh() {
       printf '%s\\n' "$*" >> "$CALLS"
       case "$2" in
@@ -82,36 +81,46 @@ test("merged pull request cleanup deletes only matching cache IDs and tolerates 
           ;;
         --method)
           if [ "$4" = "repos/syntropika/tembra/actions/caches/19" ]; then
-            echo 'gh: Not Found (HTTP 404)' >&2
+            echo "gh: $DELETE_ERROR" >&2
             return 1
           fi
           ;;
         *) return 2 ;;
       esac
     }`;
-    const result = spawnSync(
-      "bash",
-      ["-euo", "pipefail", "-c", `${gh}\n${cleanup.steps[0]!.run}`],
-      {
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          CALLS: calls,
-          SEEN: path.join(directory, "seen"),
-          GITHUB_REPOSITORY: "syntropika/tembra",
-          PR_NUMBER: "31",
+    const invoke = (scenario: string, error: string) => {
+      const calls = path.join(directory, `${scenario}-calls`);
+      const result = spawnSync(
+        "bash",
+        ["-euo", "pipefail", "-c", `${gh}\n${cleanup.steps[0]!.run}`],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            CALLS: calls,
+            SEEN: path.join(directory, `${scenario}-seen`),
+            DELETE_ERROR: error,
+            GITHUB_REPOSITORY: "syntropika/tembra",
+            PR_NUMBER: "31",
+          },
         },
-      },
-    );
-    expect(result.status).toBe(0);
+      );
+      return { result, calls: readFileSync(calls, "utf8").trim().split("\n") };
+    };
+    const evicted = invoke("evicted", "Not Found (HTTP 404)");
+    expect(evicted.result.status).toBe(0);
     const list =
       "api --paginate --method GET repos/syntropika/tembra/actions/caches -f ref=refs/pull/31/merge -f key=bazel-pr-actions-v1-31- -f per_page=100 --jq .actions_caches[].id";
-    expect(readFileSync(calls, "utf8").trim().split("\n")).toEqual([
+    expect(evicted.calls).toEqual([
       list,
       "api --method DELETE repos/syntropika/tembra/actions/caches/17",
       "api --method DELETE repos/syntropika/tembra/actions/caches/19",
       list,
     ]);
+
+    const denied = invoke("denied", "Forbidden (HTTP 403)");
+    expect(denied.result.status).toBe(1);
+    expect(denied.result.stderr).toContain("Forbidden (HTTP 403)");
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
