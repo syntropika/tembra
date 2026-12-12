@@ -212,25 +212,28 @@ jobs:
         if: steps.bazel-cache-key.outputs.key != ''
         run: sh scripts/check-clean-tree.sh
 
-  # Build the pinned interpreter and compiled provider once, then run every isolated Orb suite.
-  acceptance:
-    name: Acceptance · All Orbs across runtimes
+  acceptance-build:
+    name: Acceptance · Build shared artifacts
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 35
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - &checkout-acceptance
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.source_ref || github.ref }}
           persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      - &node-acceptance
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version-file: .node-version
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - &bun-acceptance
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.3
       - run: rustup show active-toolchain
       - *cargo-cache-base
-      - name: Locate Cargo target directories for acceptance
+      - &acceptance-target-paths
+        name: Locate Cargo target directories for acceptance
         id: acceptance-cargo-paths
         shell: bash
         run: |
@@ -251,20 +254,22 @@ jobs:
             target_path crates/orb-macro/parity-fixture "$GITHUB_WORKSPACE/target/orb-parity"
             echo 'EOF'
           } >> "$GITHUB_OUTPUT"
-      - name: Restore Cargo dependencies and acceptance targets
+      - &acceptance-cargo-cache
+        name: Restore Cargo dependencies and acceptance targets
         id: acceptance-cargo-cache
         uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
-          key: ubuntu-24.04-acceptance-targets-v2
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: ubuntu-24.04-acceptance-targets-v2-acceptance
+          save-if: ${{ github.ref == 'refs/heads/main' && github.job == 'acceptance-build' }}
           workspaces: ${{ steps.acceptance-cargo-paths.outputs.workspaces }}
       # The published archive still has useful host dependencies and Cargo tools.
       # Keep its original path list so GitHub can match its cache version.
-      - name: Restore the previous Cargo acceptance archive
+      - &previous-acceptance-cache
+        name: Restore the previous Cargo acceptance archive
         if: steps.acceptance-cargo-cache.outputs.cache-hit != 'true'
         uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
-          key: ubuntu-24.04-${{ steps.cargo-cache-base.outputs.staged == 'true' && hashFiles('.git/tembra-cargo-cache-inputs/justfile', '.git/tembra-cargo-cache-inputs/crates/executor-wasm/*/Cargo.toml', '.git/tembra-cargo-cache-inputs/crates/executor-wasm/*/Cargo.lock') || hashFiles('justfile', 'crates/executor-wasm/*/Cargo.toml', 'crates/executor-wasm/*/Cargo.lock') }}
+          shared-key: ubuntu-24.04-${{ steps.cargo-cache-base.outputs.staged == 'true' && hashFiles('.git/tembra-cargo-cache-inputs/justfile', '.git/tembra-cargo-cache-inputs/crates/executor-wasm/*/Cargo.toml', '.git/tembra-cargo-cache-inputs/crates/executor-wasm/*/Cargo.lock') || hashFiles('justfile', 'crates/executor-wasm/*/Cargo.toml', 'crates/executor-wasm/*/Cargo.lock') }}-acceptance
           save-if: false
           workspaces: |
             . -> target
@@ -318,37 +323,124 @@ jobs:
       - run: just build-system "$RUNNER_TEMP/provider"
       - run: just build-filesystem "$RUNNER_TEMP/provider"
       - run: just build-http-handler "$RUNNER_TEMP/http-handler"
-      # The runner image provides Google Chrome; fail here if that changes.
-      - run: google-chrome --version
-      - name: Qualify all Orb artifacts and compiled RPC streams
+      - name: Package the compiled and source Orb fixtures
         shell: bash
-        run: >-
-          just test-wasm-acceptance --out "$RUNNER_TEMP/acceptance"
-          --provider "$RUNNER_TEMP/provider/wasm32-wasip3/release/tembra_wasm_arithmetic.wasm"
-          --probe "$RUNNER_TEMP/provider/wasm32-unknown-unknown/release/tembra_wasm_probe.wasm"
-          --consumer "$RUNNER_TEMP/provider/wasm32-unknown-unknown/release/tembra_wasm_pipeline.wasm"
-          --keyed-router "$RUNNER_TEMP/provider/wasm32-unknown-unknown/release/tembra_wasm_keyed_router.wasm"
-          --contributor "$RUNNER_TEMP/provider/wasm32-unknown-unknown/release/tembra_wasm_contributor.wasm"
-          --http-client "$RUNNER_TEMP/provider/wasm32-unknown-unknown/release/tembra_wasm_http_client.wasm"
-          --sockets "$RUNNER_TEMP/provider/wasm32-unknown-unknown/release/tembra_wasm_sockets.wasm"
-          --system "$RUNNER_TEMP/provider/wasm32-unknown-unknown/release/tembra_wasm_system.wasm"
-          --filesystem "$RUNNER_TEMP/provider/wasm32-unknown-unknown/release/tembra_wasm_filesystem.wasm"
-          --http-handler "$RUNNER_TEMP/http-handler/handler/wasm32-unknown-unknown/release/tembra_wasm_http_handler.wasm"
-          --http-proxy "$RUNNER_TEMP/http-handler/proxy/wasm32-unknown-unknown/release/tembra_wasm_http_handler.wasm"
-          --resource-provider "$RUNNER_TEMP/provider/wasm32-unknown-unknown/release/tembra_wasm_resource_provider.wasm"
-          --resource-consumer "$RUNNER_TEMP/provider/wasm32-unknown-unknown/release/tembra_wasm_resource_consumer.wasm"
-          --stream-producer "$RUNNER_TEMP/provider/wasm32-unknown-unknown/release/tembra_wasm_stream_producer.wasm"
-          --stream-consumer "$RUNNER_TEMP/provider/wasm32-unknown-unknown/release/tembra_wasm_stream_consumer.wasm"
-          2>&1 | tee "$RUNNER_TEMP/acceptance.log"
+        run: |
+          inputs="$RUNNER_TEMP/acceptance-inputs"
+          mkdir -p "$inputs/components"
+          cd "$RUNNER_TEMP"
+          while read -r name component; do
+            cp -- "$component" "$inputs/components/$name.wasm"
+          done <<'COMPONENTS'
+          provider provider/wasm32-wasip3/release/tembra_wasm_arithmetic.wasm
+          probe provider/wasm32-unknown-unknown/release/tembra_wasm_probe.wasm
+          consumer provider/wasm32-unknown-unknown/release/tembra_wasm_pipeline.wasm
+          keyed-router provider/wasm32-unknown-unknown/release/tembra_wasm_keyed_router.wasm
+          contributor provider/wasm32-unknown-unknown/release/tembra_wasm_contributor.wasm
+          http-client provider/wasm32-unknown-unknown/release/tembra_wasm_http_client.wasm
+          sockets provider/wasm32-unknown-unknown/release/tembra_wasm_sockets.wasm
+          system provider/wasm32-unknown-unknown/release/tembra_wasm_system.wasm
+          filesystem provider/wasm32-unknown-unknown/release/tembra_wasm_filesystem.wasm
+          http-handler http-handler/handler/wasm32-unknown-unknown/release/tembra_wasm_http_handler.wasm
+          http-proxy http-handler/proxy/wasm32-unknown-unknown/release/tembra_wasm_http_handler.wasm
+          resource-provider provider/wasm32-unknown-unknown/release/tembra_wasm_resource_provider.wasm
+          resource-consumer provider/wasm32-unknown-unknown/release/tembra_wasm_resource_consumer.wasm
+          stream-producer provider/wasm32-unknown-unknown/release/tembra_wasm_stream_producer.wasm
+          stream-consumer provider/wasm32-unknown-unknown/release/tembra_wasm_stream_consumer.wasm
+          COMPONENTS
+          cd "$GITHUB_WORKSPACE"
+          component_args=()
+          for component in "$inputs/components/"*.wasm; do
+            name=${component##*/}
+            if [ "$name" != 'http-proxy.wasm' ]; then
+              component_args+=("--${name%.wasm}" "$component")
+            fi
+          done
+          mkdir -p "$inputs/tmp"
+          TEMBRA_TEST_ARTIFACTS="$inputs/tmp" \
+            bun scripts/test-wasm-fixtures.ts --out "$inputs/fixtures" "${component_args[@]}"
+          tar -cf "$RUNNER_TEMP/orb-acceptance.tar" \
+            -C "$RUNNER_TEMP" acceptance-inputs/components acceptance-inputs/fixtures \
+            -C "$GITHUB_WORKSPACE" packages/ts/engine-node/dist packages/ts/engine-wasm/dist packages/ts/sdk/dist
+      - run: just check-clean-tree
+      - name: Upload the acceptance inputs for both suites
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: orb-acceptance-inputs
+          path: ${{ runner.temp }}/orb-acceptance.tar
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 1
+          retention-days: 7
+
+  acceptance:
+    name: Acceptance · ${{ matrix.label }}
+    needs: acceptance-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { label: Native Rust, suites: native }
+          - { label: "SDK, Node, Chrome and mobile", suites: sdk node browser example package }
+    steps:
+      - *checkout-acceptance
+      - *node-acceptance
+      - *bun-acceptance
+      - run: rustup show active-toolchain
+      - *cargo-cache-base
+      - *acceptance-target-paths
+      - *acceptance-cargo-cache
+      - *previous-acceptance-cache
+      - run: cargo install just --version 1.21.0 --locked
+      - run: just install-tools
+      - run: just install
+      - name: Download the shared acceptance inputs
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: orb-acceptance-inputs
+          path: ${{ runner.temp }}
+      - name: Restore the engines, SDK and Orb fixtures
+        run: |
+          tar -xf "$RUNNER_TEMP/orb-acceptance.tar" -C "$RUNNER_TEMP" acceptance-inputs
+          tar -xf "$RUNNER_TEMP/orb-acceptance.tar" -C "$GITHUB_WORKSPACE" packages
+      - name: Check Chrome is available
+        if: matrix.suites != 'native'
+        run: google-chrome --version
+      - name: Run the Orb acceptance suites
+        shell: bash
+        env:
+          SUITES: ${{ matrix.suites }}
+        run: |
+          inputs="$RUNNER_TEMP/acceptance-inputs"
+          args=(--out "$RUNNER_TEMP/acceptance" --fixtures "$inputs/fixtures")
+          for component in "$inputs/components/"*.wasm; do
+            name=${component##*/}
+            args+=("--${name%.wasm}" "$component")
+          done
+          read -ra suites <<< "$SUITES"
+          for suite in "${suites[@]}"; do
+            args+=(--suite "$suite")
+          done
+          just test-wasm-acceptance "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/acceptance.log"
       - name: Test portable mobile execution and foreign continuation delivery
-        run: just test-mobile-wasm packages/ts/engine-node/dist/interpreter.wasm "$RUNNER_TEMP/provider/wasm32-wasip3/release/tembra_wasm_arithmetic.wasm" "$RUNNER_TEMP/provider/wasm32-unknown-unknown/release/tembra_wasm_probe.wasm" "$RUNNER_TEMP/http-handler/handler/wasm32-unknown-unknown/release/tembra_wasm_http_handler.wasm" "$RUNNER_TEMP/provider/wasm32-unknown-unknown/release/tembra_wasm_keyed_router.wasm"
+        if: matrix.suites != 'native'
+        shell: bash
+        run: |
+          components="$RUNNER_TEMP/acceptance-inputs/components"
+          just test-mobile-wasm packages/ts/engine-node/dist/interpreter.wasm \
+            "$components/provider.wasm" "$components/probe.wasm" \
+            "$components/http-handler.wasm" "$components/keyed-router.wasm" \
+            2>&1 | tee -a "$RUNNER_TEMP/acceptance.log"
       # The checkout was clean, so a change is the suites': a modified file or a new file that Git does not ignore.
       - run: just check-clean-tree
       - name: Preserve acceptance timings and failures
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: acceptance-log
+          name: acceptance-log-${{ matrix.suites == 'native' && 'native' || 'clients' }}
           path: ${{ runner.temp }}/acceptance.log
           if-no-files-found: ignore
+          overwrite: true
           retention-days: 7

@@ -159,7 +159,7 @@ test("merged pull request cleanup deletes only matching cache IDs and tolerates 
 });
 
 test("the Cargo acceptance cache points at the target directories used by the builds", () => {
-  const script = workflow("quality").jobs.acceptance!.steps.find(
+  const script = workflow("quality").jobs["acceptance-build"]!.steps.find(
     (step) => step.id === "acceptance-cargo-paths",
   )!.run;
   const directory = mkdtempSync(path.join(tmpdir(), "tembra-acceptance-cache-"));

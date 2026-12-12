@@ -138,10 +138,16 @@ jobs:
             throw new Error("Previous artifacts must come from a completed release workflow in this repository");
           const required = jobs.filter(job => !["publish", "npm-authentication"].includes(job.name));
           const bazelJobs = new Set(["quality / Bazel native", "quality / Core · Native Rust tests (Bazel)"]);
+          const quality = required.filter(job => job.name.startsWith("quality / ") && !bazelJobs.has(job.name));
+          const acceptance = ["Build shared artifacts", "Native Rust", "SDK, Node, Chrome and mobile"];
+          const splitChecks = acceptance.filter(name => quality.some(job => job.name === `quality / Acceptance · ${name}`));
+          const completeQuality = splitChecks.length === 0
+            ? quality.length === 8
+            : splitChecks.length === acceptance.length && quality.length === 7 + acceptance.length;
           if (required.some(job => job.conclusion !== "success") ||
               !["validate", "interpreter", "package", "ios", "android"].every(name => required.some(job => job.name === name)) ||
               required.filter(job => job.name.startsWith("node (")).length !== 6 ||
-              required.filter(job => job.name.startsWith("quality / ") && !bazelJobs.has(job.name)).length !== 8)
+              !completeQuality)
             throw new Error("Previous release platform, quality and package gates must all pass");
           console.log(run.head_sha);
           ')

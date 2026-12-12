@@ -9,14 +9,17 @@ import { checkArtifacts } from "./release/npm.ts";
 import { nodePlatforms } from "./release/metadata.ts";
 
 interface Step {
+  name?: string;
   id?: string;
   uses?: string;
+  if?: string;
   run?: string;
   with?: Record<string, string | boolean>;
 }
 
 interface Job {
   needs?: string | string[];
+  strategy?: { matrix: { include: { suites: string }[] } };
   steps?: Step[];
   with?: Record<string, string>;
 }
@@ -39,15 +42,28 @@ test("quality runs once for PR updates and is callable by releases", () => {
 });
 
 test("acceptance exercises the interpreter that the release ships", () => {
-  const steps = quality.jobs.acceptance!.steps!;
+  const steps = quality.jobs["acceptance-build"]!.steps!;
   const build = steps.findIndex((step) => step.run?.includes("just build-interpreter"));
   const packaged = steps.findIndex((step) => step.run === "just package-embedded-interpreter");
+  const fixtures = steps.findIndex((step) =>
+    step.run?.includes("bun scripts/test-wasm-fixtures.ts"),
+  );
+  const upload = steps.findIndex((step) => step.with?.name === "orb-acceptance-inputs");
   expect(build).toBeGreaterThanOrEqual(0);
   expect(packaged).toBeGreaterThan(build);
-  for (const recipe of ["test-wasm-acceptance", "test-mobile-wasm"])
-    expect(steps.findIndex((step) => step.run?.includes(`just ${recipe}`))).toBeGreaterThan(
-      packaged,
-    );
+  expect(fixtures).toBeGreaterThan(packaged);
+  expect(upload).toBeGreaterThan(fixtures);
+  const checks = quality.jobs.acceptance!;
+  const jobs = checks.strategy!.matrix.include.map(({ suites }) => suites.split(" "));
+  expect(jobs).toEqual([["native"], ["sdk", "node", "browser", "example", "package"]]);
+  expect(checks.needs).toBe("acceptance-build");
+  const download = checks.steps!.findIndex((step) => step.with?.name === "orb-acceptance-inputs");
+  expect(checks.steps![download]?.uses).toStartWith("actions/download-artifact@");
+  const accept = checks.steps!.findIndex((step) => step.run?.includes("just test-wasm-acceptance"));
+  expect(accept).toBeGreaterThan(download);
+  expect(checks.steps![accept]!.run).toContain('--fixtures "$inputs/fixtures"');
+  const mobile = checks.steps!.find((step) => step.run?.includes("just test-mobile-wasm"));
+  expect(mobile?.if).toBe("matrix.suites != 'native'");
 });
 
 test("bundled interpreter verification rejects changed sources and bytes", () => {

@@ -201,8 +201,10 @@ override engines, `bun run test:browser`, the [Wasm orb example](examples/wasm-o
 packed consumers in Node, Bun and Chrome, including a clean NodeNext typecheck. The SDK suite
 also uses the built stream producer for compiled byte stream RPC conformance. The probe verifies
 component quarantine, physical WASI settlement, filesystem grants and calls with a one-thread libuv pool.
-Repeat `--suite native|sdk|node|browser|example|package` to run a subset. CI runs the same command in the
-`Acceptance · All Orbs across runtimes` job in Tembra CI. Incoming HTTP acceptance requires both the handler-only
+Repeat `--suite native|sdk|node|browser|example|package` to run a subset. Tembra CI builds the
+engines, SDK and Orb fixtures once. Parallel acceptance jobs download those outputs and run the
+native Rust suite and the SDK, Node, Chrome, packaged consumer and portable mobile checks.
+Incoming HTTP acceptance requires both the handler-only
 and outgoing-proxy fixtures through `--http-handler` and `--http-proxy`. Use `--suite native` to run the Rust tests with the same complete artifact set.
 
 CI restores Cargo dependencies and pinned tools separately from the verified interpreter build cache.
@@ -373,7 +375,7 @@ Then run the recipe of the area. Each area below names its crates and its recipe
   module natively, with the facade's `host`. It checks the native fixture for wasm32;
 - `just bazel-test` on x86-64 or Arm64 Linux, which runs the native Bazel build and test targets.
 
-`just ci` does not run `just test-wasm-acceptance`, which CI runs in its `acceptance` job. That
+`just ci` does not run `just test-wasm-acceptance`, which CI runs in its acceptance matrix. That
 recipe qualifies the isolated orbs on native Rust, Node and Chrome. It needs the built interpreter,
 the compiled fixtures and Chrome; see [Isolated orbs](#isolated-orbs).
 
