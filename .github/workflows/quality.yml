@@ -151,8 +151,8 @@ jobs:
           prefix=$main_prefix
           snapshot=libraries
           if [ -f scripts/test-wasm-acceptance.ts ] && grep -Fq '"executor-tests-dir"' scripts/test-wasm-acceptance.ts; then
-            snapshot=libraries-executor
-            main_key="${main_key}-executor"
+            snapshot=libraries-executor-tests
+            main_key="${main_key}-executor-tests"
             echo 'executor_tests=true' >> "$GITHUB_OUTPUT"
           fi
           key=$main_key

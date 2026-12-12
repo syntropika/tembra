@@ -60,6 +60,17 @@ test("pull request commits share a cache path and key scoped to their pull reque
     );
     expect(select("32", "first-commit")).toContain("path=~/.cache/tembra/bazel/pull/32/actions\n");
     expect(select("", "legacy-commit", "legacy-commit")).toBe("");
+    mkdirSync(path.join(directory, "scripts"));
+    writeFileSync(
+      path.join(directory, "scripts/test-wasm-acceptance.ts"),
+      'const option = "executor-tests-dir";\n',
+    );
+    const executor = select("31", "executor-tests-commit");
+    expect(executor).toContain("executor_tests=true\n");
+    expect(executor).toContain(
+      "key=bazel-pr-actions-v1-31-Linux-X64-pinned-libraries-executor-tests\n",
+    );
+    expect(executor).toContain("prefix=bazel-pr-actions-v1-31-Linux-X64-pinned-\n");
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
