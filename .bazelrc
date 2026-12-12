@@ -49,4 +49,8 @@ build:node-ci --jobs=3
 common:node-ci --experimental_disk_cache_gc_max_size=768M
 common:node-ci --experimental_disk_cache_gc_idle_delay=0s
 
+# The shared Windows archive contains Rust compiler outputs. SDK assembly runs on each runner.
+build:node-windows-cross-ci --modify_execution_info=(?!Rustc$).*=+no-cache
+common:node-windows-cross-ci --experimental_disk_cache_gc_max_size=1536M
+
 try-import %workspace%/user.bazelrc

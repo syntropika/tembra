@@ -114,16 +114,19 @@ The tests run in the same job and reuse the library build outputs and disk cache
 includes the executor unit and integration test executables, which CI passes to both acceptance jobs.
 The archives use the repository cache quota. Bazel uses the process wrapper sandbox on the hosted image.
 
-The [Bazel Node workflow](.github/workflows/bazel-node.yml) builds the x64 and Arm64 Node addons
-on native macOS and Windows runners. Each job loads its packaged addon with Node and constructs a
-`NodeKernel`. The release workflow uses the same build and smoke test on these four platforms and
-builds the Linux addons with Cargo. To build a local addon using the local Bazel disk cache, run
-`node packages/ts/engine-node/build.ts --bazel`. On Windows, use an installed Visual Studio C++
-toolchain and Git Bash.
+The [Bazel Node workflow](.github/workflows/bazel-node.yml) builds x64 and Arm64 addons on native
+macOS runners and cross-compiles the Windows addons on Linux. Each native target runner loads its
+addon with Node and constructs a `NodeKernel`. The Windows jobs verify the SHA-256 digest from the
+Linux build before loading the addon. The release workflow builds macOS and Windows addons with Bazel
+on native runners and Linux addons with Cargo. To build a local addon using the local Bazel disk
+cache, run `node packages/ts/engine-node/build.ts --bazel`. On Windows, use an installed Visual Studio
+C++ toolchain and Git Bash.
 
 The Node jobs restore GitHub action caches by platform, architecture and Bazel toolchain. Each
 pull request saves its own archive under its merge ref and can seed it from the matching `main`
 archive. Cleanup waits for each platform's cache writer and deletes the PR archives after merge.
+Windows cross-build caches use separate keys and directories for x64 and Arm64. The shared archives
+keep Rust compiler outputs. Windows SDK setup runs on each Linux runner.
 
 The pinned MSVC toolchain can cross-compile Windows Node addons from Linux. Accept the Visual
 Studio Build Tools and Windows SDK licenses before running the build.

@@ -30,6 +30,12 @@ jobs:
           - group: bazel-pr-node-cache
             prefix: bazel-pr-node-v1
             suffix: -win32-arm64
+          - group: bazel-pr-node-cross-cache
+            prefix: bazel-pr-node-cross-v1
+            suffix: -win32-x64
+          - group: bazel-pr-node-cross-cache
+            prefix: bazel-pr-node-cross-v1
+            suffix: -win32-arm64
     concurrency:
       group: ${{ matrix.group }}-${{ github.event.pull_request.number }}${{ matrix.suffix }}
       cancel-in-progress: false

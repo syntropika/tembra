@@ -96,7 +96,7 @@ function buildWithBazel(): string {
   if (process.env.BAZEL_OUTPUT_BASE) startup.push(`--output_base=${process.env.BAZEL_OUTPUT_BASE}`);
   const cache = process.env.BAZEL_ACTION_CACHE;
   if (cache) args.push("--config=node-ci", `--disk_cache=${cache}`);
-  if (cache && windowsTarget) args.push("--experimental_disk_cache_gc_max_size=1536M");
+  if (cache && windowsTarget) args.push("--config=node-windows-cross-ci");
   const bazelisk = process.env.BAZELISK ?? "bazelisk";
   run(bazelisk, [...startup, "build", ...args, target]);
   const files = run(bazelisk, [...startup, "cquery", ...args, "--output=files", target], true);

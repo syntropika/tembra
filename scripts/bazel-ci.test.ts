@@ -146,10 +146,8 @@ test("merged pull request cleanup deletes only matching cache IDs and tolerates 
     expect(node.strategy?.matrix.include.map(({ platform }) => platform)).toEqual([
       "darwin-x64",
       "darwin-arm64",
-      "win32-x64",
-      "win32-arm64",
     ]);
-    for (const { platform } of node.strategy!.matrix.include) {
+    for (const platform of ["darwin-x64", "darwin-arm64", "win32-x64", "win32-arm64"]) {
       expect(cleanup.strategy?.matrix.include).toContainEqual({
         group: "bazel-pr-node-cache",
         prefix: "bazel-pr-node-v1",
@@ -159,6 +157,23 @@ test("merged pull request cleanup deletes only matching cache IDs and tolerates 
       const addon = invoke(platform!, "Not Found (HTTP 404)", prefix);
       expect(addon.result.status).toBe(0);
       expect(addon.calls[0]).toBe(list.replace("bazel-pr-actions-v1-31-", prefix));
+    }
+
+    const windows = workflow("bazel-node").jobs["windows-build"]!;
+    expect(windows.concurrency.group).toBe(
+      "bazel-pr-node-cross-cache-${{ github.event.pull_request.number || github.run_id }}-win32-${{ matrix.arch }}",
+    );
+    expect(windows.strategy?.matrix.include.map(({ arch }) => arch)).toEqual(["x64", "arm64"]);
+    for (const { arch } of windows.strategy!.matrix.include) {
+      expect(cleanup.strategy?.matrix.include).toContainEqual({
+        group: "bazel-pr-node-cross-cache",
+        prefix: "bazel-pr-node-cross-v1",
+        suffix: `-win32-${arch}`,
+      });
+      const prefix = `bazel-pr-node-cross-v1-31-win32-${arch}-`;
+      const cross = invoke(`cross-${arch}`, "Not Found (HTTP 404)", prefix);
+      expect(cross.result.status).toBe(0);
+      expect(cross.calls[0]).toBe(list.replace("bazel-pr-actions-v1-31-", prefix));
     }
 
     const denied = invoke("denied", "Forbidden (HTTP 403)");
