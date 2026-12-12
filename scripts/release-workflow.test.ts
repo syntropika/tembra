@@ -28,10 +28,17 @@ const workflow = Bun.YAML.parse(
   jobs: Record<string, Job>;
 };
 
+const quality = Bun.YAML.parse(
+  readFileSync(path.join(root, ".github/workflows/quality.yml"), "utf8"),
+) as { on: Record<string, unknown>; jobs: Record<string, Job> };
+
+test("quality runs once for PR updates and is callable by releases", () => {
+  expect(quality.on.push).toEqual({ branches: ["main"] });
+  expect(quality.on).toHaveProperty("pull_request");
+  expect(quality.on).toHaveProperty("workflow_call.inputs.source_ref");
+});
+
 test("acceptance exercises the interpreter that the release ships", () => {
-  const quality = Bun.YAML.parse(
-    readFileSync(path.join(root, ".github/workflows/quality.yml"), "utf8"),
-  ) as { jobs: Record<string, Job> };
   const steps = quality.jobs.acceptance!.steps!;
   const build = steps.findIndex((step) => step.run?.includes("just build-interpreter"));
   const packaged = steps.findIndex((step) => step.run === "just package-embedded-interpreter");

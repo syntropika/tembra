@@ -1,6 +1,7 @@
 name: Tembra CI
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_call:
     inputs:
@@ -11,10 +12,10 @@ on:
 permissions:
   contents: read
 
-# New commits supersede branch checks; protected main and release validation finish normally.
+# New PR commits supersede older checks. Main and release validation finish normally.
 concurrency:
   group: quality-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # One job per part of `just ci`, side by side. A new part is a recipe in `ci` and one line in this
@@ -81,10 +82,10 @@ jobs:
       - &cargo-cache-base
         name: Stage the published Cargo cache inputs
         id: cargo-cache-base
-        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/'))
+        if: github.event_name == 'pull_request'
         shell: bash
         env:
-          CACHE_BASE_REF: ${{ github.event.pull_request.base.sha || format('refs/heads/{0}', github.event.repository.default_branch) }}
+          CACHE_BASE_REF: ${{ github.event.pull_request.base.sha }}
         run: |
           if ! git fetch --no-tags --depth=1 origin "$CACHE_BASE_REF"; then
             echo '::warning::Could not read the base revision for Cargo cache restoration.'

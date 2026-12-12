@@ -213,8 +213,9 @@ sources, private ABI and standard bindings, dependencies and pinned toolchains; 
 the upstream source revision and WASI SDK archive checksum. Acceptance then packages the
 checked-in interpreter so its tests exercise the exact bytes distributed by Rust and npm.
 The test profile optimizes Cranelift's compiler while retaining debug assertions in Tembra, avoiding
-repeated unoptimized guest compilation in source-Orb tests. New branch commits cancel obsolete
-checks; main and tag validation are not interrupted. Failed acceptance logs are retained as workflow
+repeated unoptimized guest compilation in source-Orb tests. Tembra CI runs on pull requests and
+pushes to `main`. The Release workflow calls it for the release candidate. A new PR commit cancels
+obsolete checks for that PR. Failed acceptance logs are retained as workflow
 artifacts so compiler setup, test execution and fixture preparation can be investigated separately.
 
 ## Native builds
