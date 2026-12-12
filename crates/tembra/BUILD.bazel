@@ -7,6 +7,14 @@ tembra_rust_library(
     doctests = True,
 )
 
+exports_files(["src/lib.rs"], visibility = ["//build/bazel/wasm:__pkg__"])
+
+filegroup(
+    name = "wasm_guest_sources",
+    srcs = glob(["src/**/*.rs"]),
+    visibility = ["//build/bazel/wasm:__pkg__"],
+)
+
 filegroup(
     name = "rpc_stream_fixtures",
     srcs = [

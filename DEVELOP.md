@@ -218,6 +218,10 @@ component quarantine, physical WASI settlement, filesystem grants and calls with
 CI passes the Bazel-built executor test executables via `--executor-tests-dir`. The integration cases
 run with the same fixture paths and include cases marked ignored outside acceptance. Tests of Cargo
 behavior still invoke Cargo.
+
+On Linux, `just bazel-build-orb-parity <directory>` builds the parity fixture as a component.
+Pass the output to `just test-wasm-acceptance` with
+`--parity-component <directory>/tembra_orb_parity_fixture.wasm` to qualify that build.
 Repeat `--suite native|sdk|node|browser|example|package` to run a subset. Tembra CI builds the
 engines, SDK and Orb fixtures once. Parallel acceptance jobs download those outputs. One runs the
 native Rust unit and integration tests. The other runs SDK, Node, Chrome, packaged consumers,

@@ -20,7 +20,7 @@ bazel-test *targets="//crates/...":
 
 # Refresh Bzlmod after a toolchain or dependency change.
 bazel-lock:
-    bazelisk test --lockfile_mode=update --nobuild //crates/...
+    bazelisk build --lockfile_mode=update --nobuild //crates/...
 
 build-sdk:
     bun run --cwd packages/ts/sdk build
@@ -288,6 +288,26 @@ test-orb-parity:
     fixture_target="$(cd "$fixture_target" && pwd)"
     TEMBRA_WASM_ORB_PARITY="$fixture_target/wasm32-unknown-unknown/release/tembra_orb_parity_fixture.wasm" \
         cargo test --locked -p tembra-executor-wasm --test orb_macro_parity -- --ignored
+
+# Build the parity component with Bazel on Linux, using the SDK's pinned component tools.
+bazel-build-orb-parity out-dir:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "$(uname -sm)" in
+        "Linux x86_64"|"Linux aarch64") host="$(uname -m)" ;;
+        *) echo 'The Bazel Orb guest build requires x86-64 or Arm64 Linux.' >&2; exit 1 ;;
+    esac
+    args=(--config=ci -c opt --platforms=@rules_rs//rs/platforms:wasm32-unknown-unknown
+          "--host_platform=@rules_rs//rs/platforms:$host-unknown-linux-gnu")
+    bazelisk build "${args[@]}" //build/bazel/wasm:parity
+    module="$(bazelisk cquery "${args[@]}" --output=files //build/bazel/wasm:parity)"
+    execution_root="$(bazelisk info execution_root)"
+    mkdir -p "$1"
+    output="$(cd "$1" && pwd)/tembra_orb_parity_fixture.wasm"
+    bun --cwd packages/ts/sdk -e '
+        import { componentNew } from "@bytecodealliance/jco-transpile/wasm-tools";
+        await Bun.write(process.argv[2], await componentNew(await Bun.file(process.argv[1]).bytes()));
+    ' "$execution_root/$module" "$output"
 
 # Build with Cargo the fixtures of crates/orb-macro/config-fixtures and the facade's features; a failing test names its configuration.
 test-configurations:

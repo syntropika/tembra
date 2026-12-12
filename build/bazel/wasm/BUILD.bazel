@@ -1,0 +1,39 @@
+load("@orb_crates//tembra:data.bzl", facade = "crate_data")
+load("@orb_crates//tembra-orb-parity-fixture:data.bzl", parity = "crate_data")
+load("@rules_rust//rust:defs.bzl", "rust_shared_library")
+load("@rules_rust//rust/private:rust.bzl", "rust_library")
+
+FACADE = facade()
+PARITY = parity()
+ORB_MACRO = "//crates/orb-macro"
+PARITY_PACKAGE = "crates/orb-macro/parity-fixture"
+
+# Keep the macro exclusively in the execution configuration. The public wrapper also adds
+# proc macros to target dependencies, where this macro's native dependencies are incompatible.
+rust_library(
+    name = "guest",
+    crate_name = FACADE["crate_name"],
+    crate_root = "//crates/tembra:src/lib.rs",
+    srcs = ["//crates/tembra:wasm_guest_sources"],
+    edition = FACADE["edition"],
+    crate_features = FACADE["crate_features"],
+    deps = [dep for dep in FACADE["deps"] if dep != ORB_MACRO],
+    proc_macro_deps = [ORB_MACRO],
+)
+
+rust_shared_library(
+    name = "parity",
+    crate_name = PARITY["crate_name"],
+    crate_root = "//" + PARITY_PACKAGE + ":src/lib.rs",
+    srcs = ["//" + PARITY_PACKAGE + ":wasm_guest_sources"],
+    edition = PARITY["edition"],
+    deps = [":guest" if dep == "//crates/tembra" else dep for dep in PARITY["deps"]],
+    compile_data = ["//" + PARITY_PACKAGE + ":package_files"],
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": PARITY_PACKAGE,
+        "CARGO_PKG_NAME": PARITY["package_name"],
+    },
+    rustc_flags = ["-Copt-level=3", "-Coverflow-checks=yes"],
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//cpu:wasm32"],
+)

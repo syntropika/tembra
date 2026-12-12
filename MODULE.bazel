@@ -3,6 +3,7 @@ module(name = "tembra")
 bazel_dep(name = "rules_rs", version = "0.2.6")
 bazel_dep(name = "llvm", version = "0.8.27")
 bazel_dep(name = "rules_cc", version = "0.2.25")
+bazel_dep(name = "platforms", version = "1.1.0")
 
 rules_rust = use_extension("@rules_rs//rs:rules_rust.bzl", "rules_rust")
 use_repo(rules_rust, "rules_rust")
@@ -95,6 +96,22 @@ crate.from_cargo(
     ],
 )
 use_repo(crate, "node_crates")
+
+# Resolve the guest independently from the native facade and its optional host dependencies.
+crate.from_cargo(
+    name = "orb_crates",
+    build_roots = ["tembra-orb-parity-fixture"],
+    cargo_lock = "//:Cargo.lock",
+    cargo_toml = "//:Cargo.toml",
+    incompatible_no_root_alias_targets = True,
+    incompatible_no_root_crate_data = True,
+    platform_triples = [
+        "aarch64-unknown-linux-gnu",
+        "wasm32-unknown-unknown",
+        "x86_64-unknown-linux-gnu",
+    ],
+)
+use_repo(crate, "orb_crates")
 
 # ring needs Clang on Windows Arm64. clang-cl accepts the installed MSVC SDK flags.
 crate.annotation(

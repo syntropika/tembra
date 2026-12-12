@@ -21,7 +21,7 @@ const suites = ["native", "sdk", "node", "browser", "example", "package"];
 const nativeGroups = ["native-core", "native-streams"] as const;
 const usage =
   "Usage: bun scripts/test-wasm-acceptance.ts --out <directory> --provider <component.wasm> " +
-  `--probe <component.wasm> --consumer <component.wasm> --keyed-router <component.wasm> --contributor <component.wasm> --http-client <component.wasm> --sockets <component.wasm> --system <component.wasm> --filesystem <component.wasm> --http-handler <component.wasm> --http-proxy <component.wasm> --resource-provider <component.wasm> --resource-consumer <component.wasm> --stream-producer <component.wasm> --stream-consumer <component.wasm> [--fixtures <directory>] [--executor-tests-dir <directory>] [--suite <${[...suites, ...nativeGroups].join("|")}>]...`;
+  `--probe <component.wasm> --consumer <component.wasm> --keyed-router <component.wasm> --contributor <component.wasm> --http-client <component.wasm> --sockets <component.wasm> --system <component.wasm> --filesystem <component.wasm> --http-handler <component.wasm> --http-proxy <component.wasm> --resource-provider <component.wasm> --resource-consumer <component.wasm> --stream-producer <component.wasm> --stream-consumer <component.wasm> [--fixtures <directory>] [--executor-tests-dir <directory>] [--parity-component <component.wasm>] [--suite <${[...suites, ...nativeGroups].join("|")}>]...`;
 const { values } = parseArgs({
   options: {
     out: { type: "string" },
@@ -42,6 +42,7 @@ const { values } = parseArgs({
     "stream-consumer": { type: "string" },
     fixtures: { type: "string" },
     "executor-tests-dir": { type: "string" },
+    "parity-component": { type: "string" },
     suite: { type: "string", multiple: true },
   },
 });
@@ -70,6 +71,7 @@ for (const name of selected)
 
 const root = path.resolve(import.meta.dir, "..");
 const executorTests = values["executor-tests-dir"] && path.resolve(values["executor-tests-dir"]);
+const parityComponent = values["parity-component"] && path.resolve(values["parity-component"]);
 if (executorTests) {
   accessSync(path.join(executorTests, "integration_test"), constants.X_OK);
   accessSync(path.join(executorTests, "unit_test"), constants.X_OK);
@@ -114,6 +116,7 @@ for (const file of [
   resourceConsumer,
   streamProducer,
   streamConsumer,
+  ...(parityComponent ? [parityComponent] : []),
 ])
   if (!existsSync(file)) throw new Error(`Missing acceptance input: ${file}`);
 // Native, Node and browser suites must qualify the same packaged interpreter bytes.
@@ -268,7 +271,7 @@ for (const suite of selected) {
     run("just", ["build-import-resources", macro]);
     run("just", ["build-wit-state", macro]);
     const parity = path.resolve(root, process.env.CARGO_TARGET_DIR ?? "target", "orb-parity");
-    run("just", ["build-orb-parity", parity]);
+    if (!parityComponent) run("just", ["build-orb-parity", parity]);
     // Acceptance runs both self-contained components and tests requiring these real artifacts.
     testExecutor(suite, {
       ...environment,
@@ -284,10 +287,9 @@ for (const suite of selected) {
       ),
       TEMBRA_WASM_ORB_MACRO_STD: path.join(macro, "std.wasm"),
       TEMBRA_WASM_ORB_MACRO_NO_STD: path.join(macro, "no-std.wasm"),
-      TEMBRA_WASM_ORB_PARITY: path.join(
-        parity,
-        "wasm32-unknown-unknown/release/tembra_orb_parity_fixture.wasm",
-      ),
+      TEMBRA_WASM_ORB_PARITY:
+        parityComponent ??
+        path.join(parity, "wasm32-unknown-unknown/release/tembra_orb_parity_fixture.wasm"),
       TEMBRA_WASM_SCRATCH: fresh("scratch"),
     });
   } else if (suite === "sdk") {
