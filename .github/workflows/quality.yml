@@ -210,6 +210,7 @@ jobs:
           name: orb-acceptance-executor-tests
           path: ${{ runner.temp }}/executor-tests.tar.zst
           if-no-files-found: error
+          overwrite: true
           retention-days: 7
           compression-level: 0
       # Save reusable outputs before building the rest of the test executables.
@@ -570,7 +571,11 @@ jobs:
           if [ "$SUITES" = native ]; then
             # A release can qualify a source commit that predates native partitioning.
             if [ "$EXECUTOR_TESTS" = true ] && [ "$SHARD_NATIVE" = true ]; then
-              args+=(--integration-shard "$SHARD" --native-fixtures "$inputs/native")
+              # The macro tests also build with Cargo beside the std fixture.
+              native_fixtures="$GITHUB_WORKSPACE/target/orb-macro"
+              mkdir -p "$native_fixtures"
+              cp -r "$inputs/native/." "$native_fixtures/"
+              args+=(--integration-shard "$SHARD" --native-fixtures "$native_fixtures")
             elif [ "$SHARD" = 2/2 ]; then
               exit 0
             fi
