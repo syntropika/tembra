@@ -13,7 +13,7 @@ runs:
       env:
         NODE_PLATFORM: ${{ inputs.platform }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
-        TOOLCHAIN: ${{ hashFiles('.bazelversion', '.bazelrc', 'MODULE.bazel', 'MODULE.bazel.lock', 'build/bazel/*.patch', 'rust-toolchain.toml') }}
+        TOOLCHAIN: ${{ hashFiles('.bazelversion', '.bazelrc', 'MODULE.bazel', 'MODULE.bazel.lock', 'Cargo.lock', 'build/bazel/*.patch', 'rust-toolchain.toml') }}
       run: |
         const { appendFileSync } = require('node:fs');
         const { dirname, join } = require('node:path');
@@ -21,9 +21,10 @@ runs:
         const actualPlatform = `${process.platform}-${process.arch}`;
         if (actualPlatform !== NODE_PLATFORM) throw new Error(`Expected ${NODE_PLATFORM}, got ${actualPlatform}`);
         const path = join(RUNNER_TEMP, 'tembra-bazel', PR_NUMBER ? `pull-${PR_NUMBER}` : 'main', NODE_PLATFORM, 'actions');
-        const mainKey = `bazel-node-v1-${NODE_PLATFORM}-${TOOLCHAIN}`;
-        const key = PR_NUMBER ? `bazel-pr-node-v1-${PR_NUMBER}-${NODE_PLATFORM}-${TOOLCHAIN}` : mainKey;
-        appendFileSync(GITHUB_OUTPUT, `path=${path}\nkey=${key}\nmain_key=${mainKey}\n`);
+        const mainPrefix = `bazel-node-v1-${NODE_PLATFORM}-`;
+        const prPrefix = PR_NUMBER ? `bazel-pr-node-v1-${PR_NUMBER}-${NODE_PLATFORM}-` : '';
+        const key = (prPrefix || mainPrefix) + TOOLCHAIN;
+        appendFileSync(GITHUB_OUTPUT, `path=${path}\nkey=${key}\npr_prefix=${prPrefix}\nmain_key=${mainPrefix}${TOOLCHAIN}\nmain_prefix=${mainPrefix}\n`);
         // MSVC tools still have path-length limits. Keep the Windows execroot short.
         const outputBase = join(process.platform === 'win32' ? dirname(RUNNER_TEMP) : RUNNER_TEMP, 'bz');
         appendFileSync(GITHUB_ENV, `BAZEL_ACTION_CACHE=${path}\nBAZEL_OUTPUT_BASE=${outputBase}\n`);
@@ -63,7 +64,10 @@ runs:
       with:
         path: ${{ steps.cache.outputs.path }}
         key: ${{ steps.cache.outputs.key }}
-        restore-keys: ${{ steps.cache.outputs.main_key }}
+        restore-keys: |
+          ${{ steps.cache.outputs.pr_prefix }}
+          ${{ steps.cache.outputs.main_key }}
+          ${{ steps.cache.outputs.main_prefix }}
     - name: Build the release addon
       shell: node {0}
       run: |
