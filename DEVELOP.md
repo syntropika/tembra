@@ -111,7 +111,7 @@ inputs. The [cleanup workflow](.github/workflows/bazel-cache-cleanup.yml) remove
 for that pull request after merge.
 
 The tests run in the same job and reuse the library build outputs and disk cache. The cache also
-includes the grouped executor integration test executable, which CI passes to both acceptance jobs.
+includes the executor unit and integration test executables, which CI passes to both acceptance jobs.
 The archives use the repository cache quota. Bazel uses the process wrapper sandbox on the hosted image.
 
 The [Bazel Node workflow](.github/workflows/bazel-node.yml) builds the x64 and Arm64 Node addons
@@ -215,9 +215,9 @@ packed consumers in Node, Bun and Chrome, including a clean NodeNext typecheck. 
 also uses the built stream producer for compiled byte stream RPC conformance. The probe verifies
 component quarantine, physical WASI settlement, filesystem grants and calls with a one-thread libuv pool.
 
-CI passes the Bazel-built executor test executable via `--executor-tests`. The integration cases
+CI passes the Bazel-built executor test executables via `--executor-tests-dir`. The integration cases
 run with the same fixture paths and include cases marked ignored outside acceptance. Tests of Cargo
-behavior still invoke Cargo. Cargo also runs the executor unit suite with the default feature set.
+behavior still invoke Cargo.
 Repeat `--suite native|sdk|node|browser|example|package` to run a subset. Tembra CI builds the
 engines, SDK and Orb fixtures once. Parallel acceptance jobs download those outputs. One runs the
 native Rust unit and integration tests. The other runs SDK, Node, Chrome, packaged consumers,
@@ -443,8 +443,8 @@ run separately; see [Isolated orbs](#isolated-orbs).
 | `bun run test:browser`     | Exercise Chrome and a module Worker               |
 
 `just test` runs Rust tests and doctests across the workspace with all features enabled.
-In Tembra CI, the `check` job delegates the core, bridge, runtime, native contract and browser-binding
-crate suites to the Bazel job. Its Cargo run covers the rest of the workspace.
+In Tembra CI, the `check` job delegates the facade, executor, core, bridge, runtime, contract
+and browser-binding crate suites to the Bazel job. Its Cargo run covers the rest of the workspace.
 Both paths run `just test-minimal-host` in separate Cargo invocations, so adapter features cannot
 hide dependencies through feature unification. This recurring check exercises the core and
 bridge without optional dependencies, including hook observation, and the facade with `host`

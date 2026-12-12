@@ -150,7 +150,7 @@ jobs:
           cache_dir=.cache/tembra/bazel/actions
           prefix=$main_prefix
           snapshot=libraries
-          if [ -f scripts/test-wasm-acceptance.ts ] && grep -Fq '"executor-tests"' scripts/test-wasm-acceptance.ts; then
+          if [ -f scripts/test-wasm-acceptance.ts ] && grep -Fq '"executor-tests-dir"' scripts/test-wasm-acceptance.ts; then
             snapshot=libraries-executor
             main_key="${main_key}-executor"
             echo 'executor_tests=true' >> "$GITHUB_OUTPUT"
@@ -185,29 +185,30 @@ jobs:
         run: |
           mkdir -p "$(dirname "$BAZEL_ACTION_CACHE")"
           mv -T -- "$HOME/.cache/tembra/bazel/actions" "$BAZEL_ACTION_CACHE"
-      - name: Build native Rust libraries and the executor test executable
+      - name: Build native Rust libraries and the executor tests
         if: steps.bazel-cache-key.outputs.key != ''
         env:
           EXECUTOR_TESTS: ${{ steps.bazel-cache-key.outputs.executor_tests }}
         run: |
           targets=(//:native_libraries)
           if [ "$EXECUTOR_TESTS" = true ]; then
-            targets+=(//crates/executor-wasm:integration_test)
+            targets+=(//crates/executor-wasm:integration_test //crates/executor-wasm:unit_test)
           fi
           bazelisk build --config=ci --disk_cache="$BAZEL_ACTION_CACHE" "${targets[@]}"
-      - name: Prepare the grouped executor test executable for acceptance
+      - name: Prepare the executor test executables for acceptance
         id: executor-tests
         if: steps.bazel-cache-key.outputs.executor_tests == 'true'
+        shell: bash
         run: |
-          binary="$(bazelisk info bazel-bin)/crates/executor-wasm/integration_test"
-          zstd -q -1 "$binary" -o "$RUNNER_TEMP/executor-tests.zst"
+          binaries="$(bazelisk info bazel-bin)/crates/executor-wasm"
+          tar -cf - -C "$binaries" integration_test unit_test | zstd -q -1 -o "$RUNNER_TEMP/executor-tests.tar.zst"
           echo 'available=true' >> "$GITHUB_OUTPUT"
-      - name: Upload the grouped executor test executable
+      - name: Upload the executor test executables
         if: steps.executor-tests.outputs.available == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: orb-acceptance-executor-tests
-          path: ${{ runner.temp }}/executor-tests.zst
+          path: ${{ runner.temp }}/executor-tests.tar.zst
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
@@ -439,7 +440,7 @@ jobs:
         run: |
           tar -xf "$RUNNER_TEMP/orb-acceptance.tar" -C "$RUNNER_TEMP" acceptance-inputs
           tar -xf "$RUNNER_TEMP/orb-acceptance.tar" -C "$GITHUB_WORKSPACE" packages
-      - name: Download the grouped executor test executable
+      - name: Download the executor test executables
         if: needs.bazel.outputs.executor-tests == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -458,9 +459,9 @@ jobs:
           inputs="$RUNNER_TEMP/acceptance-inputs"
           args=(--out "$RUNNER_TEMP/acceptance" --fixtures "$inputs/fixtures")
           if [ "$EXECUTOR_TESTS" = true ]; then
-            zstd -q -d "$RUNNER_TEMP/executor-tests.zst" -o "$RUNNER_TEMP/executor-tests"
-            chmod u+x "$RUNNER_TEMP/executor-tests"
-            args+=(--executor-tests "$RUNNER_TEMP/executor-tests")
+            mkdir -p "$RUNNER_TEMP/executor-tests"
+            tar --zstd -xf "$RUNNER_TEMP/executor-tests.tar.zst" -C "$RUNNER_TEMP/executor-tests"
+            args+=(--executor-tests-dir "$RUNNER_TEMP/executor-tests")
           fi
           for component in "$inputs/components/"*.wasm; do
             name=${component##*/}

@@ -72,7 +72,9 @@ test("acceptance exercises the interpreter that the release ships", () => {
   expect(accept).toBeGreaterThan(download);
   expect(accept).toBeGreaterThan(executor);
   expect(checks.steps![accept]!.run).toContain('--fixtures "$inputs/fixtures"');
-  expect(checks.steps![accept]!.run).toContain('--executor-tests "$RUNNER_TEMP/executor-tests"');
+  expect(checks.steps![accept]!.run).toContain(
+    '--executor-tests-dir "$RUNNER_TEMP/executor-tests"',
+  );
   expect(checks.steps![accept]!.run).toContain("suites=(native-core)");
   expect(checks.steps![accept]!.run).toContain("suites+=(native-streams)");
   const mobile = checks.steps!.find((step) => step.run?.includes("just test-mobile-wasm"));

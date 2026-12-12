@@ -21,7 +21,7 @@ const suites = ["native", "sdk", "node", "browser", "example", "package"];
 const nativeGroups = ["native-core", "native-streams"] as const;
 const usage =
   "Usage: bun scripts/test-wasm-acceptance.ts --out <directory> --provider <component.wasm> " +
-  `--probe <component.wasm> --consumer <component.wasm> --keyed-router <component.wasm> --contributor <component.wasm> --http-client <component.wasm> --sockets <component.wasm> --system <component.wasm> --filesystem <component.wasm> --http-handler <component.wasm> --http-proxy <component.wasm> --resource-provider <component.wasm> --resource-consumer <component.wasm> --stream-producer <component.wasm> --stream-consumer <component.wasm> [--fixtures <directory>] [--executor-tests <executable>] [--suite <${[...suites, ...nativeGroups].join("|")}>]...`;
+  `--probe <component.wasm> --consumer <component.wasm> --keyed-router <component.wasm> --contributor <component.wasm> --http-client <component.wasm> --sockets <component.wasm> --system <component.wasm> --filesystem <component.wasm> --http-handler <component.wasm> --http-proxy <component.wasm> --resource-provider <component.wasm> --resource-consumer <component.wasm> --stream-producer <component.wasm> --stream-consumer <component.wasm> [--fixtures <directory>] [--executor-tests-dir <directory>] [--suite <${[...suites, ...nativeGroups].join("|")}>]...`;
 const { values } = parseArgs({
   options: {
     out: { type: "string" },
@@ -41,7 +41,7 @@ const { values } = parseArgs({
     "stream-producer": { type: "string" },
     "stream-consumer": { type: "string" },
     fixtures: { type: "string" },
-    "executor-tests": { type: "string" },
+    "executor-tests-dir": { type: "string" },
     suite: { type: "string", multiple: true },
   },
 });
@@ -69,8 +69,11 @@ for (const name of selected)
   if (![...suites, ...nativeGroups].includes(name)) throw new Error(usage);
 
 const root = path.resolve(import.meta.dir, "..");
-const executorTests = values["executor-tests"] && path.resolve(values["executor-tests"]);
-if (executorTests) accessSync(executorTests, constants.X_OK);
+const executorTests = values["executor-tests-dir"] && path.resolve(values["executor-tests-dir"]);
+if (executorTests) {
+  accessSync(path.join(executorTests, "integration_test"), constants.X_OK);
+  accessSync(path.join(executorTests, "unit_test"), constants.X_OK);
+}
 const out = path.resolve(values.out);
 const relative = path.relative(out, root);
 // The runner replaces its own subdirectories, so the output cannot contain the checkout.
@@ -222,7 +225,6 @@ function testExecutor(
   for (const [name, file] of Object.entries(scope))
     if (!existsSync(file)) throw new Error(`Missing acceptance input ${name}: ${file}`);
 
-  const packageName = "tembra-executor-wasm";
   if (executorTests) {
     const streamModules = sourceStreams.map((name) => `test_${name}::`);
     const filters =
@@ -231,16 +233,12 @@ function testExecutor(
         : suite === "native-core"
           ? streamModules.flatMap((name) => ["--skip", name])
           : [];
-    run(executorTests, ["--include-ignored", ...filters], scope);
-    // The Cargo unit suite also checks the build without the embedded interpreter feature.
     if (suite !== "native-streams")
-      run(
-        "cargo",
-        ["test", "--locked", "-p", packageName, "--lib", "--", "--include-ignored"],
-        scope,
-      );
+      run(path.join(executorTests, "unit_test"), ["--include-ignored"], scope);
+    run(path.join(executorTests, "integration_test"), ["--include-ignored", ...filters], scope);
     return;
   }
+  const packageName = "tembra-executor-wasm";
   let targets = ["--tests"];
   if (suite !== "native") {
     const metadata = JSON.parse(

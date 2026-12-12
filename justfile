@@ -53,7 +53,8 @@ test-rust:
 test-rust-ci:
     cargo test --locked --workspace --all-features \
         --exclude tembra-core --exclude tembra-bridge --exclude tembra-runtime \
-        --exclude tembra-contracts --exclude tembra-contracts-wasm --exclude tembra-browser-wasm
+        --exclude tembra-contracts --exclude tembra-contracts-wasm --exclude tembra-browser-wasm \
+        --exclude tembra --exclude tembra-executor-wasm
 
 test rust-tests="test-rust": build-node build-wasm build-sdk
     just "$1"
