@@ -99,5 +99,8 @@ use_repo(crate, "node_crates")
 single_version_override(
     module_name = "rules_rs",
     patch_strip = 1,
-    patches = ["//build/bazel:cargo-build-roots.patch"],
+    patches = [
+        "//build/bazel:cargo-build-roots.patch",
+        "//build/bazel:windows-rust-linker.patch",
+    ],
 )

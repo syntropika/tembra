@@ -1,5 +1,6 @@
 exports_files([
     "cargo-build-roots.patch",
     "rust.bzl",
+    "windows-rust-linker.patch",
     "wit-bindgen-debug-path.patch",
 ])
