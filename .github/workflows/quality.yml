@@ -100,58 +100,86 @@ jobs:
     name: Bazel native
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    concurrency:
+      group: bazel-pr-cache-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.source_ref || github.ref }}
           persist-credentials: false
-      - name: Select a weekly cache generation
+      - name: Select the Bazel cache namespace
         id: bazel-cache-key
         env:
           RELEASE_SOURCE_REF: ${{ inputs.source_ref }}
+          PR_NUMBER: ${{ github.event_name == 'pull_request' && github.event.pull_request.number || '' }}
+          CACHE_PLATFORM: ${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.bazelversion', 'MODULE.bazel', 'rust-toolchain.toml') }}
         run: |
           if [ -n "$RELEASE_SOURCE_REF" ] && [ ! -f MODULE.bazel ]; then
             echo 'This release source predates Bazel verification.'
             exit 0
           fi
-          echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+          main_prefix="bazel-actions-v1-$CACHE_PLATFORM-"
+          main_key="$main_prefix$(date -u +%G-W%V)"
+          cache_dir=.cache/tembra/bazel/actions
+          prefix=$main_prefix
+          key=$main_key
+          if [ -n "$PR_NUMBER" ]; then
+            cache_dir=".cache/tembra/bazel/pull/$PR_NUMBER/actions"
+            prefix="bazel-pr-actions-v1-$PR_NUMBER-$CACHE_PLATFORM-"
+            key="${prefix}libraries"
+          fi
+          printf 'path=~/%s\nkey=%s\nprefix=%s\nmain_key=%s\nmain_prefix=%s\n' \
+            "$cache_dir" "$key" "$prefix" "$main_key" "$main_prefix" >> "$GITHUB_OUTPUT"
+          echo "BAZEL_ACTION_CACHE=$HOME/$cache_dir" >> "$GITHUB_ENV"
       - name: Restore Bazel action results
         id: bazel-cache
-        if: steps.bazel-cache-key.outputs.week != ''
+        if: steps.bazel-cache-key.outputs.key != ''
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ${{ steps.bazel-cache-key.outputs.path }}
+          key: ${{ steps.bazel-cache-key.outputs.key }}
+          restore-keys: ${{ steps.bazel-cache-key.outputs.prefix }}
+      - name: Restore main's cache as a starting point for the PR
+        id: bazel-cache-seed
+        if: github.event_name == 'pull_request' && steps.bazel-cache.outputs.cache-matched-key == '' && steps.bazel-cache-key.outputs.key != ''
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: ~/.cache/tembra/bazel/actions
-          key: bazel-actions-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.bazelversion', 'MODULE.bazel', 'rust-toolchain.toml') }}-${{ steps.bazel-cache-key.outputs.week }}
-          restore-keys: bazel-actions-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.bazelversion', 'MODULE.bazel', 'rust-toolchain.toml') }}-
+          key: ${{ steps.bazel-cache-key.outputs.main_key }}
+          restore-keys: ${{ steps.bazel-cache-key.outputs.main_prefix }}
+      - name: Move the seed into the pull request cache directory
+        if: steps.bazel-cache-seed.outputs.cache-matched-key != ''
+        run: |
+          mkdir -p "$(dirname "$BAZEL_ACTION_CACHE")"
+          mv -T -- "$HOME/.cache/tembra/bazel/actions" "$BAZEL_ACTION_CACHE"
       - name: Build native Rust libraries with Bazel
-        if: steps.bazel-cache-key.outputs.week != ''
-        run: bazelisk build --config=ci //:native_libraries
+        if: steps.bazel-cache-key.outputs.key != ''
+        run: bazelisk build --config=ci --disk_cache="$BAZEL_ACTION_CACHE" //:native_libraries
       # Save the successful library build before test binaries enter the disk cache.
       - name: Check the action cache size
         id: bazel-cache-size
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bazel-cache-key.outputs.week != '' && steps.bazel-cache.outputs.cache-hit != 'true'
+        if: (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && steps.bazel-cache-key.outputs.key != '' && steps.bazel-cache.outputs.cache-hit != 'true'
         run: |
-          bytes=$(du -sb ~/.cache/tembra/bazel/actions | cut -f1)
+          # Stop background garbage collection before the cache action reads the directory.
+          bazelisk shutdown
+          bytes=$(du -sb "$BAZEL_ACTION_CACHE" | cut -f1)
           echo "Bazel action cache: $bytes bytes"
           if [ "$bytes" -le 2147483648 ]; then
             echo 'bounded=true' >> "$GITHUB_OUTPUT"
           fi
-      - name: Save Bazel action results from main
+      - name: Save Bazel library action results
         if: steps.bazel-cache-size.outputs.bounded == 'true'
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
-          path: ~/.cache/tembra/bazel/actions
-          key: ${{ steps.bazel-cache.outputs.cache-primary-key }}
+          path: ${{ steps.bazel-cache-key.outputs.path }}
+          key: ${{ steps.bazel-cache-key.outputs.key }}
       - name: Run native Rust tests with Bazel
-        if: steps.bazel-cache-key.outputs.week != ''
-        run: bazelisk test --config=ci //crates/...
+        if: steps.bazel-cache-key.outputs.key != ''
+        run: bazelisk test --config=ci --disk_cache="$BAZEL_ACTION_CACHE" //crates/...
       - name: Verify the build kept the checkout clean
-        run: |
-          changes=$(git status --porcelain --untracked-files=normal)
-          if [ -n "$changes" ]; then
-            printf 'The checks changed the tree:\n%s\n' "$changes"
-            exit 1
-          fi
+        if: steps.bazel-cache-key.outputs.key != ''
+        run: sh scripts/check-clean-tree.sh
 
   # Build the pinned interpreter and compiled provider once, then run every isolated Orb suite.
   acceptance:

@@ -62,7 +62,7 @@ test rust-tests="test-rust": build-node build-wasm build-sdk
     just test-minimal-host
     just test-native-fixture
     just test-native-rpc
-    bun test scripts/release*.test.ts
+    bun test scripts/release*.test.ts scripts/bazel-ci.test.ts
     bun run --cwd packages/ts/sdk test
     bun run --cwd packages/ts/sdk test:node
     bun run --cwd packages/ts/react-native test
@@ -410,7 +410,10 @@ ci: _record-tree \
     test-orb-parity \
     test-configurations \
     test-orb-both-ways \
-    && bazel-test _compare-tree
+    && _bazel-test-linux _compare-tree
+
+_bazel-test-linux:
+    case "$(uname -sm)" in "Linux x86_64"|"Linux aarch64") just bazel-test ;; esac
 
 # Fail when the parts of `ci` and the recipes of the job matrix in the quality workflow differ.
 check-ci-parts:
@@ -431,15 +434,7 @@ check-ci-parts:
 
 # Fail on any modified or deleted file, and on any new file that .gitignore does not list; CI runs it after each part, on a clean checkout.
 check-clean-tree:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    # Show new files whatever `status.showUntrackedFiles` says.
-    changes="$(git status --porcelain --untracked-files=normal)"
-    if [ -n "$changes" ]; then
-        echo "The checks changed the tree:" >&2
-        echo "$changes" >&2
-        exit 1
-    fi
+    sh scripts/check-clean-tree.sh
 
 # Print the id of a Git tree that holds the working tree as it is: the tracked files with their changes, and the new files that .gitignore does not list, but no nested repository that HEAD does not record.
 _tree:

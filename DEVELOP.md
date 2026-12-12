@@ -98,11 +98,14 @@ unused fetched repositories after seven days.
 
 The [Quality workflow](.github/workflows/quality.yml) runs the Bazel native checks in a separate
 GitHub-hosted Ubuntu job. It restores an action-cache archive with GitHub Actions Cache and saves
-one generation per week after the library build succeeds on `main`. The tests run in the same job
-and reuse the library build outputs and the disk cache. Bazel validates cached actions
-against their inputs and builds any misses. This job uses the repository cache quota and needs no
-external storage credentials. Its Bazel config keeps the disk cache bounded and uses the process
-wrapper sandbox on the hosted image.
+one generation per week after the library build succeeds on `main`. Each pull request uses its own
+disk directory and GitHub cache under the pull request's merge ref. Its first compatible archive can
+start from `main`. Later commits restore that pull request archive and Bazel rebuilds changed
+inputs. The [cleanup workflow](.github/workflows/bazel-cache-cleanup.yml) removes the Bazel entries
+for that pull request after merge.
+
+The tests run in the same job and reuse the library build outputs and disk cache. The archives
+use the repository cache quota. Bazel uses the process wrapper sandbox on the hosted image.
 
 ## Isolated orbs
 
@@ -350,7 +353,7 @@ Then run the recipe of the area. Each area below names its crates and its recipe
 - `just test-orb-both-ways`, which builds each Orb crate the way the other parts do not: the
   examples' Orb crates, the async and host feature fixtures and the runtime fixture's default
   module natively, with the facade's `host`. It checks the native fixture for wasm32;
-- `just bazel-test`, which runs the native Bazel build and test targets.
+- `just bazel-test` on x86-64 or Arm64 Linux, which runs the native Bazel build and test targets.
 
 `just ci` does not run `just test-wasm-acceptance`, which CI runs in its `acceptance` job. That
 recipe qualifies the isolated orbs on native Rust, Node and Chrome. It needs the built interpreter,

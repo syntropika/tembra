@@ -1,0 +1,118 @@
+import { expect, test } from "bun:test";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+interface Job {
+  if?: string;
+  concurrency: { group: string };
+  steps: { id?: string; run: string }[];
+}
+
+function workflow(name: string) {
+  return Bun.YAML.parse(
+    readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8"),
+  ) as { jobs: Record<string, Job>; permissions?: Record<string, string> };
+}
+
+const bazel = workflow("quality").jobs.bazel!;
+const selectCache = bazel.steps.find((step) => step.id === "bazel-cache-key")!.run;
+const cleanupWorkflow = workflow("bazel-cache-cleanup");
+const cleanup = cleanupWorkflow.jobs.cleanup!;
+
+test("pull request commits share a cache path and key scoped to their pull request", () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "tembra-bazel-cache-key-"));
+  try {
+    const output = path.join(directory, "output");
+    const environment = path.join(directory, "environment");
+    const select = (number: string, commit: string, releaseRef = "") => {
+      writeFileSync(output, "");
+      writeFileSync(environment, "");
+      execFileSync("bash", ["-euo", "pipefail", "-c", selectCache], {
+        cwd: directory,
+        env: {
+          ...process.env,
+          HOME: directory,
+          GITHUB_OUTPUT: output,
+          GITHUB_ENV: environment,
+          GITHUB_SHA: commit,
+          CACHE_PLATFORM: "Linux-X64-pinned",
+          PR_NUMBER: number,
+          RELEASE_SOURCE_REF: releaseRef,
+        },
+      });
+      return readFileSync(output, "utf8");
+    };
+    const main = select("", "main-commit");
+    expect(main).toContain("path=~/.cache/tembra/bazel/actions\n");
+    expect(main).toMatch(/\nkey=bazel-actions-v1-Linux-X64-pinned-\d{4}-W\d{2}\n/);
+    const pull = select("31", "first-commit");
+    expect(pull).toContain("path=~/.cache/tembra/bazel/pull/31/actions\n");
+    expect(pull).toContain("key=bazel-pr-actions-v1-31-Linux-X64-pinned-libraries\n");
+    expect(readFileSync(environment, "utf8")).toBe(
+      `BAZEL_ACTION_CACHE=${directory}/.cache/tembra/bazel/pull/31/actions\n`,
+    );
+    expect(select("31", "second-commit")).toContain(
+      "key=bazel-pr-actions-v1-31-Linux-X64-pinned-libraries\n",
+    );
+    expect(select("32", "first-commit")).toContain("path=~/.cache/tembra/bazel/pull/32/actions\n");
+    expect(select("", "legacy-commit", "legacy-commit")).toBe("");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("merged pull request cleanup deletes only matching cache IDs and tolerates eviction", () => {
+  expect(cleanup.if).toBe("github.event.pull_request.merged");
+  expect(cleanupWorkflow.permissions).toEqual({ actions: "write" });
+  expect(bazel.concurrency.group).toContain("bazel-pr-cache-");
+  expect(cleanup.concurrency.group).toBe("bazel-pr-cache-${{ github.event.pull_request.number }}");
+  const directory = mkdtempSync(path.join(tmpdir(), "tembra-bazel-cache-cleanup-"));
+  try {
+    const calls = path.join(directory, "calls");
+    const gh = `gh() {
+      printf '%s\\n' "$*" >> "$CALLS"
+      case "$2" in
+        --paginate)
+          if [ ! -e "$SEEN" ]; then
+            touch "$SEEN"
+            printf '17\\n19\\n'
+          fi
+          ;;
+        --method)
+          if [ "$4" = "repos/syntropika/tembra/actions/caches/19" ]; then
+            echo 'gh: Not Found (HTTP 404)' >&2
+            return 1
+          fi
+          ;;
+        *) return 2 ;;
+      esac
+    }`;
+    const result = spawnSync(
+      "bash",
+      ["-euo", "pipefail", "-c", `${gh}\n${cleanup.steps[0]!.run}`],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          CALLS: calls,
+          SEEN: path.join(directory, "seen"),
+          GITHUB_REPOSITORY: "syntropika/tembra",
+          PR_NUMBER: "31",
+        },
+      },
+    );
+    expect(result.status).toBe(0);
+    const list =
+      "api --paginate --method GET repos/syntropika/tembra/actions/caches -f ref=refs/pull/31/merge -f key=bazel-pr-actions-v1-31- -f per_page=100 --jq .actions_caches[].id";
+    expect(readFileSync(calls, "utf8").trim().split("\n")).toEqual([
+      list,
+      "api --method DELETE repos/syntropika/tembra/actions/caches/17",
+      "api --method DELETE repos/syntropika/tembra/actions/caches/19",
+      list,
+    ]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

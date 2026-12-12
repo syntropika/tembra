@@ -1,0 +1,42 @@
+name: Bazel cache cleanup
+on:
+  pull_request_target:
+    types: [closed]
+
+permissions:
+  actions: write
+
+jobs:
+  cleanup:
+    if: github.event.pull_request.merged
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency:
+      group: bazel-pr-cache-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    steps:
+      - name: Delete the merged PR's Bazel caches
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          caches="repos/$GITHUB_REPOSITORY/actions/caches"
+          list_ids() {
+            gh api --paginate --method GET "$caches" \
+              -f ref="refs/pull/$PR_NUMBER/merge" -f key="bazel-pr-actions-v1-$PR_NUMBER-" \
+              -f per_page=100 --jq '.actions_caches[].id'
+          }
+          ids=$(list_ids)
+          while IFS= read -r id; do
+            [ -n "$id" ] || continue
+            if ! result=$(gh api --method DELETE "$caches/$id" 2>&1) && [[ "$result" != *'(HTTP 404)'* ]]; then
+              echo "$result" >&2
+              exit 1
+            fi
+          done <<< "$ids"
+          remaining=$(list_ids)
+          if [ -n "$remaining" ]; then
+            echo 'Some Bazel cache entries could not be removed.' >&2
+            exit 1
+          fi
