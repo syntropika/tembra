@@ -1,0 +1,84 @@
+name: Bazel Linux to Windows verification
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/bazel-node-cross-check.yml
+      - packages/ts/engine-node/build.ts
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bazel-windows-cross-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Cross-compile Windows addons on Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA: "1"
+      BAZEL_WINDOWS_SDK_EULA: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Build Windows x64, then reuse the disk cache for Arm64
+        shell: bash
+        run: |
+          export BAZEL_ACTION_CACHE="$RUNNER_TEMP/windows-cross-actions"
+          for pair in x64:cold arm64:shared x64:warm; do
+            arch=${pair%:*}
+            phase=${pair#*:}
+            export BAZEL_OUTPUT_BASE="$RUNNER_TEMP/cross-$phase"
+            started=$SECONDS
+            node packages/ts/engine-node/build.ts --bazel --windows-target="$arch" 2>&1 | tee "$RUNNER_TEMP/cross-$phase.log"
+            printf 'Windows %s (%s) took %s seconds\n' "$arch" "$phase" "$((SECONDS - started))"
+            bazelisk --output_base="$BAZEL_OUTPUT_BASE" shutdown
+          done
+          file packages/ts/engine-node/dist/tembra-win32-*.node
+          du -sh "$BAZEL_ACTION_CACHE"
+          df -h "$RUNNER_TEMP"
+      - name: Upload the cross-built addons
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cross-built-windows-addons
+          path: packages/ts/engine-node/dist/tembra-win32-*.node
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  smoke:
+    name: Load the Linux-built addon on Windows ${{ matrix.arch }}
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, os: windows-2022 }
+          - { arch: arm64, os: windows-11-arm }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          architecture: ${{ matrix.arch }}
+          package-manager-cache: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: cross-built-windows-addons
+          path: packages/ts/engine-node/dist
+      - name: Load the addon and construct NodeKernel
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: node -e "if (process.platform !== 'win32' || process.arch !== process.env.TARGET_ARCH) throw Error('Unexpected runner architecture'); const { NodeKernel } = require('./packages/ts/engine-node/index.cjs'); new NodeKernel(); console.log('Loaded the cross-built addon on ' + process.platform + '-' + process.arch + ' (' + process.version + ')')"

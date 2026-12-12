@@ -8,6 +8,19 @@ const destination = fileURLToPath(new URL("./dist/", import.meta.url));
 const debug = process.argv.includes("--debug");
 const features = process.argv.find((argument) => argument.startsWith("--features="))?.slice(11);
 const bazel = process.argv.includes("--bazel");
+const windowsTarget = process.argv
+  .find((argument) => argument.startsWith("--windows-target="))
+  ?.slice("--windows-target=".length);
+if (
+  windowsTarget !== undefined &&
+  (!bazel ||
+    process.platform !== "linux" ||
+    (process.arch !== "x64" && process.arch !== "arm64") ||
+    (windowsTarget !== "x64" && windowsTarget !== "arm64"))
+)
+  throw new Error("--windows-target=x64 or --windows-target=arm64 requires Bazel on Linux");
+const targetOs = windowsTarget ? "win32" : process.platform;
+const targetArch = windowsTarget ?? process.arch;
 const library = bazel ? buildWithBazel() : buildWithCargo();
 
 /** Run a build tool, preserving its diagnostics and optionally capturing its output. */
@@ -45,33 +58,45 @@ function buildWithBazel(): string {
   if (debug || features)
     throw new Error("--bazel builds the release addon with its default features");
 
-  const { platform: os, arch } = process;
   const targets = {
     darwin: ["apple-darwin", ".dylib"],
     win32: ["pc-windows-msvc", ".dll"],
     linux: ["unknown-linux-gnu", ".so"],
   } as const;
   if (
-    (arch !== "arm64" && arch !== "x64") ||
-    (os !== "darwin" && os !== "win32" && os !== "linux")
+    (targetArch !== "arm64" && targetArch !== "x64") ||
+    (targetOs !== "darwin" && targetOs !== "win32" && targetOs !== "linux")
   ) {
-    throw new Error(`Unsupported platform ${os}-${arch}`);
+    throw new Error(`Unsupported platform ${targetOs}-${targetArch}`);
   }
-  const [tripleSuffix, extension] = targets[os];
-  const cpu = arch === "arm64" ? "aarch64" : "x86_64";
-  const platform = `@rules_rs//rs/platforms:${cpu}-${tripleSuffix}`;
+  const [tripleSuffix, extension] = targets[targetOs];
+  const cpu = targetArch === "arm64" ? "aarch64" : "x86_64";
+  const hostCpu = process.arch === "arm64" ? "aarch64" : "x86_64";
+  const platform = windowsTarget
+    ? `@llvm//platforms:windows_${cpu}_msvc`
+    : `@rules_rs//rs/platforms:${cpu}-${tripleSuffix}`;
+  const hostPlatform = windowsTarget
+    ? `@rules_rs//rs/platforms:${hostCpu}-unknown-linux-gnu`
+    : platform;
   const target = "//crates/node-binding:node";
-  const args = ["--config=node", `--platforms=${platform}`, `--host_platform=${platform}`];
-  if (process.platform === "darwin")
+  const args = ["--config=node", `--platforms=${platform}`, `--host_platform=${hostPlatform}`];
+  if (targetOs === "darwin")
     args.push(`--macos_minimum_os=${cpu === "aarch64" ? "11.0" : "10.12"}`);
 
-  if (os === "win32") {
-    args.push(`--experimental_override_platform_cpu_name=${platform}=${arch}`);
+  if (windowsTarget) {
+    args.push(
+      "--repo_env=BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA",
+      "--repo_env=BAZEL_WINDOWS_SDK_EULA",
+      "--spawn_strategy=processwrapper-sandbox",
+    );
+  } else if (targetOs === "win32") {
+    args.push(`--experimental_override_platform_cpu_name=${platform}=${targetArch}`);
   }
   const startup = [];
   if (process.env.BAZEL_OUTPUT_BASE) startup.push(`--output_base=${process.env.BAZEL_OUTPUT_BASE}`);
   const cache = process.env.BAZEL_ACTION_CACHE;
   if (cache) args.push("--config=node-ci", `--disk_cache=${cache}`);
+  if (cache && windowsTarget) args.push("--experimental_disk_cache_gc_max_size=1536M");
   const bazelisk = process.env.BAZELISK ?? "bazelisk";
   run(bazelisk, [...startup, "build", ...args, target]);
   const files = run(bazelisk, [...startup, "cquery", ...args, "--output=files", target], true);
@@ -83,7 +108,7 @@ function buildWithBazel(): string {
 
 mkdirSync(destination, { recursive: true });
 // Replace the packaged inode atomically: another process may still map the previous library.
-const packaged = path.join(destination, `tembra-${process.platform}-${process.arch}.node`);
+const packaged = path.join(destination, `tembra-${targetOs}-${targetArch}.node`);
 const temporary = `${packaged}.${process.pid}.tmp`;
 try {
   copyFileSync(library, temporary);
