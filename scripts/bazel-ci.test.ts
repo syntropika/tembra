@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 interface Job {
   if?: string;
@@ -154,5 +155,30 @@ test("merged pull request cleanup deletes only matching cache IDs and tolerates 
     expect(denied.result.stderr).toContain("Forbidden (HTTP 403)");
   } finally {
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("Bazel integration suites register every test source they replace", () => {
+  const crates = new URL("../crates/", import.meta.url);
+  const paths = new Bun.Glob("**/tests/bazel/integration.rs").scanSync({
+    cwd: fileURLToPath(crates),
+  });
+  const cargoOnly: Record<string, string[]> = {
+    "executor-wasm": ["orb_macro_runtime.rs"],
+    "orb-macro/native-fixture": ["flags.rs"],
+  };
+  for (const file of paths) {
+    const suitePath = file.replaceAll("\\", "/");
+    const suite = new URL(suitePath, crates);
+    const directory = new URL("../", suite);
+    const [crate] = suitePath.split("/tests/");
+    const excluded = cargoOnly[crate!] ?? [];
+    const expected = readdirSync(directory).filter(
+      (file) => file.endsWith(".rs") && !excluded.includes(file),
+    );
+    const registered = [
+      ...readFileSync(suite, "utf8").matchAll(/#\[path = "\.\.\/([^"/]+)"\]/g),
+    ].map((match) => match[1]);
+    expect(registered.sort()).toEqual(expected.sort());
   }
 });

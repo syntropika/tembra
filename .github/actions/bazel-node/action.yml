@@ -72,7 +72,17 @@ runs:
       shell: node {0}
       run: |
         const { execFileSync } = require('node:child_process');
-        execFileSync(process.execPath, ['packages/ts/engine-node/build.ts', '--bazel'], { stdio: 'inherit' });
+        const { statfsSync } = require('node:fs');
+        const available = () => {
+          const { bsize, bavail } = statfsSync(process.env.RUNNER_TEMP);
+          return (bsize * bavail / 2 ** 30).toFixed(2);
+        };
+        console.log(`Available disk before Bazel build: ${available()} GiB`);
+        try {
+          execFileSync(process.execPath, ['packages/ts/engine-node/build.ts', '--bazel'], { stdio: 'inherit' });
+        } finally {
+          console.log(`Available disk after Bazel build: ${available()} GiB`);
+        }
     - name: Load the addon and construct NodeKernel
       shell: node {0}
       env:

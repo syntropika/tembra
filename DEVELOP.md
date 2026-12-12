@@ -91,6 +91,12 @@ tests. Swift, Kotlin, the browser and compiled Wasm acceptance use the build rec
 in this guide. Run `just bazel-lock` after changing inputs to Bzlmod and
 commit the updated `MODULE.bazel.lock`.
 
+Crates with a `tests/bazel/integration.rs` entry point link their integration tests into one
+Bazel executable. Add new integration modules to that entry point. Run all the executor's
+integration cases with `just bazel-test //crates/executor-wasm:integration_test`, or select a
+module with `--test_filter=test_compiled_probe::`. The per-file targets remain available when
+passed explicitly.
+
 Bazelisk uses a per-worktree output base. Worktrees share the action cache, dependency downloads
 and fetched repositories under `~/.cache/tembra/bazel` on Linux. Set per-machine overrides in
 `user.bazelrc` at the repository root. Git ignores that file. Bazel expires inactive actions and

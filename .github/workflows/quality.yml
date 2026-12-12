@@ -177,6 +177,13 @@ jobs:
       - name: Run native Rust tests with Bazel
         if: steps.bazel-cache-key.outputs.key != ''
         run: bazelisk test --config=ci --disk_cache="$BAZEL_ACTION_CACHE" //crates/...
+      - name: Report Bazel disk use
+        if: always() && steps.bazel-cache-key.outputs.key != ''
+        run: |
+          df -h .
+          if [ -d bazel-out ]; then
+            du -sh "$(readlink -f bazel-out)"
+          fi
       - name: Verify the build kept the checkout clean
         if: steps.bazel-cache-key.outputs.key != ''
         run: sh scripts/check-clean-tree.sh

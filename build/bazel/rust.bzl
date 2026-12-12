@@ -154,18 +154,44 @@ def tembra_rust_library(
             deps = all_crate_deps(normal_dev = True),
             proc_macro_deps = all_crate_deps(normal_dev = True),
         )
-    support = native.glob(["tests/**/*.rs"], exclude = ["tests/*.rs"], allow_empty = True)
-    for source in native.glob(["tests/*.rs"], exclude = ["tests/" + test + ".rs" for test in cargo_tests], allow_empty = True):
+    integration_root = "tests/bazel/integration.rs"
+    grouped = bool(native.glob([integration_root], allow_empty = True))
+    support = native.glob(
+        ["tests/**/*.rs"],
+        exclude = ["tests/*.rs", integration_root],
+        allow_empty = True,
+    )
+    integration_sources = native.glob(
+        ["tests/*.rs"],
+        exclude = ["tests/" + test + ".rs" for test in cargo_tests],
+        allow_empty = True,
+    )
+    integration_attrs = common | {
+        "deps": [":" + name] + all_crate_deps(normal = True, normal_dev = True) + build_deps,
+        "aliases": _aliases(cargo, "deps", "dev_deps"),
+        "data": test_data,
+        "rustc_env": test_rustc_env,
+        "timeout": "long",
+    }
+    if grouped:
+        rust_test(
+            name = "integration_test",
+            crate_root = integration_root,
+            srcs = [integration_root] + integration_sources + support,
+            compile_data = test_data + [
+                item
+                for source in integration_sources
+                for item in test_compile_data.get(source.removeprefix("tests/").removesuffix(".rs"), [])
+            ],
+            **integration_attrs
+        )
+    for source in integration_sources:
         test = source.removeprefix("tests/").removesuffix(".rs")
         rust_test(
             name = "test_" + test,
             crate_root = source,
             srcs = [source] + support,
-            deps = [":" + name] + all_crate_deps(normal = True, normal_dev = True) + build_deps,
-            aliases = _aliases(cargo, "deps", "dev_deps"),
             compile_data = test_data + test_compile_data.get(test, []),
-            data = test_data,
-            rustc_env = test_rustc_env,
-            timeout = "long",
-            **common
+            tags = ["manual"] if grouped else [],
+            **integration_attrs
         )
