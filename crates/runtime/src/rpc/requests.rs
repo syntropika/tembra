@@ -1,7 +1,36 @@
 //! Reserve connection claims in frame order, then use ordinary managed native admission.
 use super::*;
-use crate::portable::Payload;
+use crate::portable::{ByteStream, Payload};
 use resources::Profile;
+
+/// Retire request IDs for the connection's lifetime. Releases can overtake queued IDs.
+#[derive(Default)]
+pub(super) struct RequestIds(BTreeMap<u64, u64>);
+
+impl RequestIds {
+    const MAX_RANGES: usize = 4096;
+
+    /// Record one ID while bounding the space used by sparse or out-of-order peers.
+    pub(super) fn insert(&mut self, id: u64) -> Result<()> {
+        let previous = self.0.range(..=id).next_back();
+        if previous.is_some_and(|(_, &end)| end >= id) {
+            return Err(invalid("duplicate request id"));
+        }
+        let start = previous
+            .filter(|&(_, &end)| end + 1 == id)
+            .map(|(&start, _)| start);
+        let following = self.0.remove(&(id + 1));
+        if start.is_none() && following.is_none() && self.0.len() >= Self::MAX_RANGES {
+            return Err(Error::new(
+                Code::Exhausted,
+                "request_ids",
+                "request IDs exceed the connection's range limit",
+            ));
+        }
+        self.0.insert(start.unwrap_or(id), following.unwrap_or(id));
+        Ok(())
+    }
+}
 
 /// A received frame owns its receiver reservation and every irreversible argument move.
 pub(super) struct PreparedCall {
@@ -11,6 +40,20 @@ pub(super) struct PreparedCall {
     method: String,
     arguments: Value,
     payload: Option<Payload>,
+    stream: bool,
+}
+
+struct CallRegistration<'a> {
+    state: &'a Inner,
+    id: u64,
+}
+
+impl Drop for CallRegistration<'_> {
+    /// Return the root and stream registrations even if the request unwinds.
+    fn drop(&mut self) {
+        self.state.calls.borrow_mut().remove(&self.id);
+        self.state.streams.borrow_mut().remove(&self.id);
+    }
 }
 
 impl Inner {
@@ -58,6 +101,7 @@ impl Inner {
                 "issuing provider was reloaded",
             ));
         }
+        let mut stream = false;
         let needs_resources = if let Some(profile) = &profile {
             let slot = profile
                 .contract
@@ -67,10 +111,15 @@ impl Inner {
                 .contract
                 .resource_signature(slot)
                 .map_err(|error| Error::invalid("contract", error.to_string()))?;
-            if roles.stream_result {
-                return Err(resources::unsupported());
+            stream = roles.stream_result;
+            if stream && input.capabilities.is_none() {
+                return Err(Error::new(
+                    Code::Unsupported,
+                    "stream",
+                    "byte stream results require a checked WIT call",
+                ));
             }
-            roles.receiver.is_some() || roles.owned_arguments || roles.owned_results
+            stream || roles.receiver.is_some() || roles.owned_arguments || roles.owned_results
         } else {
             reference.rpc_payload_method(&input.method)?
         };
@@ -108,11 +157,12 @@ impl Inner {
             method: input.method,
             arguments,
             payload,
+            stream,
         })
     }
 
     /// Execute a frame's reserved claims through the host's existing root and managed calls.
-    pub(super) async fn call(self: &Rc<Self>, id: u64, prepared: PreparedCall) -> Result<Value> {
+    pub(super) async fn call(self: &Rc<Self>, id: u64, prepared: PreparedCall) -> Result<Reply> {
         let state = self.clone();
         self.host
             .root(&self.options.principal, move |ctx| {
@@ -121,12 +171,13 @@ impl Inner {
                         return Err(Error::new(Code::Cancelled, "request", "request cancelled"));
                     }
                     state.calls.borrow_mut().insert(id, ctx.clone());
-                    let result = match prepared.payload {
-                        Some(payload) => {
+                    let _registration = CallRegistration { state: &state, id };
+                    match prepared.payload {
+                        Some(payload) if prepared.stream => {
                             state
-                                .call_resources(
+                                .call_stream(
                                     id,
-                                    prepared.target,
+                                    prepared.reference,
                                     prepared.profile.expect("checked profile"),
                                     &prepared.method,
                                     payload,
@@ -134,18 +185,107 @@ impl Inner {
                                 )
                                 .await
                         }
-                        None => {
-                            prepared
-                                .reference
-                                .rpc_call(&ctx, &prepared.method, prepared.arguments)
-                                .await
-                        }
-                    };
-                    state.calls.borrow_mut().remove(&id);
-                    result
+                        Some(payload) => state
+                            .call_resources(
+                                id,
+                                prepared.target,
+                                prepared.profile.expect("checked profile"),
+                                &prepared.method,
+                                payload,
+                                &ctx,
+                            )
+                            .await
+                            .map(Reply::Value),
+                        None => prepared
+                            .reference
+                            .rpc_call(&ctx, &prepared.method, prepared.arguments)
+                            .await
+                            .map(Reply::Value),
+                    }
                 }
                 .boxed_local()
             })
             .await
+    }
+}
+
+impl Inner {
+    /// Keep the receiving root alive from stream publication through physical settlement.
+    async fn call_stream(
+        &self,
+        id: u64,
+        reference: Rc<Reference>,
+        profile: Profile,
+        method: &str,
+        payload: Payload,
+        context: &Context,
+    ) -> Result<Reply> {
+        let current = self
+            .host
+            .rpc_contract(&reference)?
+            .ok_or_else(resources::unsupported)?;
+        if current.signature != profile.signature {
+            return Err(resources::unsupported());
+        }
+        let credit = self.reserve_stream(id)?;
+        let head = self.encode(&json!({"id": id, "ok": {"stream": id}}))?;
+        let (issued, receive) = reference
+            .issue_portable::<_, ByteStream>(context, method, payload)
+            .await?;
+        let stream = match receive.await {
+            Ok(stream) => stream,
+            Err(error) => {
+                issued.settled().await;
+                return Err(error);
+            }
+        };
+        if let Err(error) = context
+            .signal()
+            .check()
+            .and_then(|()| stream.start_remote())
+        {
+            drop(stream);
+            issued.settled().await;
+            return Err(error);
+        }
+        // A stream occupies its own slot once the head enters the transport.
+        self.requests.borrow_mut().remove(&id);
+        credit.open.set(true);
+        let outcome = match (self.send)(head) {
+            Ok(()) => self.transfer(id, stream, &credit, context).await,
+            Err(error) => {
+                self.close(Some(error.clone()));
+                drop(stream);
+                Err(error)
+            }
+        };
+        issued.settled().await;
+        Ok(Reply::StreamEnd(outcome))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn out_of_order_ids_compact_the_bounded_history() {
+        let mut ids = RequestIds::default();
+        let limit = RequestIds::MAX_RANGES as u64;
+        for id in (1..=limit).map(|id| id * 2) {
+            ids.insert(id).unwrap();
+        }
+        let next_sparse = (limit + 1) * 2;
+        let error = ids.insert(next_sparse).unwrap_err();
+        assert_eq!(
+            (error.code, error.reason.as_str()),
+            (Code::Exhausted, "request_ids")
+        );
+        for id in (1..=limit).map(|id| id * 2 - 1) {
+            ids.insert(id).unwrap();
+        }
+        assert_eq!(ids.0, BTreeMap::from([(1, limit * 2)]));
+        assert_eq!(ids.insert(limit).unwrap_err().code, Code::Invalid);
+        ids.insert(next_sparse).unwrap();
     }
 }

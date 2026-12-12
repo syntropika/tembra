@@ -2,11 +2,13 @@ import { checkSignal } from "../../runtime/signals.ts";
 import type { DynamicReference } from "../../authoring/types.ts";
 import { Status } from "../../bridge/identifiers.ts";
 import { RpcEvent, RpcOp } from "../../bridge/protocol.ts";
-import { TembraError } from "../../error.ts";
+import { isDescriptor, TembraError } from "../../error.ts";
 import { Errors } from "../../errors.ts";
 import type { Context } from "../../runtime/context.ts";
 
-import { Channel, DEFAULT_MAX_FRAME, type Limits, type Transport } from "./channel.ts";
+import { Channel, DEFAULT_MAX_FRAME, type Limits, type Transport, type Wire } from "./channel.ts";
+import { RPC_VERSION, STREAM_END } from "./protocol.ts";
+import { RemoteStreams } from "./streams.ts";
 import { RemoteState } from "./state.ts";
 import { RequestWindow } from "./window.ts";
 import { bindWitReference } from "../../runtime/wit-client.ts";
@@ -21,12 +23,11 @@ export class RemoteHost {
   readonly ready: Promise<void>;
   #next = 0;
   #pending = new Map<
-    number,
+    number | symbol,
     {
       readonly window: RequestWindow;
-      started: boolean;
       /** Deliver the response to its pending caller. */
-      resolve(value: any): void;
+      resolve(id: number, value: any): void;
       /** Reject the caller when its request or connection fails. */
       reject(error: unknown): void;
     }
@@ -35,6 +36,8 @@ export class RemoteHost {
   readonly #ordinary: RequestWindow;
   readonly #releases: RequestWindow;
   #ready = false;
+  #greeted = false;
+  readonly #streams: RemoteStreams;
 
   /** Attach response routing and revoke state on disconnect. */
   constructor(transport: Transport, options: Limits = {}) {
@@ -47,22 +50,34 @@ export class RemoteHost {
     // Callers can issue requests immediately; they need not observe readiness separately.
     void this.ready.catch(() => {});
     const maxFrame = options.maxFrame ?? DEFAULT_MAX_FRAME;
+    const maxStreams = options.maxStreams ?? 32;
+    if (!Number.isSafeInteger(maxStreams) || maxStreams < 0)
+      throw new TembraError(
+        Errors.Invalid.RpcRequest,
+        "The stream limit must be a nonnegative safe integer",
+      );
     this.#ordinary = new RequestWindow(
       0,
       options.maxQueued ?? 1024,
       options.maxQueuedBytes ?? 8 * maxFrame,
+      maxStreams,
     );
     this.#releases = new RequestWindow(0, Number.MAX_SAFE_INTEGER, maxFrame);
     this.channel = new Channel(
       transport,
       options,
       (message) => {
-        if (message.event === RpcEvent.Ready) {
+        const hasEvent = Object.hasOwn(message, "event");
+        const event = hasEvent ? message.event : undefined;
+        if (hasEvent && ["id", "op", "ok", "error"].some((key) => Object.hasOwn(message, key)))
+          throw new TembraError(Errors.Invalid.RpcFrame);
+        if (event === RpcEvent.Ready) {
           const window = message.payload;
           if (
+            !this.#greeted ||
             this.#ready ||
-            message.id !== undefined ||
             !window ||
+            window.version !== RPC_VERSION ||
             !Number.isSafeInteger(window.maxPending) ||
             window.maxPending <= 0 ||
             !Number.isSafeInteger(window.maxFrame) ||
@@ -82,16 +97,44 @@ export class RemoteHost {
             Errors.Invalid.RpcFrame,
             "The server must announce its RPC window first",
           );
-        if (message.event === RpcEvent.State) {
-          this.#states.get(message.payload.reference)?.adopt(message.payload.value);
+        if (event === STREAM_END) {
+          const id = this.#streams.end(message.payload, this.#checkStreamOrder);
+          this.#ordinary.finishStream(id);
           return;
         }
-        const pending = message.id && this.#pending.get(message.id);
-        if (!pending || !pending.started) return;
-        this.#pending.delete(message.id!);
-        if (message.error) pending.reject(new TembraError(message.error));
-        else pending.resolve(message.ok);
-        pending.window.release(message.id!);
+        if (event === RpcEvent.State) {
+          const state = message.payload;
+          if (
+            !Number.isSafeInteger(state?.reference) ||
+            state.reference <= 0 ||
+            !Object.hasOwn(state, "value")
+          )
+            throw new TembraError(Errors.Invalid.RpcFrame);
+          this.#states.get(state.reference)?.adopt(state.value);
+          return;
+        }
+        const { id, ok } = message;
+        const success = Object.hasOwn(message, "ok");
+        const failure = Object.hasOwn(message, "error");
+        const error = failure ? message.error : undefined;
+        if (
+          hasEvent ||
+          !Object.hasOwn(message, "id") ||
+          id === undefined ||
+          !Number.isSafeInteger(id) ||
+          id <= 0 ||
+          Object.hasOwn(message, "op") ||
+          Object.hasOwn(message, "payload") ||
+          success === failure ||
+          (failure && !isDescriptor(error))
+        )
+          throw new TembraError(Errors.Invalid.RpcFrame);
+        const pending = this.#pending.get(id);
+        if (!pending) return;
+        this.#pending.delete(id);
+        if (error) pending.reject(new TembraError(error));
+        else pending.resolve(id, ok);
+        pending.window.release(id, success);
       },
       (error) => {
         failed(error);
@@ -101,10 +144,25 @@ export class RemoteHost {
         this.#releases.close();
         for (const state of this.#states.values()) state.close();
         this.#states.clear();
+        this.#streams?.close(error);
+      },
+      (frame) => {
+        if (!this.#ready) throw new TembraError(Errors.Invalid.RpcFrame);
+        this.#streams.chunk(frame, this.#checkStreamOrder);
       },
     );
-    void this.channel.send({ op: RpcOp.Hello }).catch((error) => this.channel.close(error));
+    this.#streams = new RemoteStreams(this.channel);
+    this.#greeted = true;
+    void this.channel
+      .send({ op: RpcOp.Hello, payload: { version: RPC_VERSION, maxFrame } })
+      .catch((error) => this.channel.close(error));
   }
+
+  /** Reject stream frames for calls that have not yet received their initial reply. */
+  #checkStreamOrder = (id: number): void => {
+    if (this.#pending.has(id))
+      throw new TembraError(Errors.Invalid.RpcFrame, "A stream frame preceded its initial result");
+  };
 
   /** Correlate one bounded remote request with optional cancellation. */
   request(op: RpcOp, payload: unknown, signal?: AbortSignal): Promise<any> {
@@ -117,6 +175,7 @@ export class RemoteHost {
     payload: unknown,
     signal?: AbortSignal,
     received?: (value: any) => void,
+    stream = false,
   ): Promise<any> {
     if (signal) checkSignal(signal);
     if (this.channel.closed) throw new TembraError(Errors.Gone.Connection);
@@ -127,16 +186,18 @@ export class RemoteHost {
       typeof payload === "object" &&
       payload !== null &&
       "capabilities" in payload;
-    const id = ++this.#next;
-    if (!Number.isSafeInteger(id)) throw new TembraError(Errors.Exhausted.RequestIds);
+    const token = Symbol();
+    let key: number | symbol = token;
     let abort: (() => void) | undefined;
-    let deliveryStarted = false;
     const result = new Promise((resolve, reject) => {
       const pending = {
         window,
-        started: false,
-        resolve: (value: any) => {
+        resolve: (id: number, value: any) => {
           try {
+            if (stream) {
+              resolve(this.#streams.open(id, value, signal));
+              return;
+            }
             received?.(value);
             if (resources && Array.isArray(value?.owned) && value.owned.length > 0) {
               void this.channel
@@ -152,50 +213,60 @@ export class RemoteHost {
         },
         reject,
       };
-      this.#pending.set(id, pending);
+      this.#pending.set(token, pending);
       abort = () => {
-        if (this.#pending.get(id) !== pending) return;
-        if (deliveryStarted) {
+        if (this.#pending.get(key) !== pending) return;
+        if (typeof key === "number") {
+          const id = key;
           this.#pending.set(id, {
             window,
-            started: true,
-            resolve: (value) => {
-              if (op === RpcOp.Get) this.#release(value?.reference);
+            resolve: (id, value) => {
+              if (stream) this.#streams.validateHead(id, value);
+              else if (op === RpcOp.Get) this.#release(value?.reference);
               else if (resources) this.#releaseResult(value);
             },
             reject: () => {},
           });
         } else {
-          this.#pending.delete(id);
-          window.release(id);
+          this.#pending.delete(token);
+          window.release(token);
         }
         reject(signal?.reason ?? new TembraError(Errors.Cancelled.Request));
-        if (deliveryStarted)
+        if (typeof key === "number")
           void this.channel
-            .send({ op: RpcOp.Cancel, payload: { id } })
+            .send({ op: RpcOp.Cancel, payload: { id: key } })
             .catch((error) => this.channel.close(error));
       };
       signal?.addEventListener("abort", abort, { once: true });
       /** Return only slots whose frame never reached the transport; uncertain writes close the peer. */
       const failed = (error: unknown) => {
-        if (deliveryStarted) this.channel.close(error);
-        if (this.#pending.get(id) !== pending) return;
-        this.#pending.delete(id);
+        if (typeof key === "number") this.channel.close(error);
+        if (this.#pending.get(key) !== pending) return;
+        this.#pending.delete(key);
         reject(error);
-        window.release(id);
+        window.release(key);
       };
       void (async () => {
-        const frame = this.channel.prepare({ id, op, payload });
+        const provisional = this.#nextId();
+        const frame = this.channel.prepare({ id: provisional, op, payload });
         // A codec may synchronously cancel while preparing the frame.
         if (signal) checkSignal(signal);
-        window.submit(id, frame, (captured) => {
-          pending.started = true;
-          void this.channel
-            .sendPrepared(captured, () => {
-              if (signal) checkSignal(signal);
-              deliveryStarted = true;
-            })
-            .catch(failed);
+        window.submit(token, frame, stream, (captured) => {
+          try {
+            const { id, frame } = this.#bindRequestId(provisional, captured);
+            void this.channel
+              .sendPrepared(frame, () => {
+                if (signal) checkSignal(signal);
+                this.#next = id;
+                key = id;
+                window.deliver(token, id);
+                this.#pending.delete(token);
+                this.#pending.set(id, pending);
+              })
+              .catch(failed);
+          } catch (error) {
+            failed(error);
+          }
         });
       })().catch(failed);
     });
@@ -204,6 +275,27 @@ export class RemoteHost {
     } finally {
       if (abort) signal?.removeEventListener("abort", abort);
     }
+  }
+
+  /** Peek at the next protocol ID without spending it on unsent work. */
+  #nextId(): number {
+    const id = this.#next + 1;
+    if (!Number.isSafeInteger(id)) throw new TembraError(Errors.Exhausted.RequestIds);
+    return id;
+  }
+
+  /** Rebind captured bytes if another request entered transport first. */
+  #bindRequestId(provisional: number, frame: Uint8Array) {
+    let id = this.#nextId();
+    if (id !== provisional) {
+      const captured = this.channel.codec.deserialize(frame) as Wire;
+      // A custom codec can reenter the client while it decodes or encodes.
+      do {
+        id = this.#nextId();
+        frame = this.channel.prepare({ ...captured, id });
+      } while (id !== this.#nextId());
+    }
+    return { id, frame };
   }
 
   /** Release a service reference, including late or unusable acquisitions, within its reserved budget. */
@@ -334,8 +426,8 @@ export class RemoteHost {
           resources: acquired.resources as unknown,
           signature: acquired.signature as unknown,
           check,
-          request: async (payload, _capture: CapturedInvocation, received, signal) =>
-            this.#request(RpcOp.Call, payload, signal, received),
+          request: async (payload, _capture: CapturedInvocation, received, signal, stream) =>
+            this.#request(RpcOp.Call, payload, signal, received, stream),
           release: (item) => this.#releaseResource(item),
         },
         schema,

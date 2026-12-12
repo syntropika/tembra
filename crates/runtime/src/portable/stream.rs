@@ -10,6 +10,7 @@
 use crate::{Error, Result, core, core::Reason};
 use std::{
     cell::RefCell,
+    panic::{AssertUnwindSafe, catch_unwind},
     pin::Pin,
     rc::Rc,
     task::{Context, Poll, Waker},
@@ -45,9 +46,13 @@ pub trait ByteSource: 'static {
     /// The consumer will read no more. Called at most once.
     fn close(&mut self);
 
-    /// Ready once the producer has physically stopped after [`ByteSource::close`] or its own
-    /// end, with its final outcome (an error or a timeout of the producer's call, for example).
+    /// Observe physical settlement with or without a close request. This does not read or
+    /// discard bytes. Return the final outcome once the producer has physically stopped.
     fn poll_closed(&mut self, context: &mut Context<'_>) -> Poll<Result<()>>;
+
+    /// Notify the issuer that a remote reader now controls progress through transport credit.
+    #[doc(hidden)]
+    fn start_remote(&mut self) {}
 }
 
 enum State {
@@ -65,14 +70,17 @@ struct Shared {
     state: State,
     /// The close request was given to the source.
     closed: bool,
+    close_error: Option<Error>,
+    settlement: Option<Result<()>>,
     reader: Option<Waker>,
 }
 
 impl Shared {
+    /// Ask the producer to stop once, including when a root cancels or drops the end.
     fn close_once(&mut self) {
         if !self.closed {
             self.closed = true;
-            self.source.close();
+            self.close_error = producer(|| self.source.close()).err();
         }
     }
 }
@@ -88,6 +96,8 @@ impl ByteStream {
             source: Box::new(source),
             state: State::Open,
             closed: false,
+            close_error: None,
+            settlement: None,
             reader: None,
         })))
     }
@@ -96,9 +106,30 @@ impl ByteStream {
     /// outcome. Nothing is read after the close request.
     pub async fn close(self) -> Result<()> {
         self.0.borrow_mut().close_once();
-        let shared = self.0.clone();
-        futures::future::poll_fn(move |context| shared.borrow_mut().source.poll_closed(context))
-            .await
+        futures::future::poll_fn(|context| self.poll_settled(context)).await
+    }
+
+    /// Observe settlement without closing the end or taking bytes from it.
+    pub(crate) fn poll_settled(&self, context: &mut Context<'_>) -> Poll<Result<()>> {
+        let mut shared = self.0.borrow_mut();
+        let outcome = if let Some(outcome) = &shared.settlement {
+            outcome.clone()
+        } else {
+            let outcome = match producer(|| shared.source.poll_closed(context)) {
+                Ok(Poll::Pending) => return Poll::Pending,
+                Ok(Poll::Ready(outcome)) => outcome,
+                Err(error) => Err(error),
+            };
+            shared.settlement = Some(outcome.clone());
+            outcome
+        };
+        Poll::Ready(shared.close_error.clone().map_or(outcome, Err))
+    }
+
+    /// Let the source guard its admission while a remote reader controls demand.
+    #[cfg(feature = "rpc")]
+    pub(crate) fn start_remote(&self) -> Result<()> {
+        producer(|| self.0.borrow_mut().source.start_remote())
     }
 
     pub(crate) fn root_stream(&self) -> std::rc::Weak<dyn RootStream> {
@@ -121,12 +152,24 @@ impl futures::Stream for ByteStream {
             State::Cancelled => return Poll::Ready(Some(Err(cancelled()))),
         }
         shared.reader = Some(context.waker().clone());
-        let next = shared.source.poll_next(context);
+        let next = producer(|| shared.source.poll_next(context))
+            .unwrap_or_else(|error| Poll::Ready(Some(Err(error))));
         if matches!(next, Poll::Ready(None | Some(Err(_)))) {
             shared.state = State::Finished;
         }
         next
     }
+}
+
+/// Keep producer callbacks from unwinding through their receiving root.
+fn producer<T>(call: impl FnOnce() -> T) -> Result<T> {
+    catch_unwind(AssertUnwindSafe(call)).map_err(|_| {
+        Error::new(
+            core::Code::Unavailable,
+            "callback",
+            "byte stream producer panicked",
+        )
+    })
 }
 
 impl Drop for ByteStream {

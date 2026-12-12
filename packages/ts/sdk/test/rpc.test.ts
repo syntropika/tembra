@@ -55,7 +55,7 @@ for (const synchronous of [false, true])
     try {
       const results = await Promise.all(Array.from({ length: 70 }, () => remote.installedOrbs()));
       expect(results).toEqual(Array.from({ length: 70 }, () => []));
-      expect(sent[0]).toEqual({ op: "hello" });
+      expect(sent[0]).toEqual({ op: "hello", payload: { version: 2, maxFrame: 1048576 } });
       expect(sent.slice(1).map((value) => value.id)).toEqual(
         Array.from({ length: 70 }, (_, index) => index + 1),
       );
@@ -83,10 +83,20 @@ for (const greeted of [false, true])
     );
     serve(host, server, { principal: "reader", maxPending: 3, maxFrame: 2048 });
     if (greeted) {
-      await client.send(jsonCodec.serialize({ op: "hello" }));
-      expect(received).toEqual([{ event: "ready", payload: { maxPending: 3, maxFrame: 2048 } }]);
+      await client.send(
+        jsonCodec.serialize({ op: "hello", payload: { version: 2, maxFrame: 1048576 } }),
+      );
+      expect(received).toEqual([
+        { event: "ready", payload: { version: 2, maxPending: 3, maxFrame: 2048 } },
+      ]);
     }
-    await client.send(jsonCodec.serialize(greeted ? { op: "hello" } : { id: 1, op: "describe" }));
+    await client.send(
+      jsonCodec.serialize(
+        greeted
+          ? { op: "hello", payload: { version: 2, maxFrame: 1048576 } }
+          : { id: 1, op: "describe" },
+      ),
+    );
     expect(closed).toEqual([expect.objectContaining({ reason: "rpc_request" })]);
     await host.close();
   });

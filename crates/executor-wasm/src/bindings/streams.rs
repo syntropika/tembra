@@ -12,7 +12,7 @@
 //! sees it dropped; a producer that never writes again ends only at the call's timeout. A
 //! caller refusing the head is also a close, observed by the producer at its next write.
 use super::*;
-use crate::worker::{Pipe, StreamCall};
+use crate::worker::{Pipe, RemoteStreamAdmission, StreamCall};
 use futures::{FutureExt, channel::oneshot, future::Either};
 use std::{
     future::Future,
@@ -51,11 +51,16 @@ impl Environment {
         }
         .boxed_local();
         let finished = stream_head(published, &mut dispatch).await?;
-        let settlement = Rc::new(RefCell::new(Settlement::default()));
+        // A dispatch that already finished no longer owns the revision's admission.
+        let settlement = Rc::new(RefCell::new(Settlement {
+            outcome: finished.clone(),
+            ..Settlement::default()
+        }));
         let mut head = Payload::data(Value::Null);
         let index = head.attach_stream(ByteStream::new(Source {
             pipe,
             settlement: settlement.clone(),
+            remote_stream: self.session.remote_stream(),
         }));
         let head = head.map_value(|_| Ok(serde_json::json!(index)));
         let guard = Settle(Some(settlement));
@@ -102,15 +107,21 @@ struct Settlement {
     outcome: Option<Result<()>>,
     reader: Option<Waker>,
     acknowledgement: Option<Waker>,
+    remote_admission: Option<RemoteStreamAdmission>,
 }
 
 /// Record the first outcome and wake a waiting read and close.
 fn settle(cell: &RefCell<Settlement>, outcome: Result<()>) {
-    let (reader, acknowledgement) = {
+    let (reader, acknowledgement, remote_admission) = {
         let mut settlement = cell.borrow_mut();
         settlement.outcome.get_or_insert(outcome);
-        (settlement.reader.take(), settlement.acknowledgement.take())
+        (
+            settlement.reader.take(),
+            settlement.acknowledgement.take(),
+            settlement.remote_admission.take(),
+        )
     };
+    drop(remote_admission);
     reader
         .into_iter()
         .chain(acknowledgement)
@@ -144,6 +155,7 @@ impl Drop for Settle {
 struct Source {
     pipe: Arc<Mutex<Pipe>>,
     settlement: Rc<RefCell<Settlement>>,
+    remote_stream: tokio::sync::watch::Sender<bool>,
 }
 
 impl ByteSource for Source {
@@ -189,6 +201,15 @@ impl ByteSource for Source {
                 settlement.acknowledgement = Some(context.waker().clone());
                 Poll::Pending
             }
+        }
+    }
+
+    /// Refuse other entries while this dispatch depends on remote credit.
+    fn start_remote(&mut self) {
+        let mut settlement = self.settlement.borrow_mut();
+        if settlement.outcome.is_none() && settlement.remote_admission.is_none() {
+            settlement.remote_admission =
+                Some(RemoteStreamAdmission::hold(self.remote_stream.clone()));
         }
     }
 }
@@ -393,6 +414,7 @@ mod tests {
         let mut source = Source {
             pipe: Arc::default(),
             settlement,
+            remote_stream: tokio::sync::watch::channel(false).0,
         };
         let reader = Arc::<Wakes>::default();
         let closing = Arc::<Wakes>::default();

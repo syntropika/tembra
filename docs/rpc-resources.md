@@ -96,8 +96,10 @@ which already carries JavaScript `bigint` values directly. Local resource-bearin
 continue to require matching captured delivery.
 
 A captured call uses the existing `call` operation with `input` containing WIT JSON text and
-`capabilities` containing its signature, optional receiver and owned arguments. Its response has
-WIT JSON text in `output` and an `owned` descriptor array. Keeping WIT text inside the envelope
+`capabilities` containing its signature, optional receiver and owned arguments. A data or resource
+result carries WIT JSON text in `ok.output` and a descriptor array in `ok.owned`. A whole byte stream
+starts with `{"id":17,"ok":{"stream":17}}` and delivers its body through the
+[byte stream protocol](communication.md#rpc-byte-streams). Keeping WIT text inside the envelope
 preserves wide integers and valid large integral floating-point values without changing the
 ordinary RPC codec. Ordinary Rust RPC arguments and results retain numeric WIT integers;
 generated clients use the existing captured text conversion rather than sending the generic
@@ -119,7 +121,9 @@ Ordinary serde methods use data calls.
   the existing requirement to import that defining interface; the receiving executor must support
   the original claim. Native authored arguments redeem values only at their issuing object.
   Explicit `borrow<T>` parameters remain unsupported; method receivers keep their implicit borrow.
-- New WIT stream/future profiles, maps, fixed-length lists and nested nullable options are excluded.
+- The Rust server delivers [whole async byte stream results](communication.md#rpc-byte-streams)
+  through checked WIT calls. Stream arguments, nested streams, non-byte streams, general futures,
+  maps, fixed-length lists and nested nullable options are outside the profile.
 - Native macro exporters retain their existing restriction on authored resource structs nested
   inside records or variants. The portable transport supports those shapes; manual native portable
   exporters and compiled exporters exercise them in the RPC tests.
@@ -140,9 +144,11 @@ synchronous and asynchronous methods, moves, aliases, containers, cancellation, 
 ordinary saturation, bounded release cleanup, release while running, host closure, disconnect,
 reload, forged and cross-session handles,
 acquisition limits and oversized results. Rejected delivery is checked against provider counters.
-Each host exits with no calls, roots or references remaining.
+Each host exits with no calls, roots or references remaining. The byte stream cases also
+exercise the generated TypeScript iterator over real native and compiled Rust-hosted providers.
 
-`just test-rpc-browser` runs the generated client in Chrome through a WebSocket bridge to that Rust
-host for both provider types. `just test-native-rpc` includes the byte integration matrix, and the
-browser acceptance suite includes the Chrome check. `just ci` runs repository checks; it does not
-run the separate browser acceptance suite. These commands describe coverage, not a CI result.
+`just test-native-rpc` checks resource calls and native byte streams. The SDK suite of
+`just test-wasm-acceptance` checks compiled byte streams against the same Rust server.
+`just test-rpc-browser` runs the generated client in Chrome through a WebSocket bridge to that
+server for both resource provider types and reads a native byte stream over the same connection.
+The browser acceptance suite includes the Chrome check.

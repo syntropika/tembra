@@ -17,7 +17,7 @@ function connection() {
         receive(
           jsonCodec.serialize({
             event: "ready",
-            payload: { maxPending: 128, maxFrame: 1024 * 1024 },
+            payload: { version: 2, maxPending: 128, maxFrame: 1024 * 1024 },
           }),
         );
         return;
@@ -55,7 +55,7 @@ test("an oversized Get never reaches transport or closes the channel and frees i
     expect(wire.sent).toHaveLength(0);
     expect(wire.closed).toHaveLength(0);
     const valid = remote.get("fixture.reader", "main");
-    wire.reply(2, 1);
+    wire.reply(1, 1);
     expect(observedState(await valid).value).toEqual({ value: 7 });
     expect(wire.sent).toHaveLength(1);
     expect(wire.closed).toHaveLength(0);
@@ -78,7 +78,7 @@ test("a serialization failure preserves existing references and frees its pendin
     expect(wire.closed).toHaveLength(0);
     expect(observedState(reference).value).toEqual({ value: 7 });
     const next = remote.get("fixture.reader", "next");
-    wire.reply(3, 2);
+    wire.reply(2, 2);
     expect((await next).status).toBe("live");
   } finally {
     remote.close();
@@ -148,7 +148,7 @@ for (const duringEncoding of [false, true]) {
       expect(wire.sent).toHaveLength(0);
       expect(wire.closed).toHaveLength(0);
       // Repeated acquisitions with one slot expose retained cancellation tombstones.
-      for (let id = 2; id <= 4; id++) {
+      for (let id = 1; id <= 3; id++) {
         const next = remote.get("fixture.reader", "valid");
         wire.reply(id, id);
         expect((await next).status).toBe("live");

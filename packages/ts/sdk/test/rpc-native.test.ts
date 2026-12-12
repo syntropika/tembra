@@ -1,6 +1,6 @@
 import { observedState } from "./state-reference.ts";
 import { expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { client } from "../src/tooling/index.ts";
@@ -103,7 +103,7 @@ test.skipIf(!process.env.TEMBRA_NATIVE_RPC)(
     const decoder = new TextDecoder();
     let output = "";
     try {
-      child.stdin.write('{"op":"hello"}\n');
+      child.stdin.write('{"op":"hello","payload":{"version":2,"maxFrame":1048576}}\n');
       await child.stdin.flush();
       while (!output.includes("\n")) {
         const chunk = await reader.read();
@@ -186,7 +186,7 @@ test.skipIf(!process.env.TEMBRA_NATIVE_RPC)(
     });
     const stderr = new Response(child.stderr).text();
     await child.stdout.cancel();
-    child.stdin.write('{"op":"hello"}\n');
+    child.stdin.write('{"op":"hello","payload":{"version":2,"maxFrame":1048576}}\n');
     await child.stdin.flush();
     // Bun may close the cancelled stdout only after the provider has written a reply, which the
     // socket then drops without an error. Ask again until a reply meets the closed end.
@@ -220,7 +220,7 @@ test.skipIf(!process.env.TEMBRA_NATIVE_RPC)(
     });
     const stderr = new Response(child.stderr).text();
     const reader = child.stdout.getReader();
-    child.stdin.write('{"op":"hello"}\n');
+    child.stdin.write('{"op":"hello","payload":{"version":2,"maxFrame":1048576}}\n');
     await child.stdin.flush();
     let greeting = "";
     while (!greeting.includes("\n")) {
@@ -469,6 +469,7 @@ async function withTypedCounter(
   try {
     const wit = new URL("../../../../crates/tembra/tests/support/rpc-state.wit", import.meta.url);
     const [file] = await client({ wit: wit.pathname, out });
+    await writeFile(path.join(out, "package.json"), '{"type":"module"}');
     await mkdir(path.join(out, "node_modules/@syntropika"), { recursive: true });
     await symlink(
       new URL("../", import.meta.url).pathname,

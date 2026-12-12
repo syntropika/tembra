@@ -434,6 +434,9 @@ remain unsupported. Generated TypeScript clients can use the same owners through
 
 ## Portable byte streams
 
+Remote callers use [RPC byte streams](communication.md#rpc-byte-streams) for the same WIT result
+shape. Native RPC producers supply portable chunks of up to 64 KiB.
+
 A compiled or source Orb installed with `Engine::load` can return bytes to a native Rust
 caller without buffering the full body, when its async freestanding export's complete WIT
 result is `stream<u8>`:
@@ -475,8 +478,9 @@ bytes cross as binary chunks. Through the native Rust facade, source Orbs can al
 these streams from native Rust, compiled components and other source Orbs. The source
 consumer uses `readChunks(stream)` from the same SDK, or iterates bytes with `for await`.
 It can forward a reader by returning `writeChunks(readChunks(stream))`. A domain stream
-does not require a WASI import or grant. The Node, browser and mobile SDK ports still refuse
-domain stream contracts until their capability carriers are implemented.
+does not require a WASI import or grant. The Node, browser and mobile executor data ports
+require data-only contracts. Node and browser applications can receive domain byte streams as
+clients of the Rust RPC server.
 
 The whole source stream runs within one callback and shares its fuel and wall-time limits.
 Expiry quarantines the producing revision. Prefer `writeChunks` over per-byte generation for
@@ -514,9 +518,7 @@ delivered before failure can vary with scheduling. EOF alone therefore does not 
 for an imported stream. Model any required completion result explicitly in the application
 contract; this profile does not yet admit general WIT futures.
 
-Stream arguments, nested streams, non-byte elements, resource-method streams and futures are
-not admitted. The Node, browser and mobile data ports refuse domain
-stream contracts.
+The byte stream profile requires a whole async freestanding result with `u8` elements.
 WASI HTTP body streams use their standard resources and host transport instead.
 
 ## Typed hooks

@@ -95,6 +95,8 @@ just build-streams <provider-target-directory>
 just build-contributor <provider-target-directory>
 just build-http-client <provider-target-directory>
 just build-sockets <provider-target-directory>
+just build-system <provider-target-directory>
+just build-filesystem <provider-target-directory>
 just build-http-handler <http-handler-target-directory>
 ```
 
@@ -130,6 +132,8 @@ just test-wasm-acceptance --out <directory> \
   --contributor <provider-target-directory>/wasm32-unknown-unknown/release/tembra_wasm_contributor.wasm \
   --http-client <provider-target-directory>/wasm32-unknown-unknown/release/tembra_wasm_http_client.wasm \
   --sockets <provider-target-directory>/wasm32-unknown-unknown/release/tembra_wasm_sockets.wasm \
+  --system <provider-target-directory>/wasm32-unknown-unknown/release/tembra_wasm_system.wasm \
+  --filesystem <provider-target-directory>/wasm32-unknown-unknown/release/tembra_wasm_filesystem.wasm \
   --http-handler <http-handler-target-directory>/handler/wasm32-unknown-unknown/release/tembra_wasm_http_handler.wasm \
   --http-proxy <http-handler-target-directory>/proxy/wasm32-unknown-unknown/release/tembra_wasm_http_handler.wasm \
   --resource-provider <provider-target-directory>/wasm32-unknown-unknown/release/tembra_wasm_resource_provider.wasm \
@@ -141,7 +145,8 @@ just test-wasm-acceptance --out <directory> \
 The runner builds the fixture orbs into `<directory>/fixtures`, or reuses `--fixtures <directory>`.
 It runs the Rust executor tests including artifact-dependent cases, the SDK Bun and Node suites, Chrome with the default and
 override engines, `bun run test:browser`, the [Wasm orb example](examples/wasm-orb/README.md), and
-packed consumers in Node, Bun and Chrome, including a clean NodeNext typecheck. The probe verifies
+packed consumers in Node, Bun and Chrome, including a clean NodeNext typecheck. The SDK suite
+also uses the built stream producer for compiled byte stream RPC conformance. The probe verifies
 component quarantine, physical WASI settlement, filesystem grants and calls with a one-thread libuv pool.
 Repeat `--suite native|sdk|node|browser|example|package` to run a subset. CI runs the same command in the
 `acceptance` job of the quality workflow. Incoming HTTP acceptance requires both the handler-only

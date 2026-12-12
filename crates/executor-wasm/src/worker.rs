@@ -310,6 +310,7 @@ struct Owner {
     cleanups: std::cell::RefCell<std::collections::VecDeque<Receiver<Event>>>,
     packet_bytes: usize,
     admission: Arc<futures::lock::Mutex<()>>,
+    remote_stream: tokio::sync::watch::Sender<bool>,
     poison: Arc<Mutex<Option<String>>>,
     /// Published only after Store, runtime and blocking work have physically exited.
     stopped: Arc<std::sync::atomic::AtomicBool>,
@@ -354,6 +355,24 @@ impl Drop for Owner {
 /// The native facade remains thread-affine; no callback or kernel handle enters the Store.
 #[derive(Clone)]
 pub(crate) struct Session(Rc<Owner>);
+
+/// Keep waiters out of a revision whose active producer depends on a remote reader.
+pub(crate) struct RemoteStreamAdmission(tokio::sync::watch::Sender<bool>);
+
+impl RemoteStreamAdmission {
+    /// Wake callers already waiting for the revision's admission.
+    pub(crate) fn hold(state: tokio::sync::watch::Sender<bool>) -> Self {
+        state.send_replace(true);
+        Self(state)
+    }
+}
+
+impl Drop for RemoteStreamAdmission {
+    /// Restore ordinary admission when the producer settles.
+    fn drop(&mut self) {
+        self.0.send_replace(false);
+    }
+}
 
 impl Session {
     /// Whether two environments belong to the same physical Store revision.
@@ -447,6 +466,7 @@ impl Session {
             cleanups: Default::default(),
             packet_bytes,
             admission: Arc::new(futures::lock::Mutex::new(())),
+            remote_stream: tokio::sync::watch::channel(false).0,
             poison,
             stopped,
             heap_bytes,
@@ -458,18 +478,23 @@ impl Session {
 
     /// Reserve the serialized interpreter before the host enters a synchronous factory.
     pub(crate) async fn reserve_factory(&self) -> Result<futures::lock::OwnedMutexGuard<()>> {
-        let admission = std::pin::pin!(self.0.admission.clone().lock_owned());
+        let admission = std::pin::pin!(self.wait_admission());
         let deadline = std::pin::pin!(futures_timer::Delay::new(std::time::Duration::from_millis(
             self.0.admission_ms
         )));
         match futures::future::select(admission, deadline).await {
-            futures::future::Either::Left((permit, _)) => Ok(permit),
+            futures::future::Either::Left((permit, _)) => permit,
             futures::future::Either::Right(_) => Err(tembra::Error::new(
                 tembra::core::Code::Unavailable,
                 "wasm_executor_admission",
                 "factory admission exceeded its wait limit; possible causal reentry",
             )),
         }
+    }
+
+    /// Let a portable stream opt in to remote backpressure without retaining the Store.
+    pub(crate) fn remote_stream(&self) -> tokio::sync::watch::Sender<bool> {
+        self.0.remote_stream.clone()
     }
 
     /// Load source without issuing any host authority to module initialization.
@@ -749,18 +774,32 @@ impl Session {
         &self,
         cancellation: Option<&tembra::Cancellation>,
     ) -> Result<futures::lock::OwnedMutexGuard<()>> {
-        let admission = std::pin::pin!(self.0.admission.clone().lock_owned());
+        let admission = std::pin::pin!(self.wait_admission());
         let Some(cancellation) = cancellation else {
-            return Ok(admission.await);
+            return admission.await;
         };
         let cancelled = std::pin::pin!(cancellation.cancelled());
         match futures::future::select(admission, cancelled).await {
-            futures::future::Either::Left((permit, _)) => Ok(permit),
+            futures::future::Either::Left((permit, _)) => permit,
             // Dropping the lock future leaves the queue; no Store or callback was claimed.
             futures::future::Either::Right(_) => {
                 cancellation.check()?;
                 Err(failure("cancellation completed without a request"))
             }
+        }
+    }
+
+    /// Wait for the existing Store permit or refuse once a remote stream holds it.
+    async fn wait_admission(&self) -> Result<futures::lock::OwnedMutexGuard<()>> {
+        let mut state = self.0.remote_stream.subscribe();
+        let remote_stream = std::pin::pin!(state.wait_for(|&held| held));
+        match futures::future::select(remote_stream, self.0.admission.clone().lock_owned()).await {
+            futures::future::Either::Left(_) => Err(tembra::Error::new(
+                tembra::core::Code::Unavailable,
+                "wasm_executor_busy",
+                "the revision is producing a remote byte stream",
+            )),
+            futures::future::Either::Right((permit, _)) => Ok(permit),
         }
     }
 

@@ -31,7 +31,7 @@ function connection(options: Limits = {}) {
     transport,
     frame,
     announce: (maxPending = 2, maxFrame = 1024 * 1024) =>
-      frame({ event: "ready", payload: { maxPending, maxFrame } }),
+      frame({ event: "ready", payload: { version: 2, maxPending, maxFrame } }),
     requests: () => sent.filter((value) => value.id !== undefined),
     reply: (id: number) => frame({ id, ok: id }),
   };
@@ -44,7 +44,7 @@ test("requests wait for the required announcement, then use the smaller FIFO win
   ] as const) {
     const wire = connection({ maxPending: client });
     const calls = Array.from({ length: 6 }, () => wire.remote.installedOrbs());
-    expect(wire.sent).toEqual([{ op: "hello" }]);
+    expect(wire.sent).toEqual([{ op: "hello", payload: { version: 2, maxFrame: 1048576 } }]);
     wire.announce(server);
     await wire.remote.ready;
     expect(wire.requests().map((value) => value.id)).toEqual([1, 2]);
@@ -73,10 +73,10 @@ test("queued cancellation removes unsent work and returns its count and byte bud
   expect(wire.requests().map((value) => value.id)).toEqual([1]);
   expect(wire.sent.some((value) => value.op === "cancel")).toBe(false);
   wire.reply(1);
-  expect(wire.requests().map((value) => value.id)).toEqual([1, 4]);
-  wire.reply(4);
+  expect(wire.requests().map((value) => value.id)).toEqual([1, 2]);
+  wire.reply(2);
   expect(await active).toBe(1);
-  expect(await replacement).toBe(4);
+  expect(await replacement).toBe(2);
   wire.remote.close();
 });
 
@@ -125,9 +125,9 @@ test("frames prepared before readiness are rechecked against the announced size"
   const valid = wire.remote.installedOrbs();
   wire.announce(1, 128);
   await expect(oversized).rejects.toMatchObject({ reason: "frame_size" });
-  expect(wire.requests().map((value) => value.id)).toEqual([2]);
-  wire.reply(2);
-  expect(await valid).toBe(2);
+  expect(wire.requests().map((value) => value.id)).toEqual([1]);
+  wire.reply(1);
+  expect(await valid).toBe(1);
   wire.remote.close();
 });
 
@@ -162,11 +162,11 @@ test("release has its own window while ordinary work is full", async () => {
   const queued = wire.remote.installedOrbs();
   const released = wire.remote.request("release", { reference: 7 });
   expect(wire.requests().map((value) => value.op)).toEqual(["describe", "release"]);
-  wire.reply(3);
+  wire.reply(2);
   await released;
   expect(wire.requests()).toHaveLength(2);
   wire.reply(1);
-  wire.reply(2);
+  wire.reply(3);
   await Promise.all([active, queued]);
   wire.remote.close();
 });
@@ -189,9 +189,11 @@ test("closing rejects active and queued requests with the original cause without
 for (const payload of [
   null,
   {},
-  { maxPending: 0, maxFrame: 128 },
-  { maxPending: 2, maxFrame: -1 },
-  { maxPending: 1.5, maxFrame: 128 },
+  { maxPending: 2, maxFrame: 128 },
+  { version: 1, maxPending: 2, maxFrame: 128 },
+  { version: 2, maxPending: 0, maxFrame: 128 },
+  { version: 2, maxPending: 2, maxFrame: -1 },
+  { version: 2, maxPending: 1.5, maxFrame: 128 },
 ]) {
   test(`invalid announced limits close the channel: ${JSON.stringify(payload)}`, async () => {
     const wire = connection();
@@ -223,8 +225,8 @@ test("a local preparation failure drains the next request without replaying the 
   const good = wire.remote.installedOrbs();
   await expect(bad).rejects.toMatchObject({ reason: "frame_size" });
   wire.reply(1);
-  expect(wire.requests().map((value) => value.id)).toEqual([1, 3]);
-  wire.reply(3);
+  expect(wire.requests().map((value) => value.id)).toEqual([1, 2]);
+  wire.reply(2);
   await Promise.all([active, good]);
   wire.remote.close();
 });

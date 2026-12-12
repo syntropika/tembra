@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { client } from "../sdk/src/tooling/client.ts";
+import { frameHeader, readFrames } from "./rpc-frames.ts";
 import { checkPage } from "./chrome.ts";
 
 const binary = process.env.TEMBRA_RPC_HOST;
@@ -15,6 +16,7 @@ const processes: ReturnType<typeof Bun.spawn<"pipe", "pipe", "pipe">>[] = [];
 const settled: Promise<void>[] = [];
 const source = `import {get as getCodec} from './example-rpc-resources-codec.ts';
 import {get as getValues} from './example-rpc-resources-values.ts';
+import {get as getFiles} from './example-rpc-streams-files.ts';
 import {RemoteHost} from '@syntropika/tembra-sdk/rpc';
 function assert(condition, message) { if (!condition) throw new Error(message); }
 async function verify(mode) {
@@ -30,6 +32,7 @@ async function verify(mode) {
       deliver = receive;
       const message = event => {
         const bytes = new Uint8Array(event.data);
+        if (bytes[0] === 255) { receive(bytes); return; }
         const frame = JSON.parse(new TextDecoder().decode(bytes));
         if (holdStats && frame.ok && typeof frame.ok.started === 'number') heldFrames.push(bytes);
         else receive(bytes);
@@ -52,6 +55,14 @@ async function verify(mode) {
     const refused = await values.nested([], {tag:'empty'}, {tag:'err',val:-9223372036854775808n});
     assert(refused[1].tag === 'empty' && refused[2].val === -9223372036854775808n, mode + ' empty and error data cases');
     values.reference.release();
+    const files = await getFiles(connection, {orb:'files', key:'main'});
+    let offset = 0;
+    for await (const chunk of await files.readFile(262144, null, null)) {
+      assert(chunk.length <= 65527 && chunk.every((byte, index) => byte === (offset + index) % 251), 'binary RPC chunk');
+      offset += chunk.length;
+    }
+    assert(offset === 262144, 'binary RPC EOF');
+    files.reference.release();
     const decoder = await codec.newDecoder(9007199254740993n);
     assert(await decoder.push(2n) === 9007199254740995n, mode + ' exact synchronous call');
     assert(await codec.consume(await codec.open(7n)) === 7n, mode + ' ownership transfer');
@@ -121,6 +132,11 @@ try {
     import.meta.url,
   ).pathname;
   await client({ wit, world: "provider", out: directory });
+  const streamWit = new URL(
+    "../../../crates/tembra/tests/support/rpc-streams/streams.wit",
+    import.meta.url,
+  ).pathname;
+  await client({ wit: streamWit, world: "provider", out: directory });
   await writeFile(
     path.join(directory, "package.json"),
     JSON.stringify({ name: "tembra-rpc-browser-check", type: "module" }),
@@ -171,25 +187,11 @@ try {
         processes.push(child);
         const stderr = new Response(child.stderr).text();
         const task = (async () => {
-          const reader = child.stdout.getReader();
-          let pending = new Uint8Array();
           try {
-            for (;;) {
-              const chunk = await reader.read();
-              if (chunk.done) break;
-              const bytes = new Uint8Array(pending.length + chunk.value.length);
-              bytes.set(pending);
-              bytes.set(chunk.value, pending.length);
-              let start = 0;
-              for (let index = 0; index < bytes.length; index++) {
-                if (bytes[index] !== 10) continue;
-                if (socket.readyState === 1) socket.send(bytes.slice(start, index));
-                start = index + 1;
-              }
-              pending = bytes.slice(start);
-            }
+            await readFrames(child.stdout, (frame) => {
+              if (socket.readyState === 1) socket.send(frame);
+            });
           } finally {
-            reader.releaseLock();
             socket.close();
           }
           const status = await child.exited;
@@ -210,8 +212,8 @@ try {
           socket.close();
           return;
         }
+        child.stdin.write(frameHeader(bytes));
         child.stdin.write(bytes);
-        child.stdin.write("\n");
         void Promise.resolve(child.stdin.flush()).catch(() => socket.close());
       },
       close(socket) {
@@ -222,7 +224,7 @@ try {
   await checkPage(server.url.href, "TEMBRA_RPC");
   await Promise.all(settled);
   console.log(
-    "Generated browser RPC clients passed against native and compiled Rust-hosted providers",
+    "Generated browser RPC clients passed against native and compiled Rust-hosted providers and read binary stream frames",
   );
 } finally {
   server?.stop(true);

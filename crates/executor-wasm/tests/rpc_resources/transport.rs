@@ -14,8 +14,9 @@ pub(super) fn run(
     let writer = std::thread::spawn(move || -> io::Result<()> {
         let mut stdout = io::stdout().lock();
         for bytes in received {
+            let length = u32::try_from(bytes.len()).expect("test frame size");
+            stdout.write_all(&length.to_le_bytes())?;
             stdout.write_all(&bytes)?;
-            stdout.write_all(b"\n")?;
             stdout.flush()?;
         }
         Ok(())
@@ -27,21 +28,16 @@ pub(super) fn run(
     });
     let (mut send, mut receive) = mpsc::channel(8);
     let reader = std::thread::spawn(move || {
-        use std::io::Read;
         let mut input = io::stdin().lock();
-        loop {
-            let mut frame = Vec::new();
-            match (&mut input).take(65_538).read_until(b'\n', &mut frame) {
-                Ok(0) => break,
-                Ok(_) => {
-                    if frame.last() == Some(&b'\n') {
-                        frame.pop();
-                    }
-                    if block_on(send.send(frame)).is_err() {
-                        break;
-                    }
-                }
-                Err(_) => break,
+        let mut header = [0; 4];
+        while input.read_exact(&mut header).is_ok() {
+            let length = u32::from_le_bytes(header) as usize;
+            if length > 65_536 {
+                break;
+            }
+            let mut frame = vec![0; length];
+            if input.read_exact(&mut frame).is_err() || block_on(send.send(frame)).is_err() {
+                break;
             }
         }
     });

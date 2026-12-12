@@ -138,6 +138,9 @@ impl<'a> Types<'a> {
                 .get(&target(contract, *id))
                 .cloned()
                 .ok_or_else(|| self.unsupported("a foreign owned resource"))?,
+            Kind::Stream(_) if contract.byte_stream(Ty::Ref(id)) => {
+                "AsyncIterableIterator<Uint8Array>".into()
+            }
             Kind::Borrow(_) => return Err(self.unsupported("an explicit resource borrow")),
             Kind::List(ty) => {
                 let item = self.render(*ty)?;

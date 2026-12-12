@@ -16,6 +16,8 @@ use types::Types;
 
 const OWN_TYPES: &[&str] = &[
     "AcquisitionOptions",
+    "AsyncIterableIterator",
+    "Uint8Array",
     "Context",
     "DynamicReference",
     "Promise",

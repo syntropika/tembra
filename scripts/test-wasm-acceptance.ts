@@ -242,6 +242,7 @@ for (const suite of selected) {
     );
   } else if (suite === "sdk") {
     run(bun, ["run", "--cwd", "packages/ts/sdk", "test"], environment);
+    run("just", ["test-rpc-compiled-streams", streamProducer], environment);
   } else if (suite === "node") {
     run(bun, ["run", "--cwd", "packages/ts/sdk", "test:node"], {
       ...environment,

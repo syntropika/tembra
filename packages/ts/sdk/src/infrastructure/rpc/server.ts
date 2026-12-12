@@ -8,6 +8,7 @@ import type { Host } from "../../host.ts";
 import type { Context } from "../../runtime/context.ts";
 
 import { Channel, errorValue, type Limits, type Transport } from "./channel.ts";
+import { RPC_VERSION } from "./protocol.ts";
 
 /** Trusted infrastructure supplies the principal and authorization policy; peers cannot choose it. */
 export function serve(
@@ -57,15 +58,26 @@ export function serve(
     options,
     (message) => {
       if (message.op === RpcOp.Hello) {
-        if (greeted || message.id !== undefined || message.payload != null) {
+        if (
+          greeted ||
+          message.id !== undefined ||
+          message.payload?.version !== RPC_VERSION ||
+          !Number.isSafeInteger(message.payload?.maxFrame) ||
+          message.payload.maxFrame <= 0
+        ) {
           channel.close(new TembraError(Errors.Invalid.RpcRequest));
           return;
         }
         greeted = true;
+        channel.limitSending(message.payload.maxFrame);
         void channel
           .send({
             event: RpcEvent.Ready,
-            payload: { maxPending: channel.maxPending, maxFrame: channel.maxFrame },
+            payload: {
+              version: RPC_VERSION,
+              maxPending: channel.maxPending,
+              maxFrame: channel.maxFrame,
+            },
           })
           .catch((error) => channel.close(error));
         return;
