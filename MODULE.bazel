@@ -96,6 +96,22 @@ crate.from_cargo(
 )
 use_repo(crate, "node_crates")
 
+# ring needs Clang on Windows Arm64. clang-cl accepts the installed MSVC SDK flags.
+crate.annotation(
+    crate = "ring",
+    patch_args = ["-p1"],
+    patches = ["//build/bazel:ring-clang-cl.patch"],
+    repositories = ["node_crates"],
+    version = "0.17.14",
+)
+crate.annotation_select(
+    build_script_env = {"CC": "clang-cl"},
+    crate = "ring",
+    repositories = ["node_crates"],
+    triples = ["aarch64-pc-windows-msvc"],
+    version = "0.17.14",
+)
+
 single_version_override(
     module_name = "rules_rs",
     patch_strip = 1,
