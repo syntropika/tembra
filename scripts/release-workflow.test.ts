@@ -57,12 +57,22 @@ test("acceptance exercises the interpreter that the release ships", () => {
   const checks = quality.jobs.acceptance!;
   const jobs = checks.strategy!.matrix.include.map(({ suites }) => suites.split(" "));
   expect(jobs).toEqual([["native"], ["sdk", "node", "browser", "example", "package"]]);
-  expect(checks.needs).toBe("acceptance-build");
+  expect(checks.needs).toEqual(["acceptance-build", "bazel"]);
   const download = checks.steps!.findIndex((step) => step.with?.name === "orb-acceptance-inputs");
   expect(checks.steps![download]?.uses).toStartWith("actions/download-artifact@");
+  const executor = checks.steps!.findIndex(
+    (step) => step.with?.name === "orb-acceptance-executor-tests",
+  );
+  expect(checks.steps![executor]?.uses).toStartWith("actions/download-artifact@");
+  expect(
+    quality.jobs.bazel?.steps?.find((step) => step.with?.name === "orb-acceptance-executor-tests")
+      ?.uses,
+  ).toStartWith("actions/upload-artifact@");
   const accept = checks.steps!.findIndex((step) => step.run?.includes("just test-wasm-acceptance"));
   expect(accept).toBeGreaterThan(download);
+  expect(accept).toBeGreaterThan(executor);
   expect(checks.steps![accept]!.run).toContain('--fixtures "$inputs/fixtures"');
+  expect(checks.steps![accept]!.run).toContain('--executor-tests "$RUNNER_TEMP/executor-tests"');
   expect(checks.steps![accept]!.run).toContain("suites=(native-core)");
   expect(checks.steps![accept]!.run).toContain("suites+=(native-streams)");
   const mobile = checks.steps!.find((step) => step.run?.includes("just test-mobile-wasm"));

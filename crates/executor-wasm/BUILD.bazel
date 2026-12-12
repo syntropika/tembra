@@ -8,7 +8,6 @@ tembra_rust_library(
     crate_data(),
     all_crate_deps,
     build_script_srcs = CODEGEN_SOURCES,
-    cargo_tests = ["orb_macro_runtime"],
     extra_test_data = [
         "//crates/contracts:package_files",
         "//crates/orb-macro:macro_test_wit",
@@ -18,6 +17,7 @@ tembra_rust_library(
         "//packages/ts/sdk:executor_fixtures",
     ],
     test_compile_data = {
+        "orb_macro_runtime": ["//crates/orb-macro:runtime_fixture_wit"],
         "streams": ["//crates/tembra:rpc_stream_fixtures"],
         "unit_test": CODEGEN_SOURCES,
     },

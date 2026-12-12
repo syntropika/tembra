@@ -110,8 +110,9 @@ start from `main`. Later commits restore that pull request archive and Bazel reb
 inputs. The [cleanup workflow](.github/workflows/bazel-cache-cleanup.yml) removes the Bazel entries
 for that pull request after merge.
 
-The tests run in the same job and reuse the library build outputs and disk cache. The archives
-use the repository cache quota. Bazel uses the process wrapper sandbox on the hosted image.
+The tests run in the same job and reuse the library build outputs and disk cache. The cache also
+includes the grouped executor integration test executable, which CI passes to both acceptance jobs.
+The archives use the repository cache quota. Bazel uses the process wrapper sandbox on the hosted image.
 
 The [Bazel Node workflow](.github/workflows/bazel-node.yml) builds the x64 and Arm64 Node addons
 on native macOS and Windows runners. Each job loads its packaged addon with Node and constructs a
@@ -123,6 +124,18 @@ toolchain and Git Bash.
 The Node jobs restore GitHub action caches by platform, architecture and Bazel toolchain. Each
 pull request saves its own archive under its merge ref and can seed it from the matching `main`
 archive. Cleanup waits for each platform's cache writer and deletes the PR archives after merge.
+
+The pinned MSVC toolchain can cross-compile Windows Node addons from Linux. Accept the Visual
+Studio Build Tools and Windows SDK licenses before running the build.
+
+```sh
+BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA=1 BAZEL_WINDOWS_SDK_EULA=1 \
+  node packages/ts/engine-node/build.ts --bazel --windows-target=x64
+```
+
+Use `--windows-target=arm64` for Windows on Arm. Both builds use the local Bazel disk cache and
+write their respective `tembra-win32-*.node` files in `packages/ts/engine-node/dist`. Load the addon
+with Node on Windows to verify it on the target architecture.
 
 ## Isolated orbs
 
@@ -201,6 +214,10 @@ override engines, `bun run test:browser`, the [Wasm orb example](examples/wasm-o
 packed consumers in Node, Bun and Chrome, including a clean NodeNext typecheck. The SDK suite
 also uses the built stream producer for compiled byte stream RPC conformance. The probe verifies
 component quarantine, physical WASI settlement, filesystem grants and calls with a one-thread libuv pool.
+
+CI passes the Bazel-built executor test executable via `--executor-tests`. The integration cases
+run with the same fixture paths and include cases marked ignored outside acceptance. Tests of Cargo
+behavior still invoke Cargo. Cargo also runs the executor unit suite with the default feature set.
 Repeat `--suite native|sdk|node|browser|example|package` to run a subset. Tembra CI builds the
 engines, SDK and Orb fixtures once. Parallel acceptance jobs download those outputs. One runs the
 native Rust unit and integration tests. The other runs SDK, Node, Chrome, packaged consumers,

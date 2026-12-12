@@ -29,3 +29,9 @@ filegroup(
     srcs = glob(["test-wit/**/*.wit"]),
     visibility = ["//crates/executor-wasm:__pkg__"],
 )
+
+filegroup(
+    name = "runtime_fixture_wit",
+    srcs = glob(["runtime-fixture/admission/**/*.wit", "runtime-fixture/consumed/**/*.wit"]),
+    visibility = ["//crates/executor-wasm:__pkg__"],
+)

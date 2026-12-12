@@ -4,7 +4,7 @@ interface CargoTarget {
   test: boolean;
 }
 
-const sourceStreams = ["source_stream_imports", "source_streams"];
+export const sourceStreams = ["source_stream_imports", "source_streams"];
 
 /** Partition the executor's test targets while keeping unit tests in the core group. */
 export function nativeTargets(

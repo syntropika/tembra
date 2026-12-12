@@ -58,6 +58,8 @@ mod test_orb_macro_imports;
 mod test_orb_macro_native;
 #[path = "../orb_macro_parity.rs"]
 mod test_orb_macro_parity;
+#[path = "../orb_macro_runtime.rs"]
+mod test_orb_macro_runtime;
 #[path = "../reload.rs"]
 mod test_reload;
 #[path = "../resources.rs"]

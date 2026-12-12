@@ -2,6 +2,8 @@
 // The packaged interpreter must already exist; see DEVELOP.md#isolated-orbs.
 import { spawnSync } from "node:child_process";
 import {
+  accessSync,
+  constants,
   cpSync,
   existsSync,
   mkdirSync,
@@ -12,14 +14,14 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { nativeTargets } from "./acceptance-native-targets.ts";
+import { nativeTargets, sourceStreams } from "./acceptance-native-targets.ts";
 import { stagePackage } from "./release/npm.ts";
 
 const suites = ["native", "sdk", "node", "browser", "example", "package"];
 const nativeGroups = ["native-core", "native-streams"] as const;
 const usage =
   "Usage: bun scripts/test-wasm-acceptance.ts --out <directory> --provider <component.wasm> " +
-  `--probe <component.wasm> --consumer <component.wasm> --keyed-router <component.wasm> --contributor <component.wasm> --http-client <component.wasm> --sockets <component.wasm> --system <component.wasm> --filesystem <component.wasm> --http-handler <component.wasm> --http-proxy <component.wasm> --resource-provider <component.wasm> --resource-consumer <component.wasm> --stream-producer <component.wasm> --stream-consumer <component.wasm> [--fixtures <directory>] [--suite <${[...suites, ...nativeGroups].join("|")}>]...`;
+  `--probe <component.wasm> --consumer <component.wasm> --keyed-router <component.wasm> --contributor <component.wasm> --http-client <component.wasm> --sockets <component.wasm> --system <component.wasm> --filesystem <component.wasm> --http-handler <component.wasm> --http-proxy <component.wasm> --resource-provider <component.wasm> --resource-consumer <component.wasm> --stream-producer <component.wasm> --stream-consumer <component.wasm> [--fixtures <directory>] [--executor-tests <executable>] [--suite <${[...suites, ...nativeGroups].join("|")}>]...`;
 const { values } = parseArgs({
   options: {
     out: { type: "string" },
@@ -39,6 +41,7 @@ const { values } = parseArgs({
     "stream-producer": { type: "string" },
     "stream-consumer": { type: "string" },
     fixtures: { type: "string" },
+    "executor-tests": { type: "string" },
     suite: { type: "string", multiple: true },
   },
 });
@@ -66,6 +69,8 @@ for (const name of selected)
   if (![...suites, ...nativeGroups].includes(name)) throw new Error(usage);
 
 const root = path.resolve(import.meta.dir, "..");
+const executorTests = values["executor-tests"] && path.resolve(values["executor-tests"]);
+if (executorTests) accessSync(executorTests, constants.X_OK);
 const out = path.resolve(values.out);
 const relative = path.relative(out, root);
 // The runner replaces its own subdirectories, so the output cannot contain the checkout.
@@ -209,12 +214,33 @@ const environment = {
   TEMBRA_WASM_SOURCE_HANDLER: path.join(fixtures, "ingress-carrier.wasm"),
 };
 
-/** Run Cargo's native tests with the same settings for the full suite and the CI groups. */
+/** Execute the native acceptance cases with their real fixture paths. */
 function testExecutor(
   suite: "native" | "native-core" | "native-streams",
   scope: Record<string, string>,
 ) {
+  for (const [name, file] of Object.entries(scope))
+    if (!existsSync(file)) throw new Error(`Missing acceptance input ${name}: ${file}`);
+
   const packageName = "tembra-executor-wasm";
+  if (executorTests) {
+    const streamModules = sourceStreams.map((name) => `test_${name}::`);
+    const filters =
+      suite === "native-streams"
+        ? streamModules
+        : suite === "native-core"
+          ? streamModules.flatMap((name) => ["--skip", name])
+          : [];
+    run(executorTests, ["--include-ignored", ...filters], scope);
+    // The Cargo unit suite also checks the build without the embedded interpreter feature.
+    if (suite !== "native-streams")
+      run(
+        "cargo",
+        ["test", "--locked", "-p", packageName, "--lib", "--", "--include-ignored"],
+        scope,
+      );
+    return;
+  }
   let targets = ["--tests"];
   if (suite !== "native") {
     const metadata = JSON.parse(

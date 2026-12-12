@@ -124,6 +124,8 @@ jobs:
     name: Core · Native Rust tests (Bazel)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    outputs:
+      executor-tests: ${{ steps.executor-tests.outputs.available }}
     concurrency:
       group: bazel-pr-cache-${{ github.event.pull_request.number || github.run_id }}
       cancel-in-progress: false
@@ -147,11 +149,17 @@ jobs:
           main_key="$main_prefix$(date -u +%G-W%V)"
           cache_dir=.cache/tembra/bazel/actions
           prefix=$main_prefix
+          snapshot=libraries
+          if [ -f scripts/test-wasm-acceptance.ts ] && grep -Fq '"executor-tests"' scripts/test-wasm-acceptance.ts; then
+            snapshot=libraries-executor
+            main_key="${main_key}-executor"
+            echo 'executor_tests=true' >> "$GITHUB_OUTPUT"
+          fi
           key=$main_key
           if [ -n "$PR_NUMBER" ]; then
             cache_dir=".cache/tembra/bazel/pull/$PR_NUMBER/actions"
             prefix="bazel-pr-actions-v1-$PR_NUMBER-$CACHE_PLATFORM-"
-            key="${prefix}libraries"
+            key="${prefix}${snapshot}"
           fi
           printf 'path=~/%s\nkey=%s\nprefix=%s\nmain_key=%s\nmain_prefix=%s\n' \
             "$cache_dir" "$key" "$prefix" "$main_key" "$main_prefix" >> "$GITHUB_OUTPUT"
@@ -177,10 +185,33 @@ jobs:
         run: |
           mkdir -p "$(dirname "$BAZEL_ACTION_CACHE")"
           mv -T -- "$HOME/.cache/tembra/bazel/actions" "$BAZEL_ACTION_CACHE"
-      - name: Build native Rust libraries with Bazel
+      - name: Build native Rust libraries and the executor test executable
         if: steps.bazel-cache-key.outputs.key != ''
-        run: bazelisk build --config=ci --disk_cache="$BAZEL_ACTION_CACHE" //:native_libraries
-      # Save the successful library build before test binaries enter the disk cache.
+        env:
+          EXECUTOR_TESTS: ${{ steps.bazel-cache-key.outputs.executor_tests }}
+        run: |
+          targets=(//:native_libraries)
+          if [ "$EXECUTOR_TESTS" = true ]; then
+            targets+=(//crates/executor-wasm:integration_test)
+          fi
+          bazelisk build --config=ci --disk_cache="$BAZEL_ACTION_CACHE" "${targets[@]}"
+      - name: Prepare the grouped executor test executable for acceptance
+        id: executor-tests
+        if: steps.bazel-cache-key.outputs.executor_tests == 'true'
+        run: |
+          binary="$(bazelisk info bazel-bin)/crates/executor-wasm/integration_test"
+          zstd -q -1 "$binary" -o "$RUNNER_TEMP/executor-tests.zst"
+          echo 'available=true' >> "$GITHUB_OUTPUT"
+      - name: Upload the grouped executor test executable
+        if: steps.executor-tests.outputs.available == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: orb-acceptance-executor-tests
+          path: ${{ runner.temp }}/executor-tests.zst
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      # Save reusable outputs before building the rest of the test executables.
       - name: Check the action cache size
         id: bazel-cache-size
         if: (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && steps.bazel-cache-key.outputs.key != '' && steps.bazel-cache.outputs.cache-hit != 'true'
@@ -192,7 +223,7 @@ jobs:
           if [ "$bytes" -le 2147483648 ]; then
             echo 'bounded=true' >> "$GITHUB_OUTPUT"
           fi
-      - name: Save Bazel library action results
+      - name: Save reusable Bazel action results
         if: steps.bazel-cache-size.outputs.bounded == 'true'
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
@@ -375,7 +406,7 @@ jobs:
 
   acceptance:
     name: Acceptance · ${{ matrix.label }}
-    needs: acceptance-build
+    needs: [acceptance-build, bazel]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -408,6 +439,12 @@ jobs:
         run: |
           tar -xf "$RUNNER_TEMP/orb-acceptance.tar" -C "$RUNNER_TEMP" acceptance-inputs
           tar -xf "$RUNNER_TEMP/orb-acceptance.tar" -C "$GITHUB_WORKSPACE" packages
+      - name: Download the grouped executor test executable
+        if: needs.bazel.outputs.executor-tests == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: orb-acceptance-executor-tests
+          path: ${{ runner.temp }}
       - name: Check Chrome is available
         if: matrix.suites != 'native'
         run: google-chrome --version
@@ -416,9 +453,15 @@ jobs:
         env:
           SUITES: ${{ matrix.suites }}
           SPLIT_NATIVE: ${{ hashFiles('scripts/acceptance-native-targets.ts') != '' }}
+          EXECUTOR_TESTS: ${{ needs.bazel.outputs.executor-tests }}
         run: |
           inputs="$RUNNER_TEMP/acceptance-inputs"
           args=(--out "$RUNNER_TEMP/acceptance" --fixtures "$inputs/fixtures")
+          if [ "$EXECUTOR_TESTS" = true ]; then
+            zstd -q -d "$RUNNER_TEMP/executor-tests.zst" -o "$RUNNER_TEMP/executor-tests"
+            chmod u+x "$RUNNER_TEMP/executor-tests"
+            args+=(--executor-tests "$RUNNER_TEMP/executor-tests")
+          fi
           for component in "$inputs/components/"*.wasm; do
             name=${component##*/}
             args+=("--${name%.wasm}" "$component")

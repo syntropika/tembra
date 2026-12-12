@@ -207,7 +207,6 @@ test("Bazel integration suites register every test source they replace", () => {
     cwd: fileURLToPath(crates),
   });
   const cargoOnly: Record<string, string[]> = {
-    "executor-wasm": ["orb_macro_runtime.rs"],
     "orb-macro/native-fixture": ["flags.rs"],
   };
   for (const file of paths) {
