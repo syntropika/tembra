@@ -39,6 +39,13 @@ def tembra_node_library(cargo, build_script_srcs = [], addon = False):
         "edition": cargo["edition"],
         "tags": ["manual"],
     }
+    library_options = {}
+    if addon:
+        # Node loads the copied Linux addon outside the Bazel runfiles tree.
+        library_options["cc_runtime_linkage"] = select({
+            "@platforms//os:linux": "static",
+            "//conditions:default": "dynamic",
+        })
     build_deps = []
     if build_script_srcs or addon:
         cargo_build_script(
@@ -65,7 +72,7 @@ def tembra_node_library(cargo, build_script_srcs = [], addon = False):
         lint_config = cargo.get("lint_config"),
         rustc_env = {"CARGO_PKG_NAME": cargo["package_name"]},
         visibility = ["//crates:__subpackages__"],
-        **common
+        **(common | library_options)
     )
 
 def tembra_rust_library(
