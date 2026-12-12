@@ -232,6 +232,12 @@ The native jobs reuse the executor binaries. Two jobs split the core integration
 the first runs the unit tests. Source streams, SDK and packaged consumers, and Node, Chrome and
 mobile run in parallel. Use `--suite native-core` or `--suite native-streams` to run either native
 group locally.
+
+The Bazel job also qualifies both feature configurations of the native Orb fixture and builds
+the RPC host for the SDK and Chrome jobs. Cargo checks isolated fixture flag resolution in the
+configuration job. The native and Wasm build job compares the embedded stream adapter with a
+fresh compilation. Both HTTP handler fixtures use a shared Cargo target directory and are
+packaged as separate components.
 Incoming HTTP acceptance requires both the handler-only
 and outgoing-proxy fixtures through `--http-handler` and `--http-proxy`. Use `--suite native` to run the Rust tests with the same complete artifact set.
 

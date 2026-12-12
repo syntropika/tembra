@@ -85,7 +85,8 @@ def tembra_rust_library(
         extra_compile_data = [],
         extra_test_data = [],
         unit_test_data = [],
-        test_compile_data = {}):
+        test_compile_data = {},
+        test_feature_variants = {}):
     """Build a package and run the tests that can use declared inputs."""
     name = native.package_name().split("/")[-1]
     srcs = native.glob(["src/**/*.rs"])
@@ -122,19 +123,17 @@ def tembra_rust_library(
         build_deps = [":build_script"]
 
     library = rust_proc_macro if proc_macro else rust_library
-    library(
-        name = name,
-        crate_name = cargo["crate_name"],
-        crate_root = "src/lib.rs",
-        srcs = srcs,
-        deps = _deps(cargo, "deps") + build_deps,
-        aliases = _aliases(cargo, "deps"),
-        compile_data = package_files,
-        lint_config = cargo.get("lint_config"),
-        rustc_env = rustc_env,
-        visibility = ["//visibility:public"],
-        **common
-    )
+    library_attrs = common | {
+        "crate_name": cargo["crate_name"],
+        "crate_root": "src/lib.rs",
+        "srcs": srcs,
+        "deps": _deps(cargo, "deps") + build_deps,
+        "aliases": _aliases(cargo, "deps"),
+        "compile_data": package_files,
+        "lint_config": cargo.get("lint_config"),
+        "rustc_env": rustc_env,
+    }
+    library(name = name, visibility = ["//visibility:public"], **library_attrs)
 
     test_data = package_files + native.glob([
         "test-wit/**/*.wit",
@@ -144,16 +143,15 @@ def tembra_rust_library(
         "tests/**/*.wasm",
         "tests/**/*.wit",
     ], allow_empty = True) + extra_test_data
-    rust_test(
-        name = "unit_test",
-        crate = ":" + name,
-        deps = all_crate_deps(normal_dev = True),
-        aliases = _aliases(cargo, "deps", "dev_deps"),
-        compile_data = test_data + unit_test_data + test_compile_data.get("unit_test", []),
-        data = test_data + unit_test_data,
-        rustc_env = test_rustc_env,
-        timeout = "long",
-    )
+    unit_attrs = {
+        "deps": all_crate_deps(normal_dev = True),
+        "aliases": _aliases(cargo, "deps", "dev_deps"),
+        "compile_data": test_data + unit_test_data + test_compile_data.get("unit_test", []),
+        "data": test_data + unit_test_data,
+        "rustc_env": test_rustc_env,
+        "timeout": "long",
+    }
+    rust_test(name = "unit_test", crate = ":" + name, **unit_attrs)
     if doctests:
         rust_doc_test(
             name = "doc_test",
@@ -181,17 +179,27 @@ def tembra_rust_library(
         "timeout": "long",
     }
     if grouped:
-        rust_test(
-            name = "integration_test",
-            crate_root = integration_root,
-            srcs = [integration_root] + integration_sources + support,
-            compile_data = test_data + [
+        grouped_attrs = integration_attrs | {
+            "crate_root": integration_root,
+            "srcs": [integration_root] + integration_sources + support,
+            "compile_data": test_data + [
                 item
                 for source in integration_sources
                 for item in test_compile_data.get(source.removeprefix("tests/").removesuffix(".rs"), [])
             ],
-            **integration_attrs
-        )
+        }
+        rust_test(name = "integration_test", **grouped_attrs)
+        for variant, features in test_feature_variants.items():
+            variant_library = name + "_" + variant
+            library(name = variant_library, **(library_attrs | {"crate_features": features}))
+            rust_test(name = "unit_" + variant + "_test", crate = ":" + variant_library, **unit_attrs)
+            rust_test(
+                name = "integration_" + variant + "_test",
+                **(grouped_attrs | {
+                    "crate_features": features,
+                    "deps": [":" + variant_library] + all_crate_deps(normal = True, normal_dev = True) + build_deps,
+                })
+            )
     for source in integration_sources:
         test = source.removeprefix("tests/").removesuffix(".rs")
         rust_test(

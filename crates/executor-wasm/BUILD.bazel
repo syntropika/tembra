@@ -1,5 +1,6 @@
 load("@crates//tembra-executor-wasm:data.bzl", "all_crate_deps", "crate_data")
 load("@node_crates//tembra-executor-wasm:data.bzl", node_crate_data = "crate_data")
+load("@rules_rust//rust:defs.bzl", "rust_binary")
 load("//build/bazel:rust.bzl", "tembra_node_library", "tembra_rust_library")
 
 CODEGEN_SOURCES = glob(["codegen/**/*.rs"])
@@ -31,6 +32,18 @@ filegroup(
         "tests/wit/probe/**/*.wit",
     ]) + ["tests/support/components.rs"],
     visibility = ["//crates/mobile:__pkg__"],
+)
+
+rust_binary(
+    name = "rpc_resources",
+    srcs = glob(["tests/rpc_resources/*.rs"]),
+    crate_root = "tests/rpc_resources/host.rs",
+    compile_data = ["//crates/tembra:rpc_stream_fixtures"],
+    edition = crate_data()["edition"],
+    rustc_env = {"CARGO_MANIFEST_DIR": "crates/executor-wasm"},
+    tags = ["manual"],
+    deps = [":executor-wasm"] + all_crate_deps(normal = True, normal_dev = True),
+    aliases = {"//crates/runtime": "tembra"},
 )
 
 tembra_node_library(

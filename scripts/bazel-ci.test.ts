@@ -71,6 +71,15 @@ test("pull request commits share a cache path and key scoped to their pull reque
       "key=bazel-pr-actions-v1-31-Linux-X64-pinned-libraries-executor-tests\n",
     );
     expect(executor).toContain("prefix=bazel-pr-actions-v1-31-Linux-X64-pinned-\n");
+    writeFileSync(
+      path.join(directory, "scripts/test-wasm-acceptance.ts"),
+      'const options = ["executor-tests-dir", "rpc-host"];\n',
+    );
+    const shared = select("31", "shared-rpc-commit");
+    expect(shared).toContain("rpc_host=true\n");
+    expect(shared).toContain(
+      "key=bazel-pr-actions-v1-31-Linux-X64-pinned-libraries-executor-tests-rpc\n",
+    );
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -205,9 +214,7 @@ test("the Cargo acceptance cache points at the target directories used by the bu
     const expected = [
       [".", path.join(workspace, "target")],
       ["crates/executor-wasm/rust-provider", path.join(runnerTemp, "provider")],
-      ["crates/executor-wasm/stream-adapter", path.join(runnerTemp, "stream-adapter")],
-      ["crates/executor-wasm/rust-http-handler", path.join(runnerTemp, "http-handler/handler")],
-      ["crates/executor-wasm/rust-http-handler", path.join(runnerTemp, "http-handler/proxy")],
+      ["crates/executor-wasm/rust-http-handler", path.join(runnerTemp, "http-handler/cargo")],
       ["crates/orb-macro/runtime-fixture", path.join(workspace, "target/orb-macro")],
       ["crates/orb-macro/parity-fixture", path.join(workspace, "target/orb-parity")],
     ];

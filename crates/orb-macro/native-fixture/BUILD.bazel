@@ -5,6 +5,7 @@ tembra_rust_library(
     crate_data(),
     all_crate_deps,
     cargo_tests = ["flags"],
+    test_feature_variants = {"default": []},
     extra_compile_data = [
         "//crates/orb-macro:admission_wit",
         "//crates/orb-macro:canonical_fixture_wit",

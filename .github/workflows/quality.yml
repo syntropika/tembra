@@ -116,7 +116,26 @@ jobs:
       - name: Share Cargo build outputs across Orb examples
         if: matrix.recipe == 'test-orb-examples'
         run: echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/target" >> "$GITHUB_ENV"
+      - name: Use the shared Bazel checks in CI
+        if: matrix.recipe == 'check'
+        run: |
+          if grep -Fq '"rpc-host"' scripts/test-wasm-acceptance.ts; then
+            echo 'TEMBRA_CI_SHARED_NATIVE=true' >> "$GITHUB_ENV"
+          fi
       - run: just ${{ matrix.recipe }} ${{ hashFiles('MODULE.bazel') != '' && matrix.rust_tests || '' }}
+      - name: Verify the embedded stream adapter
+        if: matrix.recipe == 'test-orb-both-ways' && hashFiles('crates/executor-wasm/stream-adapter/Cargo.toml') != ''
+        run: |
+          if grep -q '^check-stream-adapter ' justfile; then
+            rustup toolchain install "$(just --evaluate nightly)" --profile minimal --target wasm32-unknown-unknown
+            just check-stream-adapter "$GITHUB_WORKSPACE/target/stream-adapter-ci"
+          fi
+      - name: Verify isolated Cargo fixture feature resolution
+        if: matrix.recipe == 'test-configurations'
+        run: |
+          if grep -Fq '"rpc-host"' scripts/test-wasm-acceptance.ts; then
+            cargo test --locked -p tembra-orb-native-fixture --test flags
+          fi
       # The checkout was clean, so a change is the part's: a modified file or a new file that Git does not ignore.
       - run: just check-clean-tree
 
@@ -126,6 +145,7 @@ jobs:
     timeout-minutes: 45
     outputs:
       executor-tests: ${{ steps.executor-tests.outputs.available }}
+      rpc-host: ${{ steps.bazel-cache-key.outputs.rpc_host }}
     concurrency:
       group: bazel-pr-cache-${{ github.event.pull_request.number || github.run_id }}
       cancel-in-progress: false
@@ -154,6 +174,11 @@ jobs:
             snapshot=libraries-executor-tests
             main_key="${main_key}-executor-tests"
             echo 'executor_tests=true' >> "$GITHUB_OUTPUT"
+          fi
+          if [ -f scripts/test-wasm-acceptance.ts ] && grep -Fq '"rpc-host"' scripts/test-wasm-acceptance.ts; then
+            snapshot="${snapshot}-rpc"
+            main_key="${main_key}-rpc"
+            echo 'rpc_host=true' >> "$GITHUB_OUTPUT"
           fi
           key=$main_key
           if [ -n "$PR_NUMBER" ]; then
@@ -189,10 +214,17 @@ jobs:
         if: steps.bazel-cache-key.outputs.key != ''
         env:
           EXECUTOR_TESTS: ${{ steps.bazel-cache-key.outputs.executor_tests }}
+          RPC_HOST: ${{ steps.bazel-cache-key.outputs.rpc_host }}
         run: |
           targets=(//:native_libraries)
           if [ "$EXECUTOR_TESTS" = true ]; then
             targets+=(//crates/executor-wasm:integration_test //crates/executor-wasm:unit_test)
+          fi
+          if [ "$RPC_HOST" = true ]; then
+            native=//crates/orb-macro/native-fixture
+            targets+=(//crates/executor-wasm:rpc_resources
+              "$native:integration_test" "$native:unit_test"
+              "$native:integration_default_test" "$native:unit_default_test")
           fi
           bazelisk build --config=ci --disk_cache="$BAZEL_ACTION_CACHE" "${targets[@]}"
       - name: Prepare the executor test executables for acceptance
@@ -213,6 +245,18 @@ jobs:
           overwrite: true
           retention-days: 7
           compression-level: 0
+      - name: Prepare the RPC host for acceptance
+        if: steps.bazel-cache-key.outputs.rpc_host == 'true'
+        run: cp "$(bazelisk info bazel-bin)/crates/executor-wasm/rpc_resources" "$RUNNER_TEMP/rpc_resources"
+      - name: Upload the RPC host for acceptance
+        if: steps.bazel-cache-key.outputs.rpc_host == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: orb-acceptance-rpc-host
+          path: ${{ runner.temp }}/rpc_resources
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
       # Save reusable outputs before building the rest of the test executables.
       - name: Check the action cache size
         id: bazel-cache-size
@@ -311,9 +355,7 @@ jobs:
               fi
             }
             target_path crates/executor-wasm/rust-provider "$RUNNER_TEMP/provider"
-            target_path crates/executor-wasm/stream-adapter "$RUNNER_TEMP/stream-adapter"
-            target_path crates/executor-wasm/rust-http-handler "$RUNNER_TEMP/http-handler/handler"
-            target_path crates/executor-wasm/rust-http-handler "$RUNNER_TEMP/http-handler/proxy"
+            target_path crates/executor-wasm/rust-http-handler "$RUNNER_TEMP/http-handler/cargo"
             target_path crates/orb-macro/runtime-fixture "$GITHUB_WORKSPACE/target/orb-macro"
             target_path crates/orb-macro/parity-fixture "$GITHUB_WORKSPACE/target/orb-parity"
             echo 'EOF'
@@ -371,7 +413,6 @@ jobs:
       - name: Package the interpreter shipped by Rust and npm for acceptance
         if: hashFiles('crates/executor-wasm/interpreter.wasm') != ''
         run: just package-embedded-interpreter
-      - run: just check-stream-adapter "$RUNNER_TEMP/stream-adapter"
       - run: just build-provider "$RUNNER_TEMP/provider"
       - run: just build-probe "$RUNNER_TEMP/provider"
       - run: just build-consumer "$RUNNER_TEMP/provider"
@@ -399,6 +440,10 @@ jobs:
           cp -r "$macro/wit-state-contract" "$fixtures/"
           cp "$macro/wasm32-unknown-unknown/release/tembra_orb_macro_async_fixture.wasm" "$fixtures/async.wasm"
           cp "$parity/wasm32-unknown-unknown/release/tembra_orb_parity_fixture.wasm" "$fixtures/parity.wasm"
+          if grep -Fq '"rpc-host"' scripts/test-wasm-acceptance.ts; then
+            just build-rpc-shapes "$macro"
+            cp "$macro/wasm32-unknown-unknown/release/tembra_wasm_resource_provider.wasm" "$fixtures/rpc-shapes.wasm"
+          fi
       - name: Package the compiled Orb components and engines
         shell: bash
         run: |
@@ -549,6 +594,12 @@ jobs:
         with:
           name: orb-acceptance-executor-tests
           path: ${{ runner.temp }}
+      - name: Download the shared RPC host
+        if: needs.bazel.outputs.rpc-host == 'true' && (contains(matrix.suites, 'sdk') || contains(matrix.suites, 'browser'))
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: orb-acceptance-rpc-host
+          path: ${{ runner.temp }}/rpc-host
       - name: Check Chrome is available
         if: contains(matrix.suites, 'browser') || contains(matrix.suites, 'package')
         run: google-chrome --version
@@ -560,6 +611,7 @@ jobs:
           SPLIT_NATIVE: ${{ hashFiles('scripts/acceptance-native-targets.ts') != '' }}
           SHARD_NATIVE: ${{ hashFiles('scripts/acceptance-shards.ts') != '' }}
           EXECUTOR_TESTS: ${{ needs.bazel.outputs.executor-tests == 'true' && startsWith(matrix.suites, 'native') }}
+          RPC_HOST: ${{ needs.bazel.outputs.rpc-host == 'true' && (contains(matrix.suites, 'sdk') || contains(matrix.suites, 'browser')) }}
         run: |
           inputs="$RUNNER_TEMP/acceptance-inputs"
           args=(--out "$RUNNER_TEMP/acceptance" --fixtures "$inputs/fixtures")
@@ -567,6 +619,10 @@ jobs:
             mkdir -p "$RUNNER_TEMP/executor-tests"
             tar --zstd -xf "$RUNNER_TEMP/executor-tests.tar.zst" -C "$RUNNER_TEMP/executor-tests"
             args+=(--executor-tests-dir "$RUNNER_TEMP/executor-tests")
+          fi
+          if [ "$RPC_HOST" = true ]; then
+            chmod +x "$RUNNER_TEMP/rpc-host/rpc_resources"
+            args+=(--rpc-host "$RUNNER_TEMP/rpc-host/rpc_resources" --native-fixtures "$inputs/native")
           fi
           if [ "$SUITES" = native ]; then
             # A release can qualify a source commit that predates native partitioning.

@@ -51,6 +51,13 @@ test("acceptance exercises the interpreter that the release ships", () => {
   expect(build).toBeGreaterThanOrEqual(0);
   expect(packaged).toBeGreaterThan(build);
   expect(upload).toBeGreaterThan(packaged);
+  expect(steps.some((step) => step.run?.includes("just check-stream-adapter"))).toBe(false);
+  expect(quality.jobs.part!.steps).toContainEqual(
+    expect.objectContaining({
+      if: expect.stringContaining("matrix.recipe == 'test-orb-both-ways'"),
+      run: expect.stringContaining("just check-stream-adapter"),
+    }),
+  );
   const fixtures = quality.jobs["acceptance-fixtures"]!;
   expect(fixtures.needs).toEqual(["acceptance-build", "acceptance-node"]);
   const buildFixtures = fixtures.steps!.findIndex((step) =>
@@ -100,6 +107,7 @@ test("acceptance exercises the interpreter that the release ships", () => {
   );
   expect(checks.steps![accept]!.run).toContain("SUITES=native-core");
   expect(checks.steps![accept]!.run).toContain('--integration-shard "$SHARD"');
+  expect(checks.steps![accept]!.run).toContain('--rpc-host "$RUNNER_TEMP/rpc-host/rpc_resources"');
   const mobile = checks.steps!.find((step) => step.run?.includes("just test-mobile-wasm"));
   expect(mobile?.if).toBe("matrix.mobile");
 });
