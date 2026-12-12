@@ -202,8 +202,10 @@ packed consumers in Node, Bun and Chrome, including a clean NodeNext typecheck. 
 also uses the built stream producer for compiled byte stream RPC conformance. The probe verifies
 component quarantine, physical WASI settlement, filesystem grants and calls with a one-thread libuv pool.
 Repeat `--suite native|sdk|node|browser|example|package` to run a subset. Tembra CI builds the
-engines, SDK and Orb fixtures once. Parallel acceptance jobs download those outputs and run the
-native Rust suite and the SDK, Node, Chrome, packaged consumer and portable mobile checks.
+engines, SDK and Orb fixtures once. Parallel acceptance jobs download those outputs. One runs the
+native Rust unit and integration tests. The other runs SDK, Node, Chrome, packaged consumers,
+portable mobile and the native source stream tests. Use `--suite native-core` or
+`--suite native-streams` to run either group of native tests locally.
 Incoming HTTP acceptance requires both the handler-only
 and outgoing-proxy fixtures through `--http-handler` and `--http-proxy`. Use `--suite native` to run the Rust tests with the same complete artifact set.
 

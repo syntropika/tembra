@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { nativeTargets } from "./acceptance-native-targets.ts";
 import { interpreterFingerprint, readEmbeddedInterpreter } from "./embedded-interpreter.ts";
 import { checkArtifacts } from "./release/npm.ts";
 import { nodePlatforms } from "./release/metadata.ts";
@@ -62,8 +63,33 @@ test("acceptance exercises the interpreter that the release ships", () => {
   const accept = checks.steps!.findIndex((step) => step.run?.includes("just test-wasm-acceptance"));
   expect(accept).toBeGreaterThan(download);
   expect(checks.steps![accept]!.run).toContain('--fixtures "$inputs/fixtures"');
+  expect(checks.steps![accept]!.run).toContain("suites=(native-core)");
+  expect(checks.steps![accept]!.run).toContain("suites+=(native-streams)");
   const mobile = checks.steps!.find((step) => step.run?.includes("just test-mobile-wasm"));
   expect(mobile?.if).toBe("matrix.suites != 'native'");
+});
+
+test("the native acceptance groups cover test targets once and include unit tests", () => {
+  const targets = [
+    { name: "tembra_executor_wasm", kind: ["lib"], test: true },
+    { name: "orb_macro_runtime", kind: ["test"], test: true },
+    { name: "source_stream_imports", kind: ["test"], test: true },
+    { name: "source_streams", kind: ["test"], test: true },
+    { name: "rpc_resources", kind: ["example"], test: false },
+  ];
+  expect(nativeTargets(targets, "native-core")).toEqual(["--lib", "--test", "orb_macro_runtime"]);
+  expect(nativeTargets(targets, "native-streams")).toEqual([
+    "--test",
+    "source_stream_imports",
+    "--test",
+    "source_streams",
+  ]);
+  expect(() =>
+    nativeTargets(
+      targets.filter(({ name }) => name !== "source_streams"),
+      "native-core",
+    ),
+  ).toThrow("Missing native stream test target: source_streams");
 });
 
 test("bundled interpreter verification rejects changed sources and bytes", () => {

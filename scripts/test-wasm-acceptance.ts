@@ -12,12 +12,14 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { nativeTargets } from "./acceptance-native-targets.ts";
 import { stagePackage } from "./release/npm.ts";
 
 const suites = ["native", "sdk", "node", "browser", "example", "package"];
+const nativeGroups = ["native-core", "native-streams"] as const;
 const usage =
   "Usage: bun scripts/test-wasm-acceptance.ts --out <directory> --provider <component.wasm> " +
-  `--probe <component.wasm> --consumer <component.wasm> --keyed-router <component.wasm> --contributor <component.wasm> --http-client <component.wasm> --sockets <component.wasm> --system <component.wasm> --filesystem <component.wasm> --http-handler <component.wasm> --http-proxy <component.wasm> --resource-provider <component.wasm> --resource-consumer <component.wasm> --stream-producer <component.wasm> --stream-consumer <component.wasm> [--fixtures <directory>] [--suite <${suites.join("|")}>]...`;
+  `--probe <component.wasm> --consumer <component.wasm> --keyed-router <component.wasm> --contributor <component.wasm> --http-client <component.wasm> --sockets <component.wasm> --system <component.wasm> --filesystem <component.wasm> --http-handler <component.wasm> --http-proxy <component.wasm> --resource-provider <component.wasm> --resource-consumer <component.wasm> --stream-producer <component.wasm> --stream-consumer <component.wasm> [--fixtures <directory>] [--suite <${[...suites, ...nativeGroups].join("|")}>]...`;
 const { values } = parseArgs({
   options: {
     out: { type: "string" },
@@ -60,7 +62,8 @@ if (
 )
   throw new Error(usage);
 const selected = values.suite ?? suites;
-for (const name of selected) if (!suites.includes(name)) throw new Error(usage);
+for (const name of selected)
+  if (![...suites, ...nativeGroups].includes(name)) throw new Error(usage);
 
 const root = path.resolve(import.meta.dir, "..");
 const out = path.resolve(values.out);
@@ -205,10 +208,37 @@ const environment = {
   TEMBRA_WASM_STREAM_CONSUMER: streamConsumer,
   TEMBRA_WASM_SOURCE_HANDLER: path.join(fixtures, "ingress-carrier.wasm"),
 };
+
+/** Run Cargo's native tests with the same settings for the full suite and the CI groups. */
+function testExecutor(
+  suite: "native" | "native-core" | "native-streams",
+  scope: Record<string, string>,
+) {
+  const packageName = "tembra-executor-wasm";
+  let targets = ["--tests"];
+  if (suite !== "native") {
+    const metadata = JSON.parse(
+      run("cargo", ["metadata", "--locked", "--no-deps", "--format-version", "1"], {}, true),
+    ) as {
+      packages: { name: string; targets: Parameters<typeof nativeTargets>[0] }[];
+    };
+    const executor = metadata.packages.find(({ name }) => name === packageName);
+    if (!executor) throw new Error(`Cargo metadata is missing ${packageName}`);
+    targets = nativeTargets(executor.targets, suite);
+  }
+  run(
+    "cargo",
+    ["test", "--locked", "-p", packageName, ...targets, "--", "--include-ignored"],
+    scope,
+  );
+}
+
 const timings: string[] = [];
 for (const suite of selected) {
   const started = performance.now();
-  if (suite === "native") {
+  if (suite === "native-streams") {
+    testExecutor(suite, environment);
+  } else if (suite === "native" || suite === "native-core") {
     const macro = path.resolve(root, process.env.CARGO_TARGET_DIR ?? "target", "orb-macro");
     run("just", ["build-orb-macro", macro]);
     run("just", ["build-import-resources", macro]);
@@ -216,30 +246,26 @@ for (const suite of selected) {
     const parity = path.resolve(root, process.env.CARGO_TARGET_DIR ?? "target", "orb-parity");
     run("just", ["build-orb-parity", parity]);
     // Acceptance runs both self-contained components and tests requiring these real artifacts.
-    run(
-      "cargo",
-      ["test", "--locked", "-p", "tembra-executor-wasm", "--tests", "--", "--include-ignored"],
-      {
-        ...environment,
-        TEMBRA_WASM_ORB_WIT_STATE: path.join(macro, "wit-state.wasm"),
-        TEMBRA_WASM_CODEC_PROVIDER: path.join(macro, "codec-provider.wasm"),
-        TEMBRA_WASM_CODEC_CONSUMER: path.join(macro, "codec-consumer.wasm"),
-        TEMBRA_WASM_IMPORT_PROVIDER: path.join(macro, "import-provider.wasm"),
-        TEMBRA_WASM_IMPORT_CONSUMER: path.join(macro, "import-consumer.wasm"),
-        TEMBRA_WASM_PACKET_READER: path.join(macro, "packet-reader.wasm"),
-        TEMBRA_WASM_ORB_MACRO_ASYNC: path.join(
-          macro,
-          "wasm32-unknown-unknown/release/tembra_orb_macro_async_fixture.wasm",
-        ),
-        TEMBRA_WASM_ORB_MACRO_STD: path.join(macro, "std.wasm"),
-        TEMBRA_WASM_ORB_MACRO_NO_STD: path.join(macro, "no-std.wasm"),
-        TEMBRA_WASM_ORB_PARITY: path.join(
-          parity,
-          "wasm32-unknown-unknown/release/tembra_orb_parity_fixture.wasm",
-        ),
-        TEMBRA_WASM_SCRATCH: fresh("scratch"),
-      },
-    );
+    testExecutor(suite, {
+      ...environment,
+      TEMBRA_WASM_ORB_WIT_STATE: path.join(macro, "wit-state.wasm"),
+      TEMBRA_WASM_CODEC_PROVIDER: path.join(macro, "codec-provider.wasm"),
+      TEMBRA_WASM_CODEC_CONSUMER: path.join(macro, "codec-consumer.wasm"),
+      TEMBRA_WASM_IMPORT_PROVIDER: path.join(macro, "import-provider.wasm"),
+      TEMBRA_WASM_IMPORT_CONSUMER: path.join(macro, "import-consumer.wasm"),
+      TEMBRA_WASM_PACKET_READER: path.join(macro, "packet-reader.wasm"),
+      TEMBRA_WASM_ORB_MACRO_ASYNC: path.join(
+        macro,
+        "wasm32-unknown-unknown/release/tembra_orb_macro_async_fixture.wasm",
+      ),
+      TEMBRA_WASM_ORB_MACRO_STD: path.join(macro, "std.wasm"),
+      TEMBRA_WASM_ORB_MACRO_NO_STD: path.join(macro, "no-std.wasm"),
+      TEMBRA_WASM_ORB_PARITY: path.join(
+        parity,
+        "wasm32-unknown-unknown/release/tembra_orb_parity_fixture.wasm",
+      ),
+      TEMBRA_WASM_SCRATCH: fresh("scratch"),
+    });
   } else if (suite === "sdk") {
     run(bun, ["run", "--cwd", "packages/ts/sdk", "test"], environment);
     run("just", ["test-rpc-compiled-streams", streamProducer], environment);

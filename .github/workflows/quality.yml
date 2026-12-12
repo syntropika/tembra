@@ -383,7 +383,10 @@ jobs:
       matrix:
         include:
           - { label: Native Rust, suites: native }
-          - { label: "SDK, Node, Chrome and mobile", suites: sdk node browser example package }
+          - {
+              label: "SDK, Node, Chrome, mobile and source streams",
+              suites: sdk node browser example package,
+            }
     steps:
       - *checkout-acceptance
       - *node-acceptance
@@ -412,6 +415,7 @@ jobs:
         shell: bash
         env:
           SUITES: ${{ matrix.suites }}
+          SPLIT_NATIVE: ${{ hashFiles('scripts/acceptance-native-targets.ts') != '' }}
         run: |
           inputs="$RUNNER_TEMP/acceptance-inputs"
           args=(--out "$RUNNER_TEMP/acceptance" --fixtures "$inputs/fixtures")
@@ -420,6 +424,13 @@ jobs:
             args+=("--${name%.wasm}" "$component")
           done
           read -ra suites <<< "$SUITES"
+          if [ "$SPLIT_NATIVE" = 'true' ]; then
+            if [ "$SUITES" = 'native' ]; then
+              suites=(native-core)
+            else
+              suites+=(native-streams)
+            fi
+          fi
           for suite in "${suites[@]}"; do
             args+=(--suite "$suite")
           done
