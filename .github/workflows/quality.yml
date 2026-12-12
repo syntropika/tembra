@@ -232,7 +232,8 @@ jobs:
         if: steps.bazel-cache-key.outputs.executor_tests == 'true'
         shell: bash
         run: |
-          binaries="$(bazelisk info bazel-bin)/crates/executor-wasm"
+          # Keep Bazel idle so its configured disk cache collector can run before saving.
+          binaries="$GITHUB_WORKSPACE/bazel-bin/crates/executor-wasm"
           tar -cf - -C "$binaries" integration_test unit_test | zstd -q -1 -o "$RUNNER_TEMP/executor-tests.tar.zst"
           echo 'available=true' >> "$GITHUB_OUTPUT"
       - name: Upload the executor test executables
@@ -247,7 +248,7 @@ jobs:
           compression-level: 0
       - name: Prepare the RPC host for acceptance
         if: steps.bazel-cache-key.outputs.rpc_host == 'true'
-        run: cp "$(bazelisk info bazel-bin)/crates/executor-wasm/rpc_resources" "$RUNNER_TEMP/rpc_resources"
+        run: cp "$GITHUB_WORKSPACE/bazel-bin/crates/executor-wasm/rpc_resources" "$RUNNER_TEMP/rpc_resources"
       - name: Upload the RPC host for acceptance
         if: steps.bazel-cache-key.outputs.rpc_host == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
