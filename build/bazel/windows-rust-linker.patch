@@ -9,3 +9,40 @@ diff --git a/rs/toolchains/declare_rustc_toolchains.bzl b/rs/toolchains/declare_
                  "@platforms//os:none": lld_label,
                  "@platforms//cpu:wasm32": lld_label,
                  "@platforms//cpu:wasm64": lld_label,
+@@ -308,6 +309,35 @@
+                 "linker_preference": "rust",
+             })
+         )
+-
++
++        # Select the direct MSVC linker for cross targets. Linux build scripts still use their C++ linker.
++        if exec_triple.system != "windows":
++            for bootstrapping in [False, True]:
++                bootstrap_suffix = "_bootstrap" if bootstrapping else ""
++                bootstrap_setting = "@rules_rust//rust/private:" + ("bootstrapping" if bootstrapping else "bootstrapped")
++                msvc_toolchain = rust_toolchain_name + "_cross_msvc" + bootstrap_suffix
++                rust_toolchain(
++                    name = msvc_toolchain,
++                    bootstrapping = bootstrapping,
++                    process_wrapper = "@rules_rust//util/process_wrapper" + (":bootstrap_process_wrapper" if bootstrapping else ""),
++                    rust_std = rust_std_label if bootstrapping else toolchain_rust_std,
++                    **(rust_toolchain_kwargs | {
++                        "linker": lld_label,
++                        "linker_preference": "rust",
++                    })
++                )
++                for target_cpu in ["x86_64", "aarch64"]:
++                    native.toolchain(
++                        name = toolchain_prefix + "_cross_msvc_" + target_cpu + bootstrap_suffix,
++                        exec_compatible_with = exec_compatible_with,
++                        target_settings = target_settings + [
++                            "@llvm//platforms/config:windows_" + target_cpu + "_msvc",
++                            bootstrap_setting,
++                        ],
++                        toolchain = msvc_toolchain,
++                        toolchain_type = "@rules_rust//rust:toolchain_type",
++                        visibility = ["//visibility:public"],
++                    )
++
+         for target_kind, bootstrapping in [
+             ("non_bpf", False),
