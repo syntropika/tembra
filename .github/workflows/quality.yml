@@ -395,10 +395,18 @@ jobs:
             ${{ runner.temp }}/wasi-sdk.tar.gz
             ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
           key: wasi-sdk-34-linux-x64-b761e3a0721dbae9
+      - name: Identify the pinned interpreter build recipe
+        id: interpreter-recipe
+        run: |
+          recipe=$(just --dry-run build-interpreter sdk cache 2>&1)
+          toolchain=$(just --evaluate nightly)
+          hash=$(printf '%s\n' "$recipe" "$toolchain" | sha256sum | cut -d ' ' -f1)
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: ${{ runner.temp }}/interpreter
-          key: interpreter-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/executor-wasm/guest/**', 'packages/ts/sdk/src/interpreter/**', 'justfile', 'bun.lock', 'rust-toolchain.toml') }}
+          key: interpreter-${{ runner.os }}-${{ runner.arch }}-recipe-${{ steps.interpreter-recipe.outputs.hash }}-${{ hashFiles('crates/executor-wasm/guest/**', 'packages/ts/sdk/src/interpreter/**', 'bun.lock', 'rust-toolchain.toml', '.bun-version') }}
+          restore-keys: interpreter-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/executor-wasm/guest/**', 'packages/ts/sdk/src/interpreter/**', 'justfile', 'bun.lock', 'rust-toolchain.toml') }}
       - name: Build the pinned interpreter into both engine packages
         run: |
           rustup toolchain install "$(just --evaluate nightly)" --profile minimal --target wasm32-wasip1 --target wasm32-wasip3 --target wasm32-unknown-unknown
