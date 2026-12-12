@@ -16,7 +16,7 @@ runs:
         TOOLCHAIN: ${{ hashFiles('.bazelversion', '.bazelrc', 'MODULE.bazel', 'MODULE.bazel.lock', 'build/bazel/*.patch', 'rust-toolchain.toml') }}
       run: |
         const { appendFileSync } = require('node:fs');
-        const { join } = require('node:path');
+        const { dirname, join } = require('node:path');
         const { NODE_PLATFORM, PR_NUMBER, TOOLCHAIN, RUNNER_TEMP, GITHUB_OUTPUT, GITHUB_ENV } = process.env;
         const actualPlatform = `${process.platform}-${process.arch}`;
         if (actualPlatform !== NODE_PLATFORM) throw new Error(`Expected ${NODE_PLATFORM}, got ${actualPlatform}`);
@@ -24,7 +24,9 @@ runs:
         const mainKey = `bazel-node-v1-${NODE_PLATFORM}-${TOOLCHAIN}`;
         const key = PR_NUMBER ? `bazel-pr-node-v1-${PR_NUMBER}-${NODE_PLATFORM}-${TOOLCHAIN}` : mainKey;
         appendFileSync(GITHUB_OUTPUT, `path=${path}\nkey=${key}\nmain_key=${mainKey}\n`);
-        appendFileSync(GITHUB_ENV, `BAZEL_ACTION_CACHE=${path}\nBAZEL_OUTPUT_ROOT=${join(RUNNER_TEMP, 'bz')}\n`);
+        // MSVC tools still have path-length limits. Keep the Windows execroot short.
+        const outputBase = join(process.platform === 'win32' ? dirname(RUNNER_TEMP) : RUNNER_TEMP, 'bz');
+        appendFileSync(GITHUB_ENV, `BAZEL_ACTION_CACHE=${path}\nBAZEL_OUTPUT_BASE=${outputBase}\n`);
         if (process.platform === 'win32') {
           appendFileSync(GITHUB_ENV, 'BAZEL_SH=C:/Program Files/Git/bin/bash.exe\n');
         }
@@ -82,7 +84,7 @@ runs:
       shell: node {0}
       run: |
         const { execFileSync } = require('node:child_process');
-        execFileSync(process.env.BAZELISK, [`--output_user_root=${process.env.BAZEL_OUTPUT_ROOT}`, 'shutdown'], { stdio: 'inherit' });
+        execFileSync(process.env.BAZELISK, [`--output_base=${process.env.BAZEL_OUTPUT_BASE}`, 'shutdown'], { stdio: 'inherit' });
     - name: Save Bazel actions for this platform
       if: steps.stop.outcome == 'success'
       uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4

@@ -65,9 +65,11 @@ function buildWithBazel(): string {
   if (process.platform === "darwin")
     args.push(`--macos_minimum_os=${cpu === "aarch64" ? "11.0" : "10.12"}`);
 
+  if (os === "win32") {
+    args.push(`--experimental_override_platform_cpu_name=${platform}=${arch}`);
+  }
   const startup = [];
-  if (process.env.BAZEL_OUTPUT_ROOT)
-    startup.push(`--output_user_root=${process.env.BAZEL_OUTPUT_ROOT}`);
+  if (process.env.BAZEL_OUTPUT_BASE) startup.push(`--output_base=${process.env.BAZEL_OUTPUT_BASE}`);
   const cache = process.env.BAZEL_ACTION_CACHE;
   if (cache) args.push("--config=node-ci", `--disk_cache=${cache}`);
   const bazelisk = process.env.BAZELISK ?? "bazelisk";
