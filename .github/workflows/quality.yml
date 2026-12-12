@@ -112,6 +112,9 @@ jobs:
       - run: cargo install just --version 1.21.0 --locked
       - run: just install-tools
       - run: just install
+      - name: Share Cargo build outputs across Orb examples
+        if: matrix.recipe == 'test-orb-examples'
+        run: echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/target" >> "$GITHUB_ENV"
       - run: just ${{ matrix.recipe }} ${{ hashFiles('MODULE.bazel') != '' && matrix.rust_tests || '' }}
       # The checkout was clean, so a change is the part's: a modified file or a new file that Git does not ignore.
       - run: just check-clean-tree
