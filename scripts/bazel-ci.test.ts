@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -153,6 +153,49 @@ test("merged pull request cleanup deletes only matching cache IDs and tolerates 
     const denied = invoke("denied", "Forbidden (HTTP 403)");
     expect(denied.result.status).toBe(1);
     expect(denied.result.stderr).toContain("Forbidden (HTTP 403)");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("the Cargo acceptance cache points at the target directories used by the builds", () => {
+  const script = workflow("quality").jobs.acceptance!.steps.find(
+    (step) => step.id === "acceptance-cargo-paths",
+  )!.run;
+  const directory = mkdtempSync(path.join(tmpdir(), "tembra-acceptance-cache-"));
+  try {
+    const workspace = path.join(directory, "checkout");
+    const runnerTemp = path.join(directory, "runner-temp");
+    const output = path.join(directory, "output");
+    const expected = [
+      [".", path.join(workspace, "target")],
+      ["crates/executor-wasm/rust-provider", path.join(runnerTemp, "provider")],
+      ["crates/executor-wasm/stream-adapter", path.join(runnerTemp, "stream-adapter")],
+      ["crates/executor-wasm/rust-http-handler", path.join(runnerTemp, "http-handler/handler")],
+      ["crates/executor-wasm/rust-http-handler", path.join(runnerTemp, "http-handler/proxy")],
+      ["crates/orb-macro/runtime-fixture", path.join(workspace, "target/orb-macro")],
+      ["crates/orb-macro/parity-fixture", path.join(workspace, "target/orb-parity")],
+    ];
+    for (const [root] of expected) mkdirSync(path.join(workspace, root!), { recursive: true });
+
+    execFileSync("bash", ["-euo", "pipefail", "-c", script], {
+      cwd: workspace,
+      env: {
+        ...process.env,
+        RUNNER_TEMP: runnerTemp,
+        GITHUB_WORKSPACE: workspace,
+        GITHUB_OUTPUT: output,
+      },
+    });
+
+    const targets = readFileSync(output, "utf8").trim().split("\n").slice(1, -1);
+    expect(
+      targets.map((line) => {
+        const [root, target] = line.split(" -> ");
+        // rust-cache joins the target to the workspace root.
+        return [root, path.join(workspace, root!, target!)];
+      }),
+    ).toEqual(expected);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
