@@ -105,7 +105,8 @@ crate.annotation(
     version = "0.17.14",
 )
 crate.annotation_select(
-    build_script_env = {"CC": "clang-cl"},
+    build_script_env = {"CC": "$(execpath @llvm//tools:clang-cl)"},
+    build_script_tools = ["@llvm//tools:clang-cl"],
     crate = "ring",
     repositories = ["node_crates"],
     triples = ["aarch64-pc-windows-msvc"],
