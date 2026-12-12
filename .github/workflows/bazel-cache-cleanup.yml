@@ -11,8 +11,27 @@ jobs:
     if: github.event.pull_request.merged
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: bazel-pr-cache
+            prefix: bazel-pr-actions-v1
+            suffix: ""
+          - group: bazel-pr-node-cache
+            prefix: bazel-pr-node-v1
+            suffix: -darwin-x64
+          - group: bazel-pr-node-cache
+            prefix: bazel-pr-node-v1
+            suffix: -darwin-arm64
+          - group: bazel-pr-node-cache
+            prefix: bazel-pr-node-v1
+            suffix: -win32-x64
+          - group: bazel-pr-node-cache
+            prefix: bazel-pr-node-v1
+            suffix: -win32-arm64
     concurrency:
-      group: bazel-pr-cache-${{ github.event.pull_request.number }}
+      group: ${{ matrix.group }}-${{ github.event.pull_request.number }}${{ matrix.suffix }}
       cancel-in-progress: false
     steps:
       - name: Delete the merged PR's Bazel caches
@@ -20,11 +39,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          CACHE_KEY_PREFIX: ${{ matrix.prefix }}-${{ github.event.pull_request.number }}${{ matrix.suffix }}-
         run: |
           caches="repos/$GITHUB_REPOSITORY/actions/caches"
           list_ids() {
             gh api --paginate --method GET "$caches" \
-              -f ref="refs/pull/$PR_NUMBER/merge" -f key="bazel-pr-actions-v1-$PR_NUMBER-" \
+              -f ref="refs/pull/$PR_NUMBER/merge" -f key="$CACHE_KEY_PREFIX" \
               -f per_page=100 --jq '.actions_caches[].id'
           }
           ids=$(list_ids)

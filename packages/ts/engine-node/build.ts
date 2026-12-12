@@ -7,27 +7,84 @@ const root = fileURLToPath(new URL("../../../", import.meta.url));
 const destination = fileURLToPath(new URL("./dist/", import.meta.url));
 const debug = process.argv.includes("--debug");
 const features = process.argv.find((argument) => argument.startsWith("--features="))?.slice(11);
-const args = ["build", "--locked", "-p", "tembra-node-binding"];
-if (!debug) args.push("--release");
-if (features) args.push("--features", features);
+const bazel = process.argv.includes("--bazel");
+const library = bazel ? buildWithBazel() : buildWithCargo();
 
-const result = spawnSync("cargo", args, { cwd: root, stdio: "inherit" });
-if (result.error) throw result.error;
-if (result.status !== 0) throw new Error(`cargo exited with ${result.status}`);
+/** Run a build tool, preserving its diagnostics and optionally capturing its output. */
+function run(command: string, args: string[], capture = false): string {
+  const result = spawnSync(command, args, {
+    cwd: root,
+    encoding: "utf8",
+    stdio: capture ? ["ignore", "pipe", "inherit"] : "inherit",
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0)
+    throw new Error(`${command} exited with ${result.status ?? result.signal}`);
+  return result.stdout?.trim() ?? "";
+}
 
-const library =
-  process.platform === "win32"
-    ? "tembra_node_binding.dll"
-    : process.platform === "darwin"
-      ? "libtembra_node_binding.dylib"
-      : "libtembra_node_binding.so";
-const target = path.resolve(root, process.env.CARGO_TARGET_DIR ?? "target");
+/** Build with Cargo and return the shared library path. */
+function buildWithCargo(): string {
+  const args = ["build", "--locked", "-p", "tembra-node-binding"];
+  if (!debug) args.push("--release");
+  if (features) args.push("--features", features);
+  run("cargo", args);
+
+  const filename =
+    process.platform === "win32"
+      ? "tembra_node_binding.dll"
+      : process.platform === "darwin"
+        ? "libtembra_node_binding.dylib"
+        : "libtembra_node_binding.so";
+  const target = path.resolve(root, process.env.CARGO_TARGET_DIR ?? "target");
+  return path.join(target, debug ? "debug" : "release", filename);
+}
+
+/** Build the release configuration with Bazel and locate its shared library. */
+function buildWithBazel(): string {
+  if (debug || features)
+    throw new Error("--bazel builds the release addon with its default features");
+
+  const { platform: os, arch } = process;
+  const targets = {
+    darwin: ["apple-darwin", ".dylib"],
+    win32: ["pc-windows-msvc", ".dll"],
+    linux: ["unknown-linux-gnu", ".so"],
+  } as const;
+  if (
+    (arch !== "arm64" && arch !== "x64") ||
+    (os !== "darwin" && os !== "win32" && os !== "linux")
+  ) {
+    throw new Error(`Unsupported platform ${os}-${arch}`);
+  }
+  const [tripleSuffix, extension] = targets[os];
+  const cpu = arch === "arm64" ? "aarch64" : "x86_64";
+  const platform = `@rules_rs//rs/platforms:${cpu}-${tripleSuffix}`;
+  const target = "//crates/node-binding:node";
+  const args = ["--config=node", `--platforms=${platform}`, `--host_platform=${platform}`];
+  if (process.platform === "darwin")
+    args.push(`--macos_minimum_os=${cpu === "aarch64" ? "11.0" : "10.12"}`);
+
+  const startup = [];
+  if (process.env.BAZEL_OUTPUT_ROOT)
+    startup.push(`--output_user_root=${process.env.BAZEL_OUTPUT_ROOT}`);
+  const cache = process.env.BAZEL_ACTION_CACHE;
+  if (cache) args.push("--config=node-ci", `--disk_cache=${cache}`);
+  const bazelisk = process.env.BAZELISK ?? "bazelisk";
+  run(bazelisk, [...startup, "build", ...args, target]);
+  const files = run(bazelisk, [...startup, "cquery", ...args, "--output=files", target], true);
+  const libraries = files.split(/\r?\n/).filter((file) => file.endsWith(extension));
+  if (libraries.length !== 1) throw new Error(`Expected one ${extension} output, got ${files}`);
+  const executionRoot = run(bazelisk, [...startup, "info", "execution_root"], true);
+  return path.resolve(executionRoot, libraries[0]!);
+}
+
 mkdirSync(destination, { recursive: true });
 // Replace the packaged inode atomically: another process may still map the previous library.
 const packaged = path.join(destination, `tembra-${process.platform}-${process.arch}.node`);
 const temporary = `${packaged}.${process.pid}.tmp`;
 try {
-  copyFileSync(path.join(target, debug ? "debug" : "release", library), temporary);
+  copyFileSync(library, temporary);
   renameSync(temporary, packaged);
 } finally {
   rmSync(temporary, { force: true });

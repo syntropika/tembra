@@ -1,7 +1,7 @@
 """Declare native Rust targets from Cargo workspace metadata."""
 
 load("@rules_rs//rs:cargo_build_script.bzl", "cargo_build_script")
-load("@rules_rust//rust:defs.bzl", "rust_library", "rust_proc_macro", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_proc_macro", "rust_shared_library", "rust_test")
 load("@rules_rust//rust:rust_doc_test.bzl", "rust_doc_test")
 
 def _deps(cargo, kind):
@@ -16,6 +16,57 @@ def _aliases(cargo, *kinds):
             for dep in platform_deps:
                 deps[dep] = True
     return {dep: alias for dep, alias in cargo["aliases"].items() if dep in deps}
+
+def _node_dep(dep):
+    return dep + ":node" if dep.startswith("//crates/") else dep
+
+def _node_deps(cargo, kind):
+    return [_node_dep(dep) for dep in cargo[kind]] + select({
+        platform: [_node_dep(dep) for dep in deps]
+        for platform, deps in (cargo[kind + "_by_platform"] | {"//conditions:default": []}).items()
+    })
+
+def tembra_node_library(cargo, build_script_srcs = [], addon = False):
+    """Compile the addon graph using its Cargo production features.
+
+    Args:
+        cargo: Workspace package metadata from the addon graph.
+        build_script_srcs: Rust modules included by build.rs.
+        addon: Whether to link the Node shared library.
+    """
+    common = {
+        "crate_features": _deps(cargo, "crate_features"),
+        "edition": cargo["edition"],
+        "tags": ["manual"],
+    }
+    build_deps = []
+    if build_script_srcs or addon:
+        cargo_build_script(
+            name = "node_build_script",
+            pkg_name = cargo["package_name"],
+            srcs = ["build.rs"] + build_script_srcs,
+            crate_root = "build.rs",
+            deps = _node_deps(cargo, "build_deps"),
+            aliases = {_node_dep(dep): name for dep, name in _aliases(cargo, "build_deps").items()},
+            use_default_shell_env = False,
+            **common
+        )
+        build_deps = [":node_build_script"]
+
+    library = rust_shared_library if addon else rust_library
+    library(
+        name = "node",
+        crate_name = cargo["crate_name"],
+        crate_root = "src/lib.rs",
+        srcs = native.glob(["src/**/*.rs"]),
+        deps = _node_deps(cargo, "deps") + build_deps,
+        aliases = {_node_dep(dep): name for dep, name in _aliases(cargo, "deps").items()},
+        compile_data = [] if addon else [":package_files"],
+        lint_config = cargo.get("lint_config"),
+        rustc_env = {"CARGO_PKG_NAME": cargo["package_name"]},
+        visibility = ["//crates:__subpackages__"],
+        **common
+    )
 
 def tembra_rust_library(
         cargo,

@@ -1,0 +1,131 @@
+diff --git a/rs/extensions.bzl b/rs/extensions.bzl
+--- a/rs/extensions.bzl
++++ b/rs/extensions.bzl
+@@ -275,6 +275,7 @@
+         validate_lockfile = cfg.validate_lockfile,
+         debug = cfg.debug,
+         dep_label_prefix = "@%s//" % hub_name,
++        roots = cfg.build_roots,
+     )
+
+     mctx.report_progress("Initializing spokes")
+@@ -903,6 +904,9 @@
+             mandatory = True,
+         ),
+         "cargo_lock": attr.label(mandatory = True),
++        "build_roots": attr.string_list(
++            doc = "Seed only these workspace packages for a production build. Ignore development dependencies.",
++        ),
+         "cargo_config": attr.label(),
+         "allow_git_cli": attr.bool(
+             doc = "If false, fail when a Git crate requires the Git CLI (for example, non-GitHub remotes or submodules). " +
+diff --git a/rs/private/cargo_workspace_graph.bzl b/rs/private/cargo_workspace_graph.bzl
+--- a/rs/private/cargo_workspace_graph.bzl
++++ b/rs/private/cargo_workspace_graph.bzl
+@@ -421,7 +421,8 @@
+         validate_lockfile = True,
+         debug = False,
+         dep_label_prefix = "//",
+-        skip_internal_rustc_placeholder_crates = True):
++        skip_internal_rustc_placeholder_crates = True,
++        roots = []):
+     platform_triples = platforms.bits.keys()
+
+     feature_resolutions_by_fq_crate = package_resolution.feature_resolutions_by_fq_crate
+@@ -472,7 +473,7 @@
+
+     for package in cargo_metadata["packages"]:
+         package_feature_resolutions = feature_resolutions_by_fq_crate[fq_crate(package["name"], package["version"])]
+-        if "default" in package.get("features", {}):
++        if (not roots or package["name"] in roots) and "default" in package.get("features", {}):
+             package_feature_resolutions.feature_seeds.append((["default"], platforms.all_mask))
+
+         locked = workspace_versions.get(package["name"], {})
+@@ -508,7 +509,8 @@
+                 fail("Resolved %s dependency %s but no crate metadata was available" % (package["name"], dep_fq))
+
+             match = _match_target(dep.get("target"), platforms)
+-            resolution.feature_seeds.append((features, match.mask))
++            if not roots:
++                resolution.feature_seeds.append((features, match.mask))
+             if materialize_workspace_members or not is_first_party_dep:
+                 dep["bazel_target"] = "%s%s" % (dep_label_prefix, dep_fq)
+                 default_workspace_dep_by_name[dep_name] = max(default_workspace_dep_by_name.get(dep_name, ""), dep_fq)
+@@ -532,7 +534,14 @@
+                     if triple in platforms.bits:
+                         seeds.append((features, platforms.bits[triple]))
+
+-    resolve(ctx, resolver_packages, platforms, debug)
++    root_indices = [
++        package["feature_resolutions"].package_index
++        for package in resolver_packages
++        if package["name"] in roots and (package["name"], package["version"]) in workspace_member_keys
++    ]
++    if roots and len(root_indices) != len(roots):
++        fail("Unknown or duplicate build roots: %s" % roots)
++    resolve(ctx, resolver_packages, platforms, debug, root_indices = root_indices)
+
+     for package in packages:
+         feature_resolutions = package["feature_resolutions"]
+diff --git a/rs/private/resolver.bzl b/rs/private/resolver.bzl
+--- a/rs/private/resolver.bzl
++++ b/rs/private/resolver.bzl
+@@ -60,10 +60,10 @@
+             if debug and unmatched:
+                 print("Skipping enabling subfeature", implication, "for", state.package["name"], "@", state.package["version"], "on", [t for t, bit in platforms.bits.items() if unmatched & bit])
+
+-def _resolve_dependencies(state, pending, states, dirty, platforms):
++def _resolve_dependencies(state, pending, states, dirty, platforms, active_masks):
+     remaining = []
+     for dep, mask in pending:
+-        active = mask
++        active = mask & active_masks[state.resolution.package_index]
+         name = dep["name"]
+         if dep.get("optional"):
+             active &= state.features.get(name, 0) | state.features.get("dep:" + name, 0)
+@@ -80,6 +80,11 @@
+         output[target] = output.get(target, 0) | active
+         if "package" in dep:
+             state.resolution.aliases[target] = name.replace("-", "_")
++        index = dep["package_index"]
++        previous = active_masks[index]
++        if active & ~previous:
++            active_masks[index] = previous | active
++            dirty.add(index)
+         for feature in dep.get("features", []):
+             _enable(states[dep["package_index"]], feature, active, dirty)
+     return remaining
+@@ -97,13 +102,14 @@
+
+ _MAX_ROUNDS = 200
+
+-def resolve(mctx, packages, platforms, debug):
++def resolve(mctx, packages, platforms, debug, root_indices = []):
+     # Each feature maps to the platforms that enable it. Propagate those
+     # platforms together, then expand them into the per-triple repository attributes.
+     platform_bits = platforms.bits
+     states = []
+     pending = []
+-    dirty = set(range(len(packages)))
++    dirty = set(root_indices or range(len(packages)))
++    active_masks = [platforms.all_mask if index in dirty else 0 for index in range(len(packages))]
+     for package in packages:
+         resolution = package["feature_resolutions"]
+
+@@ -125,6 +131,7 @@
+             deps_by_name = deps_by_name,
+         )
+         states.append(state)
++        # Explicit annotations on an unselected crate must not make it a build root.
+         for names, mask in resolution.feature_seeds:
+             for name in names:
+                 _enable(state, name, mask, dirty)
+@@ -137,7 +144,7 @@
+             state = states[index]
+             _resolve_features(state, states, changed, platforms, debug)
+             if pending[index]:
+-                pending[index] = _resolve_dependencies(state, pending[index], states, changed, platforms)
++                pending[index] = _resolve_dependencies(state, pending[index], states, changed, platforms, active_masks)
+         if not changed:
+             break
+         dirty = sorted(changed)

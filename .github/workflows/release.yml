@@ -238,8 +238,17 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version-file: .node-version
-      - run: node packages/ts/engine-node/build.ts
+          architecture: ${{ endsWith(matrix.platform, '-arm64') && 'arm64' || 'x64' }}
+      - name: Build and verify the addon with Bazel
+        if: runner.os != 'Linux' && hashFiles('.github/actions/bazel-node/action.yml') != ''
+        uses: ./.github/actions/bazel-node
+        with:
+          platform: ${{ matrix.platform }}
+      - name: Build the addon with Cargo
+        if: runner.os == 'Linux' || hashFiles('.github/actions/bazel-node/action.yml') == ''
+        run: node packages/ts/engine-node/build.ts
       - name: Load the release addon on its target platform
+        if: runner.os == 'Linux' || hashFiles('.github/actions/bazel-node/action.yml') == ''
         run: node -e "const {NodeKernel}=require('./packages/ts/engine-node/index.cjs'); new NodeKernel()"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

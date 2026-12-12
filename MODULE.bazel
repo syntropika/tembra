@@ -2,6 +2,7 @@ module(name = "tembra")
 
 bazel_dep(name = "rules_rs", version = "0.2.6")
 bazel_dep(name = "llvm", version = "0.8.27")
+bazel_dep(name = "rules_cc", version = "0.2.25")
 
 rules_rust = use_extension("@rules_rs//rs:rules_rust.bzl", "rules_rust")
 use_repo(rules_rust, "rules_rust")
@@ -20,6 +21,9 @@ llvm.version(llvm_version = "22.1.8")
 use_repo(llvm, "llvm-project")
 
 register_toolchains("@llvm//toolchain:all")
+
+cc = use_extension("@rules_cc//cc:extensions.bzl", "cc_configure_extension")
+use_repo(cc, "local_config_cc_toolchains")
 
 crate = use_extension("@rules_rs//rs:extensions.bzl", "crate")
 crate.from_cargo(
@@ -44,15 +48,18 @@ crate.annotation(
         "macros",
         "rpc",
     ],
+    repositories = ["crates"],
 )
 crate.annotation(
     crate = "tembra-orb-native-fixture",
     crate_features = ["archive"],
+    repositories = ["crates"],
 )
 
 # Match Cargo's optimized test dependencies so interpreter deadlines are representative.
 crate.annotation(
     crate = "cranelift-codegen",
+    repositories = ["crates"],
     rustc_flags = ["-Copt-level=3"],
 )
 crate.annotation(
@@ -67,4 +74,30 @@ crate.annotation(
     patch_args = ["-p1"],
     patches = ["//build/bazel:wit-bindgen-debug-path.patch"],
     version = "0.63.0",
+)
+
+# Resolve the shipped addon independently of workspace test features.
+crate.from_cargo(
+    name = "node_crates",
+    build_roots = ["tembra-node-binding"],
+    cargo_lock = "//:Cargo.lock",
+    cargo_toml = "//:Cargo.toml",
+    generate_lint_config = True,
+    incompatible_no_root_alias_targets = True,
+    incompatible_no_root_crate_data = True,
+    platform_triples = [
+        "aarch64-apple-darwin",
+        "aarch64-pc-windows-msvc",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu",
+    ],
+)
+use_repo(crate, "node_crates")
+
+single_version_override(
+    module_name = "rules_rs",
+    patch_strip = 1,
+    patches = ["//build/bazel:cargo-build-roots.patch"],
 )

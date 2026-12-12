@@ -7,6 +7,7 @@ import path from "node:path";
 interface Job {
   if?: string;
   concurrency: { group: string };
+  strategy?: { matrix: { include: Record<string, string>[] } };
   steps: { id?: string; run: string }[];
 }
 
@@ -67,7 +68,14 @@ test("merged pull request cleanup deletes only matching cache IDs and tolerates 
   expect(cleanup.if).toBe("github.event.pull_request.merged");
   expect(cleanupWorkflow.permissions).toEqual({ actions: "write" });
   expect(bazel.concurrency.group).toContain("bazel-pr-cache-");
-  expect(cleanup.concurrency.group).toBe("bazel-pr-cache-${{ github.event.pull_request.number }}");
+  expect(cleanup.concurrency.group).toBe(
+    "${{ matrix.group }}-${{ github.event.pull_request.number }}${{ matrix.suffix }}",
+  );
+  expect(cleanup.strategy?.matrix.include[0]).toEqual({
+    group: "bazel-pr-cache",
+    prefix: "bazel-pr-actions-v1",
+    suffix: "",
+  });
   const directory = mkdtempSync(path.join(tmpdir(), "tembra-bazel-cache-cleanup-"));
   try {
     const gh = `gh() {
@@ -88,7 +96,7 @@ test("merged pull request cleanup deletes only matching cache IDs and tolerates 
         *) return 2 ;;
       esac
     }`;
-    const invoke = (scenario: string, error: string) => {
+    const invoke = (scenario: string, error: string, prefix = "bazel-pr-actions-v1-31-") => {
       const calls = path.join(directory, `${scenario}-calls`);
       const result = spawnSync(
         "bash",
@@ -102,6 +110,7 @@ test("merged pull request cleanup deletes only matching cache IDs and tolerates 
             DELETE_ERROR: error,
             GITHUB_REPOSITORY: "syntropika/tembra",
             PR_NUMBER: "31",
+            CACHE_KEY_PREFIX: prefix,
           },
         },
       );
@@ -117,6 +126,28 @@ test("merged pull request cleanup deletes only matching cache IDs and tolerates 
       "api --method DELETE repos/syntropika/tembra/actions/caches/19",
       list,
     ]);
+
+    const node = workflow("bazel-node").jobs.node!;
+    expect(node.concurrency.group).toBe(
+      "bazel-pr-node-cache-${{ github.event.pull_request.number || github.run_id }}-${{ matrix.platform }}",
+    );
+    expect(node.strategy?.matrix.include.map(({ platform }) => platform)).toEqual([
+      "darwin-x64",
+      "darwin-arm64",
+      "win32-x64",
+      "win32-arm64",
+    ]);
+    for (const { platform } of node.strategy!.matrix.include) {
+      expect(cleanup.strategy?.matrix.include).toContainEqual({
+        group: "bazel-pr-node-cache",
+        prefix: "bazel-pr-node-v1",
+        suffix: `-${platform}`,
+      });
+      const prefix = `bazel-pr-node-v1-31-${platform}-`;
+      const addon = invoke(platform!, "Not Found (HTTP 404)", prefix);
+      expect(addon.result.status).toBe(0);
+      expect(addon.calls[0]).toBe(list.replace("bazel-pr-actions-v1-31-", prefix));
+    }
 
     const denied = invoke("denied", "Forbidden (HTTP 403)");
     expect(denied.result.status).toBe(1);

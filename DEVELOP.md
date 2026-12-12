@@ -74,7 +74,7 @@ Engine artifacts live in their owning package's `dist` directory.
 
 ### Native Rust with Bazel
 
-Bazel builds and tests the native Rust targets on Linux. It reads dependency versions from
+Bazel builds and tests the native Rust targets on Linux and builds Node addons for macOS and Windows. It reads dependency versions from
 `Cargo.lock` and provisions the Rust and LLVM toolchains pinned in `MODULE.bazel`. Keep the
 Rust version there aligned with `rust-toolchain.toml`.
 
@@ -87,8 +87,8 @@ just bazel-test //crates/tembra/...
 The definitions beside the Rust manifests declare the runtime, facade, contract, macro and
 native fixture targets. They also build and test the executor and mobile Rust libraries on the
 host. Cargo still checks its own feature configurations, compilation diagnostics and subprocess
-tests. Node, Swift, Kotlin, the browser, compiled Wasm acceptance and releases use the build
-recipes documented in this guide. Run `just bazel-lock` after changing inputs to Bzlmod and
+tests. Swift, Kotlin, the browser and compiled Wasm acceptance use the build recipes documented
+in this guide. Run `just bazel-lock` after changing inputs to Bzlmod and
 commit the updated `MODULE.bazel.lock`.
 
 Bazelisk uses a per-worktree output base. Worktrees share the action cache, dependency downloads
@@ -106,6 +106,17 @@ for that pull request after merge.
 
 The tests run in the same job and reuse the library build outputs and disk cache. The archives
 use the repository cache quota. Bazel uses the process wrapper sandbox on the hosted image.
+
+The [Bazel Node workflow](.github/workflows/bazel-node.yml) builds the x64 and Arm64 Node addons
+on native macOS and Windows runners. Each job loads its packaged addon with Node and constructs a
+`NodeKernel`. The release workflow uses the same build and smoke test on these four platforms and
+builds the Linux addons with Cargo. To build a local addon using the local Bazel disk cache, run
+`node packages/ts/engine-node/build.ts --bazel`. On Windows, use an installed Visual Studio C++
+toolchain and Git Bash.
+
+The Node jobs restore GitHub action caches by platform, architecture and Bazel toolchain. Each
+pull request saves its own archive under its merge ref and can seed it from the matching `main`
+archive. Cleanup waits for each platform's cache writer and deletes the PR archives after merge.
 
 ## Isolated orbs
 

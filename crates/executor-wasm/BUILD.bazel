@@ -1,5 +1,6 @@
 load("@crates//tembra-executor-wasm:data.bzl", "all_crate_deps", "crate_data")
-load("//build/bazel:rust.bzl", "tembra_rust_library")
+load("@node_crates//tembra-executor-wasm:data.bzl", node_crate_data = "crate_data")
+load("//build/bazel:rust.bzl", "tembra_node_library", "tembra_rust_library")
 
 CODEGEN_SOURCES = glob(["codegen/**/*.rs"])
 
@@ -30,4 +31,9 @@ filegroup(
         "tests/wit/probe/**/*.wit",
     ]) + ["tests/support/components.rs"],
     visibility = ["//crates/mobile:__pkg__"],
+)
+
+tembra_node_library(
+    build_script_srcs = CODEGEN_SOURCES,
+    cargo = node_crate_data(),
 )

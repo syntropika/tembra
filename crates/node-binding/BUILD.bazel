@@ -1,0 +1,7 @@
+load("@node_crates//tembra-node-binding:data.bzl", "crate_data")
+load("//build/bazel:rust.bzl", "tembra_node_library")
+
+tembra_node_library(
+    addon = True,
+    cargo = crate_data(),
+)

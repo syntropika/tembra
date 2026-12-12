@@ -1,5 +1,6 @@
 startup --max_idle_secs=60
 startup --host_jvm_args=-Xmx2g
+startup --windows_enable_symlinks
 
 common --lockfile_mode=error
 common --enable_platform_specific_config
@@ -28,5 +29,22 @@ test:ci --local_test_jobs=2
 test:ci --test_env=RUST_TEST_THREADS=2
 common:ci --experimental_disk_cache_gc_max_size=1536M
 common:ci --experimental_disk_cache_gc_idle_delay=0s
+
+# Node addons use the Rust and C toolchains for their native runner architecture.
+build:macos --repo_env=BAZEL_NO_APPLE_CPP_TOOLCHAIN=1
+build:macos --@rules_cc//cc/toolchains/args/archiver_flags:use_libtool_on_macos=false
+build:windows --extra_toolchains=@local_config_cc_toolchains//:all
+build:windows --spawn_strategy=local
+build:node --compilation_mode=opt
+build:node --@rules_rust//rust/settings:codegen_units=1
+build:node --@rules_rust//rust/settings:extra_rustc_flag=-Copt-level=z
+build:node --@rules_rust//rust/settings:extra_rustc_flag=-Cpanic=abort
+build:node --@rules_rust//rust/settings:extra_rustc_flag=-Cstrip=symbols
+build:node --@rules_rust//rust/settings:extra_rustc_flag=-Cdebug-assertions=no
+build:node --@rules_rust//rust/settings:extra_rustc_flag=-Coverflow-checks=no
+build:node --@rules_rust//rust/settings:lto=fat
+build:node-ci --jobs=3
+common:node-ci --experimental_disk_cache_gc_max_size=768M
+common:node-ci --experimental_disk_cache_gc_idle_delay=0s
 
 try-import %workspace%/user.bazelrc
