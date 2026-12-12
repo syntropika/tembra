@@ -20,6 +20,9 @@ jobs:
             suffix: ""
           - group: bazel-pr-node-cache
             prefix: bazel-pr-node-v1
+            suffix: -linux-x64
+          - group: bazel-pr-node-cache
+            prefix: bazel-pr-node-v1
             suffix: -darwin-x64
           - group: bazel-pr-node-cache
             prefix: bazel-pr-node-v1

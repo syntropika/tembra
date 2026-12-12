@@ -147,7 +147,16 @@ test("merged pull request cleanup deletes only matching cache IDs and tolerates 
       "darwin-x64",
       "darwin-arm64",
     ]);
-    for (const platform of ["darwin-x64", "darwin-arm64", "win32-x64", "win32-arm64"]) {
+    expect(workflow("quality").jobs["acceptance-node"]?.concurrency.group).toBe(
+      "bazel-pr-node-cache-${{ github.event.pull_request.number || github.run_id }}-linux-x64",
+    );
+    for (const platform of [
+      "linux-x64",
+      "darwin-x64",
+      "darwin-arm64",
+      "win32-x64",
+      "win32-arm64",
+    ]) {
       expect(cleanup.strategy?.matrix.include).toContainEqual({
         group: "bazel-pr-node-cache",
         prefix: "bazel-pr-node-v1",

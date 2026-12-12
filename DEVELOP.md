@@ -111,7 +111,7 @@ inputs. The [cleanup workflow](.github/workflows/bazel-cache-cleanup.yml) remove
 for that pull request after merge.
 
 The tests run in the same job and reuse the library build outputs and disk cache. The cache also
-includes the executor unit and integration test executables, which CI passes to both acceptance jobs.
+includes the executor unit and integration test executables, which CI passes to the native acceptance jobs.
 The archives use the repository cache quota. Bazel uses the process wrapper sandbox on the hosted image.
 
 The [Bazel Node workflow](.github/workflows/bazel-node.yml) builds x64 and Arm64 addons on native
@@ -226,10 +226,12 @@ On Linux, `just bazel-build-orb-parity <directory>` builds the parity fixture as
 Pass the output to `just test-wasm-acceptance` with
 `--parity-component <directory>/tembra_orb_parity_fixture.wasm` to qualify that build.
 Repeat `--suite native|sdk|node|browser|example|package` to run a subset. Tembra CI builds the
-engines, SDK and Orb fixtures once. Parallel acceptance jobs download those outputs. One runs the
-native Rust unit and integration tests. The other runs SDK, Node, Chrome, packaged consumers,
-portable mobile and the native source stream tests. Use `--suite native-core` or
-`--suite native-streams` to run either group of native tests locally.
+shared engines and compiled Orb fixtures alongside the Linux addon with its own Bazel cache.
+It then builds the SDK and source and browser fixtures once using those outputs.
+The native jobs reuse the executor binaries. Two jobs split the core integration cases, and only
+the first runs the unit tests. Source streams, SDK and packaged consumers, and Node, Chrome and
+mobile run in parallel. Use `--suite native-core` or `--suite native-streams` to run either native
+group locally.
 Incoming HTTP acceptance requires both the handler-only
 and outgoing-proxy fixtures through `--http-handler` and `--http-proxy`. Use `--suite native` to run the Rust tests with the same complete artifact set.
 

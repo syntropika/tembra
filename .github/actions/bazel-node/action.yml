@@ -32,6 +32,7 @@ runs:
           appendFileSync(GITHUB_ENV, 'BAZEL_SH=C:/Program Files/Git/bin/bash.exe\n');
         }
     - name: Install pinned Bazelisk
+      if: runner.os != 'Linux'
       shell: node {0}
       env:
         NODE_PLATFORM: ${{ inputs.platform }}
@@ -98,7 +99,7 @@ runs:
       shell: node {0}
       run: |
         const { execFileSync } = require('node:child_process');
-        execFileSync(process.env.BAZELISK, [`--output_base=${process.env.BAZEL_OUTPUT_BASE}`, 'shutdown'], { stdio: 'inherit' });
+        execFileSync(process.env.BAZELISK ?? 'bazelisk', [`--output_base=${process.env.BAZEL_OUTPUT_BASE}`, 'shutdown'], { stdio: 'inherit' });
     - name: Save Bazel actions for this platform
       if: steps.stop.outcome == 'success'
       uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4

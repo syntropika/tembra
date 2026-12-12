@@ -27,6 +27,7 @@ const compiledInputs = {
 const { values } = parseArgs({
   options: {
     out: { type: "string" },
+    "wit-state-fixture": { type: "string" },
     provider: { type: "string" },
     contributor: { type: "string" },
     consumer: { type: "string" },
@@ -505,8 +506,11 @@ builds["resource-pace"] = {
   world: "pacer",
 };
 // Reuse the repository build cache for the generated WIT and its real no-std component.
-const typedTarget = path.resolve(root, process.env.CARGO_TARGET_DIR ?? "target", "orb-macro");
-execFileSync("just", ["build-wit-state", typedTarget], { cwd: root, stdio: "inherit" });
+const typedTarget = values["wit-state-fixture"]
+  ? path.resolve(values["wit-state-fixture"])
+  : path.resolve(root, process.env.CARGO_TARGET_DIR ?? "target", "orb-macro");
+if (!values["wit-state-fixture"])
+  execFileSync("just", ["build-wit-state", typedTarget], { cwd: root, stdio: "inherit" });
 builds["wit-state"] = {
   entry: path.join(typedTarget, "wit-state.wasm"),
   wit: path.join(typedTarget, "wit-state-contract/wit-state.wit"),

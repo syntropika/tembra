@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { nativeTargets } from "./acceptance-native-targets.ts";
+import { nativeIntegrationShard } from "./acceptance-shards.ts";
 import { interpreterFingerprint, readEmbeddedInterpreter } from "./embedded-interpreter.ts";
 import { checkArtifacts } from "./release/npm.ts";
 import { nodePlatforms } from "./release/metadata.ts";
@@ -46,18 +47,40 @@ test("acceptance exercises the interpreter that the release ships", () => {
   const steps = quality.jobs["acceptance-build"]!.steps!;
   const build = steps.findIndex((step) => step.run?.includes("just build-interpreter"));
   const packaged = steps.findIndex((step) => step.run === "just package-embedded-interpreter");
-  const fixtures = steps.findIndex((step) =>
-    step.run?.includes("bun scripts/test-wasm-fixtures.ts"),
-  );
   const upload = steps.findIndex((step) => step.with?.name === "orb-acceptance-inputs");
   expect(build).toBeGreaterThanOrEqual(0);
   expect(packaged).toBeGreaterThan(build);
-  expect(fixtures).toBeGreaterThan(packaged);
-  expect(upload).toBeGreaterThan(fixtures);
+  expect(upload).toBeGreaterThan(packaged);
+  const fixtures = quality.jobs["acceptance-fixtures"]!;
+  expect(fixtures.needs).toEqual(["acceptance-build", "acceptance-node"]);
+  const buildFixtures = fixtures.steps!.findIndex((step) =>
+    step.run?.includes("bun scripts/test-wasm-fixtures.ts"),
+  );
+  const downloadAddon = fixtures.steps!.findIndex(
+    (step) => step.with?.name === "orb-acceptance-node-addon",
+  );
+  expect(buildFixtures).toBeGreaterThan(downloadAddon);
   const checks = quality.jobs.acceptance!;
   const jobs = checks.strategy!.matrix.include.map(({ suites }) => suites.split(" "));
-  expect(jobs).toEqual([["native"], ["sdk", "node", "browser", "example", "package"]]);
-  expect(checks.needs).toEqual(["acceptance-build", "bazel"]);
+  expect(jobs).toEqual([
+    ["native"],
+    ["native"],
+    ["native-streams"],
+    ["sdk", "example", "package"],
+    ["node", "browser"],
+  ]);
+  expect(checks.needs).toEqual(["acceptance-fixtures", "bazel"]);
+  expect(quality.jobs["acceptance-node"]!.steps).toContainEqual(
+    expect.objectContaining({
+      uses: "./.github/actions/bazel-node",
+      with: { platform: "linux-x64" },
+    }),
+  );
+  expect(checks.steps).toContainEqual(
+    expect.objectContaining({
+      with: { name: "orb-acceptance-node-addon", path: "packages/ts/engine-node/dist" },
+    }),
+  );
   const download = checks.steps!.findIndex((step) => step.with?.name === "orb-acceptance-inputs");
   expect(checks.steps![download]?.uses).toStartWith("actions/download-artifact@");
   const executor = checks.steps!.findIndex(
@@ -75,10 +98,23 @@ test("acceptance exercises the interpreter that the release ships", () => {
   expect(checks.steps![accept]!.run).toContain(
     '--executor-tests-dir "$RUNNER_TEMP/executor-tests"',
   );
-  expect(checks.steps![accept]!.run).toContain("suites=(native-core)");
-  expect(checks.steps![accept]!.run).toContain("suites+=(native-streams)");
+  expect(checks.steps![accept]!.run).toContain("SUITES=native-core");
+  expect(checks.steps![accept]!.run).toContain('--integration-shard "$SHARD"');
   const mobile = checks.steps!.find((step) => step.run?.includes("just test-mobile-wasm"));
-  expect(mobile?.if).toBe("matrix.suites != 'native'");
+  expect(mobile?.if).toBe("matrix.mobile");
+});
+
+test("native acceptance shards preserve every core test and leave streams to their own job", () => {
+  const listing = [
+    "test_z::last: test",
+    "test_a::first: test",
+    "test_source_stream_imports::consumer: test",
+    "test_a::first_extra: test",
+    "test_source_streams::producer: test",
+    "test_a::benchmark: benchmark",
+  ].join("\n");
+  expect(nativeIntegrationShard(listing, 1, 2)).toEqual(["test_a::first", "test_z::last"]);
+  expect(nativeIntegrationShard(listing, 2, 2)).toEqual(["test_a::first_extra"]);
 });
 
 test("the native acceptance groups cover test targets once and include unit tests", () => {

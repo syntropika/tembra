@@ -15,6 +15,7 @@ import {
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { nativeTargets, sourceStreams } from "./acceptance-native-targets.ts";
+import { nativeIntegrationShard } from "./acceptance-shards.ts";
 import { stagePackage } from "./release/npm.ts";
 
 const suites = ["native", "sdk", "node", "browser", "example", "package"];
@@ -42,6 +43,8 @@ const { values } = parseArgs({
     "stream-consumer": { type: "string" },
     fixtures: { type: "string" },
     "executor-tests-dir": { type: "string" },
+    "native-fixtures": { type: "string" },
+    "integration-shard": { type: "string" },
     "parity-component": { type: "string" },
     suite: { type: "string", multiple: true },
   },
@@ -71,7 +74,19 @@ for (const name of selected)
 
 const root = path.resolve(import.meta.dir, "..");
 const executorTests = values["executor-tests-dir"] && path.resolve(values["executor-tests-dir"]);
+const nativeFixtures = values["native-fixtures"] && path.resolve(values["native-fixtures"]);
 const parityComponent = values["parity-component"] && path.resolve(values["parity-component"]);
+const shard = values["integration-shard"]?.split("/").map(Number);
+if (
+  shard &&
+  (!/^[1-9]\d*\/[1-9]\d*$/.test(values["integration-shard"]!) ||
+    !shard.every(Number.isSafeInteger) ||
+    shard[0]! > shard[1]! ||
+    !executorTests ||
+    selected.length !== 1 ||
+    selected[0] !== "native-core")
+)
+  throw new Error("--integration-shard requires a valid index/count and Bazel native-core tests");
 if (executorTests) {
   accessSync(path.join(executorTests, "integration_test"), constants.X_OK);
   accessSync(path.join(executorTests, "unit_test"), constants.X_OK);
@@ -229,7 +244,16 @@ function testExecutor(
     if (!existsSync(file)) throw new Error(`Missing acceptance input ${name}: ${file}`);
 
   if (executorTests) {
+    const integration = path.join(executorTests, "integration_test");
     const streamModules = sourceStreams.map((name) => `test_${name}::`);
+    if (shard) {
+      const listing = run(integration, ["--list", "--format", "terse"], scope, true);
+      const names = nativeIntegrationShard(listing, shard[0]!, shard[1]!);
+      console.log(`Running ${names.length} native integration tests in shard ${shard.join("/")}`);
+      if (shard[0] === 1) run(path.join(executorTests, "unit_test"), ["--include-ignored"], scope);
+      run(integration, ["--include-ignored", "--exact", ...names], scope);
+      return;
+    }
     const filters =
       suite === "native-streams"
         ? streamModules
@@ -238,7 +262,7 @@ function testExecutor(
           : [];
     if (suite !== "native-streams")
       run(path.join(executorTests, "unit_test"), ["--include-ignored"], scope);
-    run(path.join(executorTests, "integration_test"), ["--include-ignored", ...filters], scope);
+    run(integration, ["--include-ignored", ...filters], scope);
     return;
   }
   const packageName = "tembra-executor-wasm";
@@ -266,12 +290,15 @@ for (const suite of selected) {
   if (suite === "native-streams") {
     testExecutor(suite, environment);
   } else if (suite === "native" || suite === "native-core") {
-    const macro = path.resolve(root, process.env.CARGO_TARGET_DIR ?? "target", "orb-macro");
-    run("just", ["build-orb-macro", macro]);
-    run("just", ["build-import-resources", macro]);
-    run("just", ["build-wit-state", macro]);
+    const macro =
+      nativeFixtures ?? path.resolve(root, process.env.CARGO_TARGET_DIR ?? "target", "orb-macro");
     const parity = path.resolve(root, process.env.CARGO_TARGET_DIR ?? "target", "orb-parity");
-    if (!parityComponent) run("just", ["build-orb-parity", parity]);
+    if (!nativeFixtures) {
+      run("just", ["build-orb-macro", macro]);
+      run("just", ["build-import-resources", macro]);
+      run("just", ["build-wit-state", macro]);
+      if (!parityComponent) run("just", ["build-orb-parity", parity]);
+    }
     // Acceptance runs both self-contained components and tests requiring these real artifacts.
     testExecutor(suite, {
       ...environment,
@@ -283,13 +310,17 @@ for (const suite of selected) {
       TEMBRA_WASM_PACKET_READER: path.join(macro, "packet-reader.wasm"),
       TEMBRA_WASM_ORB_MACRO_ASYNC: path.join(
         macro,
-        "wasm32-unknown-unknown/release/tembra_orb_macro_async_fixture.wasm",
+        nativeFixtures
+          ? "async.wasm"
+          : "wasm32-unknown-unknown/release/tembra_orb_macro_async_fixture.wasm",
       ),
       TEMBRA_WASM_ORB_MACRO_STD: path.join(macro, "std.wasm"),
       TEMBRA_WASM_ORB_MACRO_NO_STD: path.join(macro, "no-std.wasm"),
       TEMBRA_WASM_ORB_PARITY:
         parityComponent ??
-        path.join(parity, "wasm32-unknown-unknown/release/tembra_orb_parity_fixture.wasm"),
+        (nativeFixtures
+          ? path.join(nativeFixtures, "parity.wasm")
+          : path.join(parity, "wasm32-unknown-unknown/release/tembra_orb_parity_fixture.wasm")),
       TEMBRA_WASM_SCRATCH: fresh("scratch"),
     });
   } else if (suite === "sdk") {

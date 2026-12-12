@@ -125,12 +125,16 @@ test("archive reuse requires every prior build gate and matching application sou
       jobs: {
         part: { strategy: { matrix: { include: { label: string }[] } } };
         "acceptance-build": { name: string };
+        "acceptance-node": { name: string };
+        "acceptance-fixtures": { name: string };
         acceptance: { name: string; strategy: { matrix: { include: { label: string }[] } } };
         bazel: { name: string };
       };
     };
     const acceptanceNames = [
       quality.jobs["acceptance-build"].name,
+      quality.jobs["acceptance-node"].name,
+      quality.jobs["acceptance-fixtures"].name,
       ...quality.jobs.acceptance.strategy.matrix.include.map(({ label }) =>
         quality.jobs.acceptance.name.replace("${{ matrix.label }}", label),
       ),
@@ -151,6 +155,17 @@ test("archive reuse requires every prior build gate and matching application sou
       ...acceptanceNames.map((name) => ({ name: `quality / ${name}`, conclusion: "success" })),
     ];
     expect(invoke(record, splitJobs).status).toBe(0);
+    const previousSplitJobs = [
+      ...renamedJobs.filter(
+        (job) => job.name !== "quality / Acceptance · All Orbs across runtimes",
+      ),
+      ...[
+        "Build shared artifacts",
+        "Native Rust",
+        "SDK, Node, Chrome, mobile and source streams",
+      ].map((name) => ({ name: `quality / Acceptance · ${name}`, conclusion: "success" })),
+    ];
+    expect(invoke(record, previousSplitJobs).status).toBe(0);
     expect(invoke({ ...record, path: ".github/workflows/other.yml" }).status).not.toBe(0);
     expect(invoke({ ...record, status: "in_progress" }).status).not.toBe(0);
     for (const refused of [
@@ -160,6 +175,11 @@ test("archive reuse requires every prior build gate and matching application sou
       [...jobs, { ...bazelJob, conclusion: "failure" }],
       renamedJobs.filter((job) => job.name !== "quality / Acceptance · All Orbs across runtimes"),
       ...acceptanceNames.map((name) => splitJobs.filter((job) => job.name !== `quality / ${name}`)),
+      splitJobs.filter(
+        (job) =>
+          !job.name.startsWith("quality / Acceptance · ") ||
+          job.name === "quality / Acceptance · Build shared artifacts",
+      ),
       renamedJobs.map((job) =>
         job.name === `quality / ${quality.jobs.bazel.name}`
           ? { ...job, conclusion: "failure" }
