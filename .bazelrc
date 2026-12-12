@@ -34,6 +34,8 @@ common:ci --experimental_disk_cache_gc_idle_delay=0s
 build:macos --repo_env=BAZEL_NO_APPLE_CPP_TOOLCHAIN=1
 build:macos --@rules_cc//cc/toolchains/args/archiver_flags:use_libtool_on_macos=false
 build:windows --extra_toolchains=@local_config_cc_toolchains//:all
+# Use the installed SDK with rust-lld to link through Bazel's long sysroot paths.
+build:windows --@rules_rust//rust/settings:toolchain_linker_preference=rust
 build:windows --spawn_strategy=local
 build:node --compilation_mode=opt
 build:node --@rules_rust//rust/settings:codegen_units=1
