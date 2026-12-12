@@ -1,0 +1,7 @@
+exports_files([
+    "cargo-build-roots.patch",
+    "ring-clang-cl.patch",
+    "rust.bzl",
+    "windows-rust-linker.patch",
+    "wit-bindgen-debug-path.patch",
+])

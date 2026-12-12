@@ -1,0 +1,16 @@
+exports_files([
+    "Cargo.lock",
+    "Cargo.toml",
+])
+
+filegroup(
+    name = "native_libraries",
+    srcs = [
+        "//crates/browser-wasm",
+        "//crates/contracts-wasm",
+        "//crates/mobile",
+        "//crates/orb-macro/native-fixture",
+        "//crates/orb-macro/parity-fixture",
+        "//crates/tembra",
+    ],
+)

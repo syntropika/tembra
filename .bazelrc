@@ -1,0 +1,52 @@
+startup --max_idle_secs=60
+startup --host_jvm_args=-Xmx2g
+startup --windows_enable_symlinks
+
+common --lockfile_mode=error
+common --enable_platform_specific_config
+common --disk_cache=~/.cache/tembra/bazel/actions
+common --repository_cache=~/.cache/tembra/bazel/downloads
+common --repo_contents_cache=~/.cache/tembra/bazel/repositories
+common --experimental_disk_cache_gc_max_age=7d
+common --experimental_disk_cache_gc_idle_delay=15s
+common --repo_contents_cache_gc_max_age=7d
+common --repo_contents_cache_gc_idle_delay=15s
+
+build --incompatible_strict_action_env
+build --@rules_rust//cargo/settings:use_cc_toolchain
+build --@rules_rust//rust/settings:extra_rustc_flag=-Cdebuginfo=0
+build --@rules_rust//rust/settings:extra_exec_rustc_flag=-Cdebuginfo=0
+build:linux --@llvm//config:empty_sysroot
+build:linux --@llvm//config:experimental_stub_libgcc_s
+test --test_output=errors
+test --build_tests_only
+
+# Ubuntu can restrict unprivileged user namespaces. Keep file input sandboxing in CI.
+build:ci --spawn_strategy=processwrapper-sandbox
+test:ci --strategy=TestRunner=processwrapper-sandbox
+build:ci --jobs=4
+test:ci --local_test_jobs=2
+test:ci --test_env=RUST_TEST_THREADS=2
+common:ci --experimental_disk_cache_gc_max_size=1536M
+common:ci --experimental_disk_cache_gc_idle_delay=0s
+
+# Node addons use the Rust and C toolchains for their native runner architecture.
+build:macos --repo_env=BAZEL_NO_APPLE_CPP_TOOLCHAIN=1
+build:macos --@rules_cc//cc/toolchains/args/archiver_flags:use_libtool_on_macos=false
+build:windows --extra_toolchains=@local_config_cc_toolchains//:all
+# Use the installed SDK with rust-lld to link through Bazel's long sysroot paths.
+build:windows --@rules_rust//rust/settings:toolchain_linker_preference=rust
+build:windows --spawn_strategy=local
+build:node --compilation_mode=opt
+build:node --@rules_rust//rust/settings:codegen_units=1
+build:node --@rules_rust//rust/settings:extra_rustc_flag=-Copt-level=z
+build:node --@rules_rust//rust/settings:extra_rustc_flag=-Cpanic=abort
+build:node --@rules_rust//rust/settings:extra_rustc_flag=-Cstrip=symbols
+build:node --@rules_rust//rust/settings:extra_rustc_flag=-Cdebug-assertions=no
+build:node --@rules_rust//rust/settings:extra_rustc_flag=-Coverflow-checks=no
+build:node --@rules_rust//rust/settings:lto=fat
+build:node-ci --jobs=3
+common:node-ci --experimental_disk_cache_gc_max_size=768M
+common:node-ci --experimental_disk_cache_gc_idle_delay=0s
+
+try-import %workspace%/user.bazelrc

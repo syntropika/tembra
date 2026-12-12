@@ -1,0 +1,46 @@
+name: Bazel Node addons
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  node:
+    name: Node addon · ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15-intel
+            platform: darwin-x64
+            label: macOS x64
+          - os: macos-15
+            platform: darwin-arm64
+            label: macOS Arm64
+          - os: windows-2022
+            platform: win32-x64
+            label: Windows x64
+          - os: windows-11-arm
+            platform: win32-arm64
+            label: Windows Arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    concurrency:
+      group: bazel-pr-node-cache-${{ github.event.pull_request.number || github.run_id }}-${{ matrix.platform }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          architecture: ${{ endsWith(matrix.platform, '-arm64') && 'arm64' || 'x64' }}
+          package-manager-cache: false
+      - uses: ./.github/actions/bazel-node
+        with:
+          platform: ${{ matrix.platform }}

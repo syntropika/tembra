@@ -10,6 +10,18 @@ default:
 install:
     bun install --frozen-lockfile
 
+# Build the native Rust targets. Pass labels to select a package or target.
+bazel-build *targets="//:native_libraries":
+    bazelisk build "$@"
+
+# Test the native Rust targets. Pass labels or Bazel test flags to narrow the run.
+bazel-test *targets="//crates/...":
+    bazelisk test "$@"
+
+# Refresh Bzlmod after a toolchain or dependency change.
+bazel-lock:
+    bazelisk build --lockfile_mode=update --nobuild //crates/...
+
 build-sdk:
     bun run --cwd packages/ts/sdk build
 
@@ -34,14 +46,24 @@ lint:
 deps:
     cargo machete
 
-test: build-node build-wasm build-sdk
+test-rust:
     cargo test --locked --workspace --all-features
+
+# Quality's Bazel job covers these native suites. Keep Cargo's separate feature checks below.
+test-rust-ci:
+    cargo test --locked --workspace --all-features \
+        --exclude tembra-core --exclude tembra-bridge --exclude tembra-runtime \
+        --exclude tembra-contracts --exclude tembra-contracts-wasm --exclude tembra-browser-wasm \
+        --exclude tembra --exclude tembra-executor-wasm
+
+test rust-tests="test-rust": build-node build-wasm build-sdk
+    just "$1"
     cargo test --locked -p tembra --no-default-features --features wasm --test embedded_interpreter
     cargo test --locked -p tembra-executor-wasm --no-default-features --lib external_interpreter_stays_out_of_the_test_executable
     just test-minimal-host
     just test-native-fixture
     just test-native-rpc
-    bun test scripts/release*.test.ts
+    bun test scripts/release*.test.ts scripts/bazel-ci.test.ts
     bun run --cwd packages/ts/sdk test
     bun run --cwd packages/ts/sdk test:node
     bun run --cwd packages/ts/react-native test
@@ -267,6 +289,26 @@ test-orb-parity:
     TEMBRA_WASM_ORB_PARITY="$fixture_target/wasm32-unknown-unknown/release/tembra_orb_parity_fixture.wasm" \
         cargo test --locked -p tembra-executor-wasm --test orb_macro_parity -- --ignored
 
+# Build the parity component with Bazel on Linux, using the SDK's pinned component tools.
+bazel-build-orb-parity out-dir:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "$(uname -sm)" in
+        "Linux x86_64"|"Linux aarch64") host="$(uname -m)" ;;
+        *) echo 'The Bazel Orb guest build requires x86-64 or Arm64 Linux.' >&2; exit 1 ;;
+    esac
+    args=(--config=ci -c opt --platforms=@rules_rs//rs/platforms:wasm32-unknown-unknown
+          "--host_platform=@rules_rs//rs/platforms:$host-unknown-linux-gnu")
+    bazelisk build "${args[@]}" //build/bazel/wasm:parity
+    module="$(bazelisk cquery "${args[@]}" --output=files //build/bazel/wasm:parity)"
+    execution_root="$(bazelisk info execution_root)"
+    mkdir -p "$1"
+    output="$(cd "$1" && pwd)/tembra_orb_parity_fixture.wasm"
+    bun --cwd packages/ts/sdk -e '
+        import { componentNew } from "@bytecodealliance/jco-transpile/wasm-tools";
+        await Bun.write(process.argv[2], await componentNew(await Bun.file(process.argv[1]).bytes()));
+    ' "$execution_root/$module" "$output"
+
 # Build with Cargo the fixtures of crates/orb-macro/config-fixtures and the facade's features; a failing test names its configuration.
 test-configurations:
     cargo test --locked -p tembra-orb-macro --test configurations -- --ignored
@@ -337,11 +379,11 @@ test-orb-both-ways:
         exit 1
     fi
 
-check: fmt-check check-ci-parts check-embedded-interpreter build-node build-wasm build-sdk
+check rust-tests="test-rust": fmt-check check-ci-parts check-embedded-interpreter build-node build-wasm build-sdk
     bun run typecheck
     just lint
     just deps
-    just test
+    just test "$1"
     just check-wasm
     just examples
 
@@ -389,7 +431,10 @@ ci: _record-tree \
     test-orb-parity \
     test-configurations \
     test-orb-both-ways \
-    && _compare-tree
+    && _bazel-test-linux _compare-tree
+
+_bazel-test-linux:
+    case "$(uname -sm)" in "Linux x86_64"|"Linux aarch64") just bazel-test ;; esac
 
 # Fail when the parts of `ci` and the recipes of the job matrix in the quality workflow differ.
 check-ci-parts:
@@ -410,15 +455,7 @@ check-ci-parts:
 
 # Fail on any modified or deleted file, and on any new file that .gitignore does not list; CI runs it after each part, on a clean checkout.
 check-clean-tree:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    # Show new files whatever `status.showUntrackedFiles` says.
-    changes="$(git status --porcelain --untracked-files=normal)"
-    if [ -n "$changes" ]; then
-        echo "The checks changed the tree:" >&2
-        echo "$changes" >&2
-        exit 1
-    fi
+    sh scripts/check-clean-tree.sh
 
 # Print the id of a Git tree that holds the working tree as it is: the tracked files with their changes, and the new files that .gitignore does not list, but no nested repository that HEAD does not record.
 _tree:

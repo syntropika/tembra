@@ -1,0 +1,107 @@
+name: Build the native Node addon with Bazel
+description: Build the release addon for the runner's architecture and load it in Node.
+inputs:
+  platform:
+    description: Node platform and architecture used in the addon filename.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Configure the runner's Bazel cache
+      id: cache
+      shell: node {0}
+      env:
+        NODE_PLATFORM: ${{ inputs.platform }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        TOOLCHAIN: ${{ hashFiles('.bazelversion', '.bazelrc', 'MODULE.bazel', 'MODULE.bazel.lock', 'Cargo.lock', 'build/bazel/*.patch', 'rust-toolchain.toml') }}
+      run: |
+        const { appendFileSync } = require('node:fs');
+        const { dirname, join } = require('node:path');
+        const { NODE_PLATFORM, PR_NUMBER, TOOLCHAIN, RUNNER_TEMP, GITHUB_OUTPUT, GITHUB_ENV } = process.env;
+        const actualPlatform = `${process.platform}-${process.arch}`;
+        if (actualPlatform !== NODE_PLATFORM) throw new Error(`Expected ${NODE_PLATFORM}, got ${actualPlatform}`);
+        const path = join(RUNNER_TEMP, 'tembra-bazel', PR_NUMBER ? `pull-${PR_NUMBER}` : 'main', NODE_PLATFORM, 'actions');
+        const mainPrefix = `bazel-node-v1-${NODE_PLATFORM}-`;
+        const prPrefix = PR_NUMBER ? `bazel-pr-node-v1-${PR_NUMBER}-${NODE_PLATFORM}-` : '';
+        const key = (prPrefix || mainPrefix) + TOOLCHAIN;
+        appendFileSync(GITHUB_OUTPUT, `path=${path}\nkey=${key}\npr_prefix=${prPrefix}\nmain_key=${mainPrefix}${TOOLCHAIN}\nmain_prefix=${mainPrefix}\n`);
+        // MSVC tools still have path-length limits. Keep the Windows execroot short.
+        const outputBase = join(process.platform === 'win32' ? dirname(RUNNER_TEMP) : RUNNER_TEMP, 'bz');
+        appendFileSync(GITHUB_ENV, `BAZEL_ACTION_CACHE=${path}\nBAZEL_OUTPUT_BASE=${outputBase}\n`);
+        if (process.platform === 'win32') {
+          appendFileSync(GITHUB_ENV, 'BAZEL_SH=C:/Program Files/Git/bin/bash.exe\n');
+        }
+    - name: Install pinned Bazelisk
+      shell: node {0}
+      env:
+        NODE_PLATFORM: ${{ inputs.platform }}
+      run: |
+        const { createHash } = require('node:crypto');
+        const { mkdirSync, writeFileSync, appendFileSync } = require('node:fs');
+        const { join } = require('node:path');
+        const assets = {
+          'darwin-x64': ['darwin-amd64', '27d346ae674aed387a9b6b8f3b6ebd2aca43af9cf0f751b9544def0c95aeda67'],
+          'darwin-arm64': ['darwin-arm64', 'c3e737c6728970d967a9b0a06d1314fe1b829224f13ffc2360b9b97dae8db0d8'],
+          'win32-x64': ['windows-amd64.exe', '19ec714cfaae7bffbf9379c4f19cf7f7b22fce7f2573950f6815cb0da977e398'],
+          'win32-arm64': ['windows-arm64.exe', '4fb1de3f6e66c88a33d7eb119350d32c229f058f6e50580891670781359d0e93'],
+        };
+        async function install() {
+          const [asset, sha256] = assets[process.env.NODE_PLATFORM];
+          const response = await fetch(`https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/bazelisk-${asset}`);
+          if (!response.ok) throw new Error(`Bazelisk download failed: HTTP ${response.status}`);
+          const bytes = Buffer.from(await response.arrayBuffer());
+          if (createHash('sha256').update(bytes).digest('hex') !== sha256) throw new Error('Bazelisk checksum mismatch');
+          const directory = join(process.env.RUNNER_TEMP, 'tembra-bazel-bin');
+          mkdirSync(directory, { recursive: true });
+          const executable = join(directory, process.platform === 'win32' ? 'bazelisk.exe' : 'bazelisk');
+          writeFileSync(executable, bytes, { mode: 0o755 });
+          appendFileSync(process.env.GITHUB_ENV, `BAZELISK=${executable}\n`);
+        }
+        install().catch((error) => { console.error(error); process.exitCode = 1; });
+    - name: Restore Bazel actions for this platform
+      id: restore
+      uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+      with:
+        path: ${{ steps.cache.outputs.path }}
+        key: ${{ steps.cache.outputs.key }}
+        restore-keys: |
+          ${{ steps.cache.outputs.pr_prefix }}
+          ${{ steps.cache.outputs.main_key }}
+          ${{ steps.cache.outputs.main_prefix }}
+    - name: Build the release addon
+      shell: node {0}
+      run: |
+        const { execFileSync } = require('node:child_process');
+        const { statfsSync } = require('node:fs');
+        const available = () => {
+          const { bsize, bavail } = statfsSync(process.env.RUNNER_TEMP);
+          return (bsize * bavail / 2 ** 30).toFixed(2);
+        };
+        console.log(`Available disk before Bazel build: ${available()} GiB`);
+        try {
+          execFileSync(process.execPath, ['packages/ts/engine-node/build.ts', '--bazel'], { stdio: 'inherit' });
+        } finally {
+          console.log(`Available disk after Bazel build: ${available()} GiB`);
+        }
+    - name: Load the addon and construct NodeKernel
+      shell: node {0}
+      env:
+        NODE_PLATFORM: ${{ inputs.platform }}
+      run: |
+        const { resolve } = require('node:path');
+        const { NodeKernel } = require(resolve('packages/ts/engine-node/index.cjs'));
+        new NodeKernel();
+        console.log(`Loaded tembra-${process.env.NODE_PLATFORM}.node and constructed NodeKernel on Node ${process.version}`);
+    - name: Stop Bazel before archiving the cache
+      if: steps.restore.outputs.cache-hit != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+      id: stop
+      shell: node {0}
+      run: |
+        const { execFileSync } = require('node:child_process');
+        execFileSync(process.env.BAZELISK, [`--output_base=${process.env.BAZEL_OUTPUT_BASE}`, 'shutdown'], { stdio: 'inherit' });
+    - name: Save Bazel actions for this platform
+      if: steps.stop.outcome == 'success'
+      uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+      with:
+        path: ${{ steps.cache.outputs.path }}
+        key: ${{ steps.cache.outputs.key }}

@@ -4,19 +4,23 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { nativeTargets } from "./acceptance-native-targets.ts";
 import { interpreterFingerprint, readEmbeddedInterpreter } from "./embedded-interpreter.ts";
 import { checkArtifacts } from "./release/npm.ts";
 import { nodePlatforms } from "./release/metadata.ts";
 
 interface Step {
+  name?: string;
   id?: string;
   uses?: string;
+  if?: string;
   run?: string;
   with?: Record<string, string | boolean>;
 }
 
 interface Job {
   needs?: string | string[];
+  strategy?: { matrix: { include: { suites: string }[] } };
   steps?: Step[];
   with?: Record<string, string>;
 }
@@ -28,19 +32,76 @@ const workflow = Bun.YAML.parse(
   jobs: Record<string, Job>;
 };
 
+const quality = Bun.YAML.parse(
+  readFileSync(path.join(root, ".github/workflows/quality.yml"), "utf8"),
+) as { on: Record<string, unknown>; jobs: Record<string, Job> };
+
+test("quality runs once for PR updates and is callable by releases", () => {
+  expect(quality.on.push).toEqual({ branches: ["main"] });
+  expect(quality.on).toHaveProperty("pull_request");
+  expect(quality.on).toHaveProperty("workflow_call.inputs.source_ref");
+});
+
 test("acceptance exercises the interpreter that the release ships", () => {
-  const quality = Bun.YAML.parse(
-    readFileSync(path.join(root, ".github/workflows/quality.yml"), "utf8"),
-  ) as { jobs: Record<string, Job> };
-  const steps = quality.jobs.acceptance!.steps!;
+  const steps = quality.jobs["acceptance-build"]!.steps!;
   const build = steps.findIndex((step) => step.run?.includes("just build-interpreter"));
   const packaged = steps.findIndex((step) => step.run === "just package-embedded-interpreter");
+  const fixtures = steps.findIndex((step) =>
+    step.run?.includes("bun scripts/test-wasm-fixtures.ts"),
+  );
+  const upload = steps.findIndex((step) => step.with?.name === "orb-acceptance-inputs");
   expect(build).toBeGreaterThanOrEqual(0);
   expect(packaged).toBeGreaterThan(build);
-  for (const recipe of ["test-wasm-acceptance", "test-mobile-wasm"])
-    expect(steps.findIndex((step) => step.run?.includes(`just ${recipe}`))).toBeGreaterThan(
-      packaged,
-    );
+  expect(fixtures).toBeGreaterThan(packaged);
+  expect(upload).toBeGreaterThan(fixtures);
+  const checks = quality.jobs.acceptance!;
+  const jobs = checks.strategy!.matrix.include.map(({ suites }) => suites.split(" "));
+  expect(jobs).toEqual([["native"], ["sdk", "node", "browser", "example", "package"]]);
+  expect(checks.needs).toEqual(["acceptance-build", "bazel"]);
+  const download = checks.steps!.findIndex((step) => step.with?.name === "orb-acceptance-inputs");
+  expect(checks.steps![download]?.uses).toStartWith("actions/download-artifact@");
+  const executor = checks.steps!.findIndex(
+    (step) => step.with?.name === "orb-acceptance-executor-tests",
+  );
+  expect(checks.steps![executor]?.uses).toStartWith("actions/download-artifact@");
+  expect(
+    quality.jobs.bazel?.steps?.find((step) => step.with?.name === "orb-acceptance-executor-tests")
+      ?.uses,
+  ).toStartWith("actions/upload-artifact@");
+  const accept = checks.steps!.findIndex((step) => step.run?.includes("just test-wasm-acceptance"));
+  expect(accept).toBeGreaterThan(download);
+  expect(accept).toBeGreaterThan(executor);
+  expect(checks.steps![accept]!.run).toContain('--fixtures "$inputs/fixtures"');
+  expect(checks.steps![accept]!.run).toContain(
+    '--executor-tests-dir "$RUNNER_TEMP/executor-tests"',
+  );
+  expect(checks.steps![accept]!.run).toContain("suites=(native-core)");
+  expect(checks.steps![accept]!.run).toContain("suites+=(native-streams)");
+  const mobile = checks.steps!.find((step) => step.run?.includes("just test-mobile-wasm"));
+  expect(mobile?.if).toBe("matrix.suites != 'native'");
+});
+
+test("the native acceptance groups cover test targets once and include unit tests", () => {
+  const targets = [
+    { name: "tembra_executor_wasm", kind: ["lib"], test: true },
+    { name: "orb_macro_runtime", kind: ["test"], test: true },
+    { name: "source_stream_imports", kind: ["test"], test: true },
+    { name: "source_streams", kind: ["test"], test: true },
+    { name: "rpc_resources", kind: ["example"], test: false },
+  ];
+  expect(nativeTargets(targets, "native-core")).toEqual(["--lib", "--test", "orb_macro_runtime"]);
+  expect(nativeTargets(targets, "native-streams")).toEqual([
+    "--test",
+    "source_stream_imports",
+    "--test",
+    "source_streams",
+  ]);
+  expect(() =>
+    nativeTargets(
+      targets.filter(({ name }) => name !== "source_streams"),
+      "native-core",
+    ),
+  ).toThrow("Missing native stream test target: source_streams");
 });
 
 test("bundled interpreter verification rejects changed sources and bytes", () => {

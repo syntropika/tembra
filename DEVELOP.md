@@ -15,6 +15,7 @@ Use [mise](https://mise.jdx.dev/) to install and select the pinned development t
 | Bun                                                          | [mise.toml](mise.toml) and [.bun-version](.bun-version)                 | TypeScript dependencies, builds and tests                             |
 | Node.js                                                      | [mise.toml](mise.toml) and [.node-version](.node-version)               | SDK compatibility tests for Node                                      |
 | Just                                                         | [mise.toml](mise.toml) and [CI workflow](.github/workflows/quality.yml) | Repository commands                                                   |
+| Bazelisk                                                     | [mise.toml](mise.toml) and [.bazelversion](.bazelversion)               | Native Rust builds and tests                                          |
 | wasm-bindgen, wasm-component-ld, cargo-machete and git-cliff | [justfile](justfile)                                                    | WASM bindings, component linking, dependency checks and the changelog |
 | Chrome or Chromium                                           | `TEMBRA_BROWSER`                                                        | Browser and module Worker acceptance                                  |
 
@@ -70,6 +71,71 @@ Rust. The engine scripts package its output, and wasm-bindgen generates the brow
 
 The SDK build emits JavaScript and declarations. Bun can import SDK TypeScript sources directly.
 Engine artifacts live in their owning package's `dist` directory.
+
+### Native Rust with Bazel
+
+Bazel builds and tests the native Rust targets on Linux and builds Node addons for macOS and Windows. It reads dependency versions from
+`Cargo.lock` and provisions the Rust and LLVM toolchains pinned in `MODULE.bazel`. Keep the
+Rust version there aligned with `rust-toolchain.toml`.
+
+```sh
+just bazel-build
+just bazel-test
+just bazel-test //crates/tembra/...
+```
+
+The definitions beside the Rust manifests declare the runtime, facade, contract, macro and
+native fixture targets. They also build and test the executor and mobile Rust libraries on the
+host. Cargo still checks its own feature configurations, compilation diagnostics and subprocess
+tests. Swift, Kotlin, the browser and compiled Wasm acceptance use the build recipes documented
+in this guide. Run `just bazel-lock` after changing inputs to Bzlmod and
+commit the updated `MODULE.bazel.lock`.
+
+Crates with a `tests/bazel/integration.rs` entry point link their integration tests into one
+Bazel executable. Add new integration modules to that entry point. Run all the executor's
+integration cases with `just bazel-test //crates/executor-wasm:integration_test`, or select a
+module with `--test_filter=test_compiled_probe::`. The per-file targets remain available when
+passed explicitly.
+
+Bazelisk uses a per-worktree output base. Worktrees share the action cache, dependency downloads
+and fetched repositories under `~/.cache/tembra/bazel` on Linux. Set per-machine overrides in
+`user.bazelrc` at the repository root. Git ignores that file. Bazel expires inactive actions and
+unused fetched repositories after seven days.
+
+The [Tembra CI workflow](.github/workflows/quality.yml) runs the Bazel native checks in a separate
+GitHub-hosted Ubuntu job. It restores an action-cache archive with GitHub Actions Cache and saves
+one generation per week after the library build succeeds on `main`. Each pull request uses its own
+disk directory and GitHub cache under the pull request's merge ref. Its first compatible archive can
+start from `main`. Later commits restore that pull request archive and Bazel rebuilds changed
+inputs. The [cleanup workflow](.github/workflows/bazel-cache-cleanup.yml) removes the Bazel entries
+for that pull request after merge.
+
+The tests run in the same job and reuse the library build outputs and disk cache. The cache also
+includes the executor unit and integration test executables, which CI passes to both acceptance jobs.
+The archives use the repository cache quota. Bazel uses the process wrapper sandbox on the hosted image.
+
+The [Bazel Node workflow](.github/workflows/bazel-node.yml) builds the x64 and Arm64 Node addons
+on native macOS and Windows runners. Each job loads its packaged addon with Node and constructs a
+`NodeKernel`. The release workflow uses the same build and smoke test on these four platforms and
+builds the Linux addons with Cargo. To build a local addon using the local Bazel disk cache, run
+`node packages/ts/engine-node/build.ts --bazel`. On Windows, use an installed Visual Studio C++
+toolchain and Git Bash.
+
+The Node jobs restore GitHub action caches by platform, architecture and Bazel toolchain. Each
+pull request saves its own archive under its merge ref and can seed it from the matching `main`
+archive. Cleanup waits for each platform's cache writer and deletes the PR archives after merge.
+
+The pinned MSVC toolchain can cross-compile Windows Node addons from Linux. Accept the Visual
+Studio Build Tools and Windows SDK licenses before running the build.
+
+```sh
+BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA=1 BAZEL_WINDOWS_SDK_EULA=1 \
+  node packages/ts/engine-node/build.ts --bazel --windows-target=x64
+```
+
+Use `--windows-target=arm64` for Windows on Arm. Both builds use the local Bazel disk cache and
+write their respective `tembra-win32-*.node` files in `packages/ts/engine-node/dist`. Load the addon
+with Node on Windows to verify it on the target architecture.
 
 ## Isolated orbs
 
@@ -148,20 +214,33 @@ override engines, `bun run test:browser`, the [Wasm orb example](examples/wasm-o
 packed consumers in Node, Bun and Chrome, including a clean NodeNext typecheck. The SDK suite
 also uses the built stream producer for compiled byte stream RPC conformance. The probe verifies
 component quarantine, physical WASI settlement, filesystem grants and calls with a one-thread libuv pool.
-Repeat `--suite native|sdk|node|browser|example|package` to run a subset. CI runs the same command in the
-`acceptance` job of the quality workflow. Incoming HTTP acceptance requires both the handler-only
+
+CI passes the Bazel-built executor test executables via `--executor-tests-dir`. The integration cases
+run with the same fixture paths and include cases marked ignored outside acceptance. Tests of Cargo
+behavior still invoke Cargo.
+
+On Linux, `just bazel-build-orb-parity <directory>` builds the parity fixture as a component.
+Pass the output to `just test-wasm-acceptance` with
+`--parity-component <directory>/tembra_orb_parity_fixture.wasm` to qualify that build.
+Repeat `--suite native|sdk|node|browser|example|package` to run a subset. Tembra CI builds the
+engines, SDK and Orb fixtures once. Parallel acceptance jobs download those outputs. One runs the
+native Rust unit and integration tests. The other runs SDK, Node, Chrome, packaged consumers,
+portable mobile and the native source stream tests. Use `--suite native-core` or
+`--suite native-streams` to run either group of native tests locally.
+Incoming HTTP acceptance requires both the handler-only
 and outgoing-proxy fixtures through `--http-handler` and `--http-proxy`. Use `--suite native` to run the Rust tests with the same complete artifact set.
 
 CI restores Cargo dependencies and pinned tools separately from the verified interpreter build cache.
 Only runs on `main` save the Cargo caches, and only after a pass. Other runs restore them when their
 keys match.
-Every build and all acceptance suites still run on cache hits. Quality matrix jobs disable debug information and incremental output to fit hosted runner disks; debug assertions remain enabled. Interpreter cache keys include its
+Every build and all acceptance suites still run on cache hits. CI matrix jobs disable debug information and incremental output to fit hosted runner disks; debug assertions remain enabled. Interpreter cache keys include its
 sources, private ABI and standard bindings, dependencies and pinned toolchains; the build rechecks
 the upstream source revision and WASI SDK archive checksum. Acceptance then packages the
 checked-in interpreter so its tests exercise the exact bytes distributed by Rust and npm.
 The test profile optimizes Cranelift's compiler while retaining debug assertions in Tembra, avoiding
-repeated unoptimized guest compilation in source-Orb tests. New branch commits cancel obsolete
-checks; main and tag validation are not interrupted. Failed acceptance logs are retained as workflow
+repeated unoptimized guest compilation in source-Orb tests. Tembra CI runs on pull requests and
+pushes to `main`. The Release workflow calls it for the release candidate. A new PR commit cancels
+obsolete checks for that PR. Failed acceptance logs are retained as workflow
 artifacts so compiler setup, test execution and fixture preparation can be investigated separately.
 
 ## Native builds
@@ -316,9 +395,10 @@ Then run the recipe of the area. Each area below names its crates and its recipe
   Orb modules, and the facade with each feature alone;
 - `just test-orb-both-ways`, which builds each Orb crate the way the other parts do not: the
   examples' Orb crates, the async and host feature fixtures and the runtime fixture's default
-  module natively, with the facade's `host`. It checks the native fixture for wasm32.
+  module natively, with the facade's `host`. It checks the native fixture for wasm32;
+- `just bazel-test` on x86-64 or Arm64 Linux, which runs the native Bazel build and test targets.
 
-`just ci` does not run `just test-wasm-acceptance`, which CI runs in its `acceptance` job. That
+`just ci` does not run `just test-wasm-acceptance`, which CI runs in its acceptance matrix. That
 recipe qualifies the isolated orbs on native Rust, Node and Chrome. It needs the built interpreter,
 the compiled fixtures and Chrome; see [Isolated orbs](#isolated-orbs).
 
@@ -330,12 +410,11 @@ with the index. The contracts and lockfiles committed beside the examples must m
 builds write. Any other edit under `examples/` must be staged or committed. Commit an edit under
 `examples/`, with the contract and the lockfile it changes, before you run `just ci`.
 
-CI runs each part in a job of its own, side by side, so that each job fits its timeout.
-Each job starts from a clean checkout and ends with `just check-clean-tree`, which fails on any
-such change. So does the `acceptance` job that runs beside them.
-A new part is a recipe in `ci` and a line in the job matrix of the
-[quality workflow](.github/workflows/quality.yml). `just check` runs `just check-ci-parts`, which
-fails when the two differ.
+Tembra CI groups check names by Core, Orbs, Tooling and Acceptance. Each part runs in its own
+parallel job with a clean checkout, then checks the checkout for changes. A new Cargo or Bun part
+is a recipe in `ci` and a line in the [workflow matrix](.github/workflows/quality.yml) with a display
+name and timeout. `just check` runs `just check-ci-parts`, which fails when the recipes and matrix
+differ.
 
 ```sh
 just ci
@@ -345,7 +424,7 @@ bun run test:browser
 ### Commands
 
 `just check` builds the engines and SDK. It checks formatting, TypeScript types and dependencies.
-It also checks that the parts of `just ci` are the jobs of the quality workflow.
+It also checks that the parts of `just ci` are the jobs of Tembra CI.
 It runs Clippy, oxlint, Rust tests, SDK tests and React Native adapter tests.
 It also runs Node compatibility tests, the WASM target check and the Rust examples.
 It does not build the interpreter, so isolated orb tests skip. Browser and isolated orb acceptance
@@ -368,7 +447,9 @@ run separately; see [Isolated orbs](#isolated-orbs).
 | `bun run test:browser`     | Exercise Chrome and a module Worker               |
 
 `just test` runs Rust tests and doctests across the workspace with all features enabled.
-It also runs `just test-minimal-host` in separate Cargo invocations, so adapter features cannot
+In Tembra CI, the `check` job delegates the facade, executor, core, bridge, runtime, contract
+and browser-binding crate suites to the Bazel job. Its Cargo run covers the rest of the workspace.
+Both paths run `just test-minimal-host` in separate Cargo invocations, so adapter features cannot
 hide dependencies through feature unification. This recurring check exercises the core and
 bridge without optional dependencies, including hook observation, and the facade with `host`
 alone for hooks, subscriptions and composition.

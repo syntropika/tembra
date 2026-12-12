@@ -137,10 +137,19 @@ jobs:
               run.path !== ".github/workflows/release.yml" || run.status !== "completed")
             throw new Error("Previous artifacts must come from a completed release workflow in this repository");
           const required = jobs.filter(job => !["publish", "npm-authentication"].includes(job.name));
+          const bazelJobs = new Set(["quality / Bazel native", "quality / Core · Native Rust tests (Bazel)"]);
+          const quality = required.filter(job => job.name.startsWith("quality / ") && !bazelJobs.has(job.name));
+          const acceptance = [["Build shared artifacts"], ["Native Rust"],
+            ["SDK, Node, Chrome, mobile and source streams", "SDK, Node, Chrome and mobile"]];
+          const splitChecks = acceptance.filter(names => quality.some(job =>
+            names.some(name => job.name === `quality / Acceptance · ${name}`)));
+          const completeQuality = splitChecks.length === 0
+            ? quality.length === 8
+            : splitChecks.length === acceptance.length && quality.length === 7 + acceptance.length;
           if (required.some(job => job.conclusion !== "success") ||
               !["validate", "interpreter", "package", "ios", "android"].every(name => required.some(job => job.name === name)) ||
               required.filter(job => job.name.startsWith("node (")).length !== 6 ||
-              required.filter(job => job.name.startsWith("quality / ")).length !== 8)
+              !completeQuality)
             throw new Error("Previous release platform, quality and package gates must all pass");
           console.log(run.head_sha);
           ')
@@ -238,8 +247,17 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version-file: .node-version
-      - run: node packages/ts/engine-node/build.ts
+          architecture: ${{ endsWith(matrix.platform, '-arm64') && 'arm64' || 'x64' }}
+      - name: Build and verify the addon with Bazel
+        if: runner.os != 'Linux' && hashFiles('.github/actions/bazel-node/action.yml') != ''
+        uses: ./.github/actions/bazel-node
+        with:
+          platform: ${{ matrix.platform }}
+      - name: Build the addon with Cargo
+        if: runner.os == 'Linux' || hashFiles('.github/actions/bazel-node/action.yml') == ''
+        run: node packages/ts/engine-node/build.ts
       - name: Load the release addon on its target platform
+        if: runner.os == 'Linux' || hashFiles('.github/actions/bazel-node/action.yml') == ''
         run: node -e "const {NodeKernel}=require('./packages/ts/engine-node/index.cjs'); new NodeKernel()"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

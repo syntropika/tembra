@@ -1,6 +1,7 @@
-name: Quality
+name: Tembra CI
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_call:
     inputs:
@@ -11,19 +12,19 @@ on:
 permissions:
   contents: read
 
-# New commits supersede branch checks; protected main and release validation finish normally.
+# New PR commits supersede older checks. Main and release validation finish normally.
 concurrency:
   group: quality-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # One job per part of `just ci`, side by side. A new part is a recipe in `ci` and one line in this
-  # matrix, `- { recipe: <name>, timeout: <minutes> }`. `just check-ci-parts`, which `just check` runs,
+  # matrix with its recipe, display name and timeout. `just check-ci-parts`, which `just check` runs,
   # fails when the two differ.
   # A cold run must take less than two thirds of its job's timeout. It takes 4 minutes of setup, the
   # recipe, and 1.5 minutes to save the cache.
   part:
-    name: just ${{ matrix.recipe }}
+    name: ${{ matrix.label }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.timeout }}
     # Debug assertions remain enabled; omit large debug sections and incremental copies on CI.
@@ -37,34 +38,34 @@ jobs:
       matrix:
         include:
           # Measured on a cold cache: 15.5 minutes, 21 with the setup and the cache save.
-          - { recipe: check, timeout: 35 }
+          - { recipe: check, label: "Core · Engines & SDK", timeout: 35, rust_tests: test-rust-ci }
           # Compiled Orbs written with `#[orb]`: the macro's output must compile and run.
           # Measured after `check`: 10 minutes. Estimated alone, where it also builds what `check`
           # built: 14 minutes, 20 with the setup and the cache save.
-          - { recipe: test-orb-examples, timeout: 35 }
+          - { recipe: test-orb-examples, label: "Orbs · Rust examples end to end", timeout: 35 }
           # The macro's fixtures, each module built as a component, std and freestanding, and
           # natively. A cold run took 3.6 minutes with 6 jobs on 32 cores, 16 minutes of CPU; the
           # estimate allows for 4 vCPUs and for downloading the crates: 8.5 minutes, 14 with the
           # setup and the cache save.
-          - { recipe: test-orb-macro, timeout: 21 }
+          - { recipe: test-orb-macro, label: "Orbs · Macro-generated components", timeout: 21 }
           # The `cargo tembra` commands on crates it scaffolds. Estimated on a cold cache: 4 minutes,
           # 9.5 with the setup and the cache save. A cold run took 1.7 minutes with 6 jobs on 32
           # cores; the estimate allows for 4 vCPUs and for downloading the crates.
-          - { recipe: test-cargo-tembra, timeout: 15 }
+          - { recipe: test-cargo-tembra, label: "Tooling · Cargo Tembra CLI", timeout: 15 }
           # One Orb built natively and as a component must answer alike. Estimated on a cold cache:
           # 6 minutes, 11.5 with the setup and the cache save. A cold run took 2.7 minutes with 6
           # jobs on 32 loaded cores; the estimate allows for 4 vCPUs.
-          - { recipe: test-orb-parity, timeout: 20 }
+          - { recipe: test-orb-parity, label: "Orbs · Native and Wasm parity", timeout: 20 }
           # Configurations only Cargo sets up, from crates/orb-macro/config-fixtures, and the
           # facade's features. Estimated on a cold cache: 6 minutes, 11.5 with the setup and the
           # cache save. A cold run took 2.5 minutes with 6 jobs on 32 cores; the estimate allows
           # for 4 vCPUs and for downloading the crates.
-          - { recipe: test-configurations, timeout: 20 }
+          - { recipe: test-configurations, label: "Orbs · Cargo configurations", timeout: 20 }
           # Each Orb crate the way the other parts do not build it: the examples' and three fixtures'
           # natively, and the native fixture checked for wasm32. Estimated on a cold cache: 5
           # minutes, 10.5 with the setup and the cache save. Cold runs took 1.7 to 2.6 minutes with
           # 6 jobs on 32 busy cores; the estimate allows for 4 vCPUs and for downloading the crates.
-          - { recipe: test-orb-both-ways, timeout: 20 }
+          - { recipe: test-orb-both-ways, label: "Orbs · Native and Wasm builds", timeout: 20 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -78,6 +79,26 @@ jobs:
           bun-version: 1.4.3
       # Restore dependencies and pinned Cargo tools, then let Cargo validate every build.
       - run: rustup show active-toolchain
+      - &cargo-cache-base
+        name: Stage the published Cargo cache inputs
+        id: cargo-cache-base
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          CACHE_BASE_REF: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if ! git fetch --no-tags --depth=1 origin "$CACHE_BASE_REF"; then
+            echo '::warning::Could not read the base revision for Cargo cache restoration.'
+            exit 0
+          fi
+          base_inputs=.git/tembra-cargo-cache-inputs
+          mkdir -p "$base_inputs"
+          mapfile -t manifests < <(
+            git ls-tree -r --name-only FETCH_HEAD -- crates/executor-wasm |
+              awk '/^crates\/executor-wasm\/[^/]+\/Cargo\.(toml|lock)$/'
+          )
+          git archive FETCH_HEAD -- justfile "${manifests[@]}" | tar -xf - -C "$base_inputs"
+          echo 'staged=true' >> "$GITHUB_OUTPUT"
       # Each part has a key of its own, since jobs that share a key race to save it, and restores what it
       # built. Only `main` saves, and only after a pass. A run that failed or was cancelled during its
       # setup used to save a small entry under the part's exact key. Later runs restored it as a full
@@ -87,37 +108,201 @@ jobs:
       # one cache to `main`: check the total against that limit when you add a part.
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
-          key: ubuntu-24.04-${{ matrix.recipe }}-${{ hashFiles('justfile', 'crates/executor-wasm/*/Cargo.toml', 'crates/executor-wasm/*/Cargo.lock') }}
+          key: ubuntu-24.04-${{ matrix.recipe }}-${{ steps.cargo-cache-base.outputs.staged == 'true' && hashFiles('.git/tembra-cargo-cache-inputs/justfile', '.git/tembra-cargo-cache-inputs/crates/executor-wasm/*/Cargo.toml', '.git/tembra-cargo-cache-inputs/crates/executor-wasm/*/Cargo.lock') || hashFiles('justfile', 'crates/executor-wasm/*/Cargo.toml', 'crates/executor-wasm/*/Cargo.lock') }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo install just --version 1.21.0 --locked
       - run: just install-tools
       - run: just install
-      - run: just ${{ matrix.recipe }}
+      - name: Share Cargo build outputs across Orb examples
+        if: matrix.recipe == 'test-orb-examples'
+        run: echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/target" >> "$GITHUB_ENV"
+      - run: just ${{ matrix.recipe }} ${{ hashFiles('MODULE.bazel') != '' && matrix.rust_tests || '' }}
       # The checkout was clean, so a change is the part's: a modified file or a new file that Git does not ignore.
       - run: just check-clean-tree
 
-  # Build the pinned interpreter and compiled provider once, then run every isolated Orb suite.
-  acceptance:
+  bazel:
+    name: Core · Native Rust tests (Bazel)
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 45
+    outputs:
+      executor-tests: ${{ steps.executor-tests.outputs.available }}
+    concurrency:
+      group: bazel-pr-cache-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.source_ref || github.ref }}
           persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      - name: Select the Bazel cache namespace
+        id: bazel-cache-key
+        env:
+          RELEASE_SOURCE_REF: ${{ inputs.source_ref }}
+          PR_NUMBER: ${{ github.event_name == 'pull_request' && github.event.pull_request.number || '' }}
+          CACHE_PLATFORM: ${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.bazelversion', 'MODULE.bazel', 'rust-toolchain.toml') }}
+        run: |
+          if [ -n "$RELEASE_SOURCE_REF" ] && [ ! -f MODULE.bazel ]; then
+            echo 'This release source predates Bazel verification.'
+            exit 0
+          fi
+          main_prefix="bazel-actions-v1-$CACHE_PLATFORM-"
+          main_key="$main_prefix$(date -u +%G-W%V)"
+          cache_dir=.cache/tembra/bazel/actions
+          prefix=$main_prefix
+          snapshot=libraries
+          if [ -f scripts/test-wasm-acceptance.ts ] && grep -Fq '"executor-tests-dir"' scripts/test-wasm-acceptance.ts; then
+            snapshot=libraries-executor-tests
+            main_key="${main_key}-executor-tests"
+            echo 'executor_tests=true' >> "$GITHUB_OUTPUT"
+          fi
+          key=$main_key
+          if [ -n "$PR_NUMBER" ]; then
+            cache_dir=".cache/tembra/bazel/pull/$PR_NUMBER/actions"
+            prefix="bazel-pr-actions-v1-$PR_NUMBER-$CACHE_PLATFORM-"
+            key="${prefix}${snapshot}"
+          fi
+          printf 'path=~/%s\nkey=%s\nprefix=%s\nmain_key=%s\nmain_prefix=%s\n' \
+            "$cache_dir" "$key" "$prefix" "$main_key" "$main_prefix" >> "$GITHUB_OUTPUT"
+          echo "BAZEL_ACTION_CACHE=$HOME/$cache_dir" >> "$GITHUB_ENV"
+      - name: Restore Bazel action results
+        id: bazel-cache
+        if: steps.bazel-cache-key.outputs.key != ''
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ${{ steps.bazel-cache-key.outputs.path }}
+          key: ${{ steps.bazel-cache-key.outputs.key }}
+          restore-keys: ${{ steps.bazel-cache-key.outputs.prefix }}
+      - name: Restore main's cache as a starting point for the PR
+        id: bazel-cache-seed
+        if: github.event_name == 'pull_request' && steps.bazel-cache.outputs.cache-matched-key == '' && steps.bazel-cache-key.outputs.key != ''
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ~/.cache/tembra/bazel/actions
+          key: ${{ steps.bazel-cache-key.outputs.main_key }}
+          restore-keys: ${{ steps.bazel-cache-key.outputs.main_prefix }}
+      - name: Move the seed into the pull request cache directory
+        if: steps.bazel-cache-seed.outputs.cache-matched-key != ''
+        run: |
+          mkdir -p "$(dirname "$BAZEL_ACTION_CACHE")"
+          mv -T -- "$HOME/.cache/tembra/bazel/actions" "$BAZEL_ACTION_CACHE"
+      - name: Build native Rust libraries and the executor tests
+        if: steps.bazel-cache-key.outputs.key != ''
+        env:
+          EXECUTOR_TESTS: ${{ steps.bazel-cache-key.outputs.executor_tests }}
+        run: |
+          targets=(//:native_libraries)
+          if [ "$EXECUTOR_TESTS" = true ]; then
+            targets+=(//crates/executor-wasm:integration_test //crates/executor-wasm:unit_test)
+          fi
+          bazelisk build --config=ci --disk_cache="$BAZEL_ACTION_CACHE" "${targets[@]}"
+      - name: Prepare the executor test executables for acceptance
+        id: executor-tests
+        if: steps.bazel-cache-key.outputs.executor_tests == 'true'
+        shell: bash
+        run: |
+          binaries="$(bazelisk info bazel-bin)/crates/executor-wasm"
+          tar -cf - -C "$binaries" integration_test unit_test | zstd -q -1 -o "$RUNNER_TEMP/executor-tests.tar.zst"
+          echo 'available=true' >> "$GITHUB_OUTPUT"
+      - name: Upload the executor test executables
+        if: steps.executor-tests.outputs.available == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: orb-acceptance-executor-tests
+          path: ${{ runner.temp }}/executor-tests.tar.zst
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      # Save reusable outputs before building the rest of the test executables.
+      - name: Check the action cache size
+        id: bazel-cache-size
+        if: (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && steps.bazel-cache-key.outputs.key != '' && steps.bazel-cache.outputs.cache-hit != 'true'
+        run: |
+          # Stop background garbage collection before the cache action reads the directory.
+          bazelisk shutdown
+          bytes=$(du -sb "$BAZEL_ACTION_CACHE" | cut -f1)
+          echo "Bazel action cache: $bytes bytes"
+          if [ "$bytes" -le 2147483648 ]; then
+            echo 'bounded=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Save reusable Bazel action results
+        if: steps.bazel-cache-size.outputs.bounded == 'true'
+        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ${{ steps.bazel-cache-key.outputs.path }}
+          key: ${{ steps.bazel-cache-key.outputs.key }}
+      - name: Run native Rust tests with Bazel
+        if: steps.bazel-cache-key.outputs.key != ''
+        run: bazelisk test --config=ci --disk_cache="$BAZEL_ACTION_CACHE" //crates/...
+      - name: Report Bazel disk use
+        if: always() && steps.bazel-cache-key.outputs.key != ''
+        run: |
+          df -h .
+          if [ -d bazel-out ]; then
+            du -sh "$(readlink -f bazel-out)"
+          fi
+      - name: Verify the build kept the checkout clean
+        if: steps.bazel-cache-key.outputs.key != ''
+        run: sh scripts/check-clean-tree.sh
+
+  acceptance-build:
+    name: Acceptance · Build shared artifacts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - &checkout-acceptance
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.source_ref || github.ref }}
+          persist-credentials: false
+      - &node-acceptance
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version-file: .node-version
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - &bun-acceptance
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.3
       - run: rustup show active-toolchain
-      # As for the parts: only `main` saves, and only after a pass. A run that failed or was cancelled
-      # during its setup would save a small entry that later runs restore as a full match.
-      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+      - *cargo-cache-base
+      - &acceptance-target-paths
+        name: Locate Cargo target directories for acceptance
+        id: acceptance-cargo-paths
+        shell: bash
+        run: |
+          {
+            echo 'workspaces<<EOF'
+            echo '. -> target'
+            target_path() {
+              local workspace="$1" target="$2"
+              if [ -d "$workspace" ]; then
+                printf '%s -> %s\n' "$workspace" "$(realpath -m --relative-to="$workspace" "$target")"
+              fi
+            }
+            target_path crates/executor-wasm/rust-provider "$RUNNER_TEMP/provider"
+            target_path crates/executor-wasm/stream-adapter "$RUNNER_TEMP/stream-adapter"
+            target_path crates/executor-wasm/rust-http-handler "$RUNNER_TEMP/http-handler/handler"
+            target_path crates/executor-wasm/rust-http-handler "$RUNNER_TEMP/http-handler/proxy"
+            target_path crates/orb-macro/runtime-fixture "$GITHUB_WORKSPACE/target/orb-macro"
+            target_path crates/orb-macro/parity-fixture "$GITHUB_WORKSPACE/target/orb-parity"
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
+      - &acceptance-cargo-cache
+        name: Restore Cargo dependencies and acceptance targets
+        id: acceptance-cargo-cache
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
-          key: ubuntu-24.04-${{ hashFiles('justfile', 'crates/executor-wasm/*/Cargo.toml', 'crates/executor-wasm/*/Cargo.lock') }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: ubuntu-24.04-acceptance-targets-v2-acceptance
+          save-if: ${{ github.ref == 'refs/heads/main' && github.job == 'acceptance-build' }}
+          workspaces: ${{ steps.acceptance-cargo-paths.outputs.workspaces }}
+      # The published archive still has useful host dependencies and Cargo tools.
+      # Keep its original path list so GitHub can match its cache version.
+      - &previous-acceptance-cache
+        name: Restore the previous Cargo acceptance archive
+        if: steps.acceptance-cargo-cache.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          shared-key: ubuntu-24.04-${{ steps.cargo-cache-base.outputs.staged == 'true' && hashFiles('.git/tembra-cargo-cache-inputs/justfile', '.git/tembra-cargo-cache-inputs/crates/executor-wasm/*/Cargo.toml', '.git/tembra-cargo-cache-inputs/crates/executor-wasm/*/Cargo.lock') || hashFiles('justfile', 'crates/executor-wasm/*/Cargo.toml', 'crates/executor-wasm/*/Cargo.lock') }}-acceptance
+          save-if: false
           workspaces: |
             . -> target
             crates/executor-wasm/rust-provider -> ${{ runner.temp }}/provider
@@ -170,37 +355,147 @@ jobs:
       - run: just build-system "$RUNNER_TEMP/provider"
       - run: just build-filesystem "$RUNNER_TEMP/provider"
       - run: just build-http-handler "$RUNNER_TEMP/http-handler"
-      # The runner image provides Google Chrome; fail here if that changes.
-      - run: google-chrome --version
-      - name: Qualify all Orb artifacts and compiled RPC streams
+      - name: Package the compiled and source Orb fixtures
         shell: bash
-        run: >-
-          just test-wasm-acceptance --out "$RUNNER_TEMP/acceptance"
-          --provider "$RUNNER_TEMP/provider/wasm32-wasip3/release/tembra_wasm_arithmetic.wasm"
-          --probe "$RUNNER_TEMP/provider/wasm32-unknown-unknown/release/tembra_wasm_probe.wasm"
-          --consumer "$RUNNER_TEMP/provider/wasm32-unknown-unknown/release/tembra_wasm_pipeline.wasm"
-          --keyed-router "$RUNNER_TEMP/provider/wasm32-unknown-unknown/release/tembra_wasm_keyed_router.wasm"
-          --contributor "$RUNNER_TEMP/provider/wasm32-unknown-unknown/release/tembra_wasm_contributor.wasm"
-          --http-client "$RUNNER_TEMP/provider/wasm32-unknown-unknown/release/tembra_wasm_http_client.wasm"
-          --sockets "$RUNNER_TEMP/provider/wasm32-unknown-unknown/release/tembra_wasm_sockets.wasm"
-          --system "$RUNNER_TEMP/provider/wasm32-unknown-unknown/release/tembra_wasm_system.wasm"
-          --filesystem "$RUNNER_TEMP/provider/wasm32-unknown-unknown/release/tembra_wasm_filesystem.wasm"
-          --http-handler "$RUNNER_TEMP/http-handler/handler/wasm32-unknown-unknown/release/tembra_wasm_http_handler.wasm"
-          --http-proxy "$RUNNER_TEMP/http-handler/proxy/wasm32-unknown-unknown/release/tembra_wasm_http_handler.wasm"
-          --resource-provider "$RUNNER_TEMP/provider/wasm32-unknown-unknown/release/tembra_wasm_resource_provider.wasm"
-          --resource-consumer "$RUNNER_TEMP/provider/wasm32-unknown-unknown/release/tembra_wasm_resource_consumer.wasm"
-          --stream-producer "$RUNNER_TEMP/provider/wasm32-unknown-unknown/release/tembra_wasm_stream_producer.wasm"
-          --stream-consumer "$RUNNER_TEMP/provider/wasm32-unknown-unknown/release/tembra_wasm_stream_consumer.wasm"
-          2>&1 | tee "$RUNNER_TEMP/acceptance.log"
+        run: |
+          inputs="$RUNNER_TEMP/acceptance-inputs"
+          mkdir -p "$inputs/components"
+          cd "$RUNNER_TEMP"
+          while read -r name component; do
+            cp -- "$component" "$inputs/components/$name.wasm"
+          done <<'COMPONENTS'
+          provider provider/wasm32-wasip3/release/tembra_wasm_arithmetic.wasm
+          probe provider/wasm32-unknown-unknown/release/tembra_wasm_probe.wasm
+          consumer provider/wasm32-unknown-unknown/release/tembra_wasm_pipeline.wasm
+          keyed-router provider/wasm32-unknown-unknown/release/tembra_wasm_keyed_router.wasm
+          contributor provider/wasm32-unknown-unknown/release/tembra_wasm_contributor.wasm
+          http-client provider/wasm32-unknown-unknown/release/tembra_wasm_http_client.wasm
+          sockets provider/wasm32-unknown-unknown/release/tembra_wasm_sockets.wasm
+          system provider/wasm32-unknown-unknown/release/tembra_wasm_system.wasm
+          filesystem provider/wasm32-unknown-unknown/release/tembra_wasm_filesystem.wasm
+          http-handler http-handler/handler/wasm32-unknown-unknown/release/tembra_wasm_http_handler.wasm
+          http-proxy http-handler/proxy/wasm32-unknown-unknown/release/tembra_wasm_http_handler.wasm
+          resource-provider provider/wasm32-unknown-unknown/release/tembra_wasm_resource_provider.wasm
+          resource-consumer provider/wasm32-unknown-unknown/release/tembra_wasm_resource_consumer.wasm
+          stream-producer provider/wasm32-unknown-unknown/release/tembra_wasm_stream_producer.wasm
+          stream-consumer provider/wasm32-unknown-unknown/release/tembra_wasm_stream_consumer.wasm
+          COMPONENTS
+          cd "$GITHUB_WORKSPACE"
+          component_args=()
+          for component in "$inputs/components/"*.wasm; do
+            name=${component##*/}
+            if [ "$name" != 'http-proxy.wasm' ]; then
+              component_args+=("--${name%.wasm}" "$component")
+            fi
+          done
+          mkdir -p "$inputs/tmp"
+          TEMBRA_TEST_ARTIFACTS="$inputs/tmp" \
+            bun scripts/test-wasm-fixtures.ts --out "$inputs/fixtures" "${component_args[@]}"
+          tar -cf "$RUNNER_TEMP/orb-acceptance.tar" \
+            -C "$RUNNER_TEMP" acceptance-inputs/components acceptance-inputs/fixtures \
+            -C "$GITHUB_WORKSPACE" packages/ts/engine-node/dist packages/ts/engine-wasm/dist packages/ts/sdk/dist
+      - run: just check-clean-tree
+      - name: Upload the acceptance inputs for both suites
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: orb-acceptance-inputs
+          path: ${{ runner.temp }}/orb-acceptance.tar
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 1
+          retention-days: 7
+
+  acceptance:
+    name: Acceptance · ${{ matrix.label }}
+    needs: [acceptance-build, bazel]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { label: Native Rust, suites: native }
+          - {
+              label: "SDK, Node, Chrome, mobile and source streams",
+              suites: sdk node browser example package,
+            }
+    steps:
+      - *checkout-acceptance
+      - *node-acceptance
+      - *bun-acceptance
+      - run: rustup show active-toolchain
+      - *cargo-cache-base
+      - *acceptance-target-paths
+      - *acceptance-cargo-cache
+      - *previous-acceptance-cache
+      - run: cargo install just --version 1.21.0 --locked
+      - run: just install-tools
+      - run: just install
+      - name: Download the shared acceptance inputs
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: orb-acceptance-inputs
+          path: ${{ runner.temp }}
+      - name: Restore the engines, SDK and Orb fixtures
+        run: |
+          tar -xf "$RUNNER_TEMP/orb-acceptance.tar" -C "$RUNNER_TEMP" acceptance-inputs
+          tar -xf "$RUNNER_TEMP/orb-acceptance.tar" -C "$GITHUB_WORKSPACE" packages
+      - name: Download the executor test executables
+        if: needs.bazel.outputs.executor-tests == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: orb-acceptance-executor-tests
+          path: ${{ runner.temp }}
+      - name: Check Chrome is available
+        if: matrix.suites != 'native'
+        run: google-chrome --version
+      - name: Run the Orb acceptance suites
+        shell: bash
+        env:
+          SUITES: ${{ matrix.suites }}
+          SPLIT_NATIVE: ${{ hashFiles('scripts/acceptance-native-targets.ts') != '' }}
+          EXECUTOR_TESTS: ${{ needs.bazel.outputs.executor-tests }}
+        run: |
+          inputs="$RUNNER_TEMP/acceptance-inputs"
+          args=(--out "$RUNNER_TEMP/acceptance" --fixtures "$inputs/fixtures")
+          if [ "$EXECUTOR_TESTS" = true ]; then
+            mkdir -p "$RUNNER_TEMP/executor-tests"
+            tar --zstd -xf "$RUNNER_TEMP/executor-tests.tar.zst" -C "$RUNNER_TEMP/executor-tests"
+            args+=(--executor-tests-dir "$RUNNER_TEMP/executor-tests")
+          fi
+          for component in "$inputs/components/"*.wasm; do
+            name=${component##*/}
+            args+=("--${name%.wasm}" "$component")
+          done
+          read -ra suites <<< "$SUITES"
+          if [ "$SPLIT_NATIVE" = 'true' ]; then
+            if [ "$SUITES" = 'native' ]; then
+              suites=(native-core)
+            else
+              suites+=(native-streams)
+            fi
+          fi
+          for suite in "${suites[@]}"; do
+            args+=(--suite "$suite")
+          done
+          just test-wasm-acceptance "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/acceptance.log"
       - name: Test portable mobile execution and foreign continuation delivery
-        run: just test-mobile-wasm packages/ts/engine-node/dist/interpreter.wasm "$RUNNER_TEMP/provider/wasm32-wasip3/release/tembra_wasm_arithmetic.wasm" "$RUNNER_TEMP/provider/wasm32-unknown-unknown/release/tembra_wasm_probe.wasm" "$RUNNER_TEMP/http-handler/handler/wasm32-unknown-unknown/release/tembra_wasm_http_handler.wasm" "$RUNNER_TEMP/provider/wasm32-unknown-unknown/release/tembra_wasm_keyed_router.wasm"
+        if: matrix.suites != 'native'
+        shell: bash
+        run: |
+          components="$RUNNER_TEMP/acceptance-inputs/components"
+          just test-mobile-wasm packages/ts/engine-node/dist/interpreter.wasm \
+            "$components/provider.wasm" "$components/probe.wasm" \
+            "$components/http-handler.wasm" "$components/keyed-router.wasm" \
+            2>&1 | tee -a "$RUNNER_TEMP/acceptance.log"
       # The checkout was clean, so a change is the suites': a modified file or a new file that Git does not ignore.
       - run: just check-clean-tree
       - name: Preserve acceptance timings and failures
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: acceptance-log
+          name: acceptance-log-${{ matrix.suites == 'native' && 'native' || 'clients' }}
           path: ${{ runner.temp }}/acceptance.log
           if-no-files-found: ignore
+          overwrite: true
           retention-days: 7

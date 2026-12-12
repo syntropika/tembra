@@ -1,0 +1,140 @@
+module(name = "tembra")
+
+bazel_dep(name = "rules_rs", version = "0.2.6")
+bazel_dep(name = "llvm", version = "0.8.27")
+bazel_dep(name = "rules_cc", version = "0.2.25")
+bazel_dep(name = "platforms", version = "1.1.0")
+
+rules_rust = use_extension("@rules_rs//rs:rules_rust.bzl", "rules_rust")
+use_repo(rules_rust, "rules_rust")
+
+toolchains = use_extension("@rules_rs//rs/toolchains:module_extension.bzl", "toolchains")
+toolchains.toolchain(
+    edition = "2024",
+    version = "1.99.0",
+)
+use_repo(toolchains, "default_rust_toolchains")
+
+register_toolchains("@default_rust_toolchains//...")
+
+llvm = use_extension("@llvm//extensions:llvm.bzl", "llvm")
+llvm.version(llvm_version = "22.1.8")
+use_repo(llvm, "llvm-project")
+
+register_toolchains("@llvm//toolchain:all")
+
+cc = use_extension("@rules_cc//cc:extensions.bzl", "cc_configure_extension")
+use_repo(cc, "local_config_cc_toolchains")
+
+crate = use_extension("@rules_rs//rs:extensions.bzl", "crate")
+crate.from_cargo(
+    cargo_lock = "//:Cargo.lock",
+    cargo_toml = "//:Cargo.toml",
+    generate_lint_config = True,
+    incompatible_no_root_alias_targets = True,
+    incompatible_no_root_crate_data = True,
+    platform_triples = [
+        "aarch64-unknown-linux-gnu",
+        "x86_64-unknown-linux-gnu",
+    ],
+)
+use_repo(crate, "crates")
+
+# Native verification uses the workspace test features. Cargo checks isolated feature sets.
+crate.annotation(
+    crate = "tembra",
+    crate_features = [
+        "authoring",
+        "embedded-interpreter",
+        "macros",
+        "rpc",
+    ],
+    repositories = ["crates"],
+)
+crate.annotation(
+    crate = "tembra-orb-native-fixture",
+    crate_features = ["archive"],
+    repositories = ["crates"],
+)
+
+# Match Cargo's optimized test dependencies so interpreter deadlines are representative.
+crate.annotation(
+    crate = "cranelift-codegen",
+    repositories = ["crates"],
+    rustc_flags = ["-Copt-level=3"],
+)
+crate.annotation(
+    crate = "pulley-interpreter",
+    rustc_flags = ["-Copt-level=3"],
+)
+
+# Resolve optional debug output during expansion, so the proc macro binary can be reused.
+crate.annotation(
+    crate = "wit-bindgen-rust-macro",
+    gen_build_script = "off",
+    patch_args = ["-p1"],
+    patches = ["//build/bazel:wit-bindgen-debug-path.patch"],
+    version = "0.63.0",
+)
+
+# Resolve the shipped addon independently of workspace test features.
+crate.from_cargo(
+    name = "node_crates",
+    build_roots = ["tembra-node-binding"],
+    cargo_lock = "//:Cargo.lock",
+    cargo_toml = "//:Cargo.toml",
+    generate_lint_config = True,
+    incompatible_no_root_alias_targets = True,
+    incompatible_no_root_crate_data = True,
+    platform_triples = [
+        "aarch64-apple-darwin",
+        "aarch64-pc-windows-msvc",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu",
+    ],
+)
+use_repo(crate, "node_crates")
+
+# Resolve the guest independently from the native facade and its optional host dependencies.
+crate.from_cargo(
+    name = "orb_crates",
+    build_roots = ["tembra-orb-parity-fixture"],
+    cargo_lock = "//:Cargo.lock",
+    cargo_toml = "//:Cargo.toml",
+    incompatible_no_root_alias_targets = True,
+    incompatible_no_root_crate_data = True,
+    platform_triples = [
+        "aarch64-unknown-linux-gnu",
+        "wasm32-unknown-unknown",
+        "x86_64-unknown-linux-gnu",
+    ],
+)
+use_repo(crate, "orb_crates")
+
+# ring needs Clang on Windows Arm64. clang-cl accepts the installed MSVC SDK flags.
+crate.annotation(
+    crate = "ring",
+    patch_args = ["-p1"],
+    patches = ["//build/bazel:ring-clang-cl.patch"],
+    repositories = ["node_crates"],
+    version = "0.17.14",
+)
+crate.annotation_select(
+    build_script_env = {"CC_aarch64_pc_windows_msvc": "$(execpath @llvm//tools:clang-cl)"},
+    build_script_tools = ["@llvm//tools:clang-cl"],
+    crate = "ring",
+    repositories = ["node_crates"],
+    triples = ["aarch64-pc-windows-msvc"],
+    version = "0.17.14",
+)
+
+single_version_override(
+    module_name = "rules_rs",
+    patch_strip = 1,
+    patches = [
+        "//build/bazel:cargo-build-roots.patch",
+        "//build/bazel:windows-rust-linker.patch",
+    ],
+)
