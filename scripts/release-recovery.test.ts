@@ -119,6 +119,24 @@ test("archive reuse requires every prior build gate and matching application sou
     expect(invoke().status).toBe(0);
     const bazelJob = { name: "quality / Bazel native", conclusion: "success" };
     expect(invoke(record, [...jobs, bazelJob]).status).toBe(0);
+    const quality = Bun.YAML.parse(
+      readFileSync(path.join(root, ".github/workflows/quality.yml"), "utf8"),
+    ) as {
+      jobs: {
+        part: { strategy: { matrix: { include: { label: string }[] } } };
+        acceptance: { name: string };
+        bazel: { name: string };
+      };
+    };
+    const renamedJobs = [
+      ...jobs.filter((job) => !job.name.startsWith("quality / ")),
+      ...[
+        ...quality.jobs.part.strategy.matrix.include.map(({ label }) => label),
+        quality.jobs.acceptance.name,
+        quality.jobs.bazel.name,
+      ].map((name) => ({ name: `quality / ${name}`, conclusion: "success" })),
+    ];
+    expect(invoke(record, renamedJobs).status).toBe(0);
     expect(invoke({ ...record, path: ".github/workflows/other.yml" }).status).not.toBe(0);
     expect(invoke({ ...record, status: "in_progress" }).status).not.toBe(0);
     for (const refused of [
@@ -126,6 +144,12 @@ test("archive reuse requires every prior build gate and matching application sou
       jobs.filter((job) => job.name !== "node (5)"),
       jobs.filter((job) => job.name !== "quality / 7"),
       [...jobs, { ...bazelJob, conclusion: "failure" }],
+      renamedJobs.filter((job) => job.name !== `quality / ${quality.jobs.acceptance.name}`),
+      renamedJobs.map((job) =>
+        job.name === `quality / ${quality.jobs.bazel.name}`
+          ? { ...job, conclusion: "failure" }
+          : job,
+      ),
     ])
       expect(invoke(record, refused).status).not.toBe(0);
     writeFileSync(path.join(directory, "justfile"), 'nightly := "nightly-2099-01-01"\n');

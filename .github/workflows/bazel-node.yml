@@ -10,19 +10,23 @@ permissions:
 
 jobs:
   node:
-    name: Node addon (${{ matrix.platform }})
+    name: Node addon · ${{ matrix.label }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: macos-15-intel
             platform: darwin-x64
+            label: macOS x64
           - os: macos-15
             platform: darwin-arm64
+            label: macOS Arm64
           - os: windows-2022
             platform: win32-x64
+            label: Windows x64
           - os: windows-11-arm
             platform: win32-arm64
+            label: Windows Arm64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     concurrency:

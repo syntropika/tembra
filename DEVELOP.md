@@ -102,7 +102,7 @@ and fetched repositories under `~/.cache/tembra/bazel` on Linux. Set per-machine
 `user.bazelrc` at the repository root. Git ignores that file. Bazel expires inactive actions and
 unused fetched repositories after seven days.
 
-The [Quality workflow](.github/workflows/quality.yml) runs the Bazel native checks in a separate
+The [Tembra CI workflow](.github/workflows/quality.yml) runs the Bazel native checks in a separate
 GitHub-hosted Ubuntu job. It restores an action-cache archive with GitHub Actions Cache and saves
 one generation per week after the library build succeeds on `main`. Each pull request uses its own
 disk directory and GitHub cache under the pull request's merge ref. Its first compatible archive can
@@ -202,13 +202,13 @@ packed consumers in Node, Bun and Chrome, including a clean NodeNext typecheck. 
 also uses the built stream producer for compiled byte stream RPC conformance. The probe verifies
 component quarantine, physical WASI settlement, filesystem grants and calls with a one-thread libuv pool.
 Repeat `--suite native|sdk|node|browser|example|package` to run a subset. CI runs the same command in the
-`acceptance` job of the quality workflow. Incoming HTTP acceptance requires both the handler-only
+`Acceptance · All Orbs across runtimes` job in Tembra CI. Incoming HTTP acceptance requires both the handler-only
 and outgoing-proxy fixtures through `--http-handler` and `--http-proxy`. Use `--suite native` to run the Rust tests with the same complete artifact set.
 
 CI restores Cargo dependencies and pinned tools separately from the verified interpreter build cache.
 Only runs on `main` save the Cargo caches, and only after a pass. Other runs restore them when their
 keys match.
-Every build and all acceptance suites still run on cache hits. Quality matrix jobs disable debug information and incremental output to fit hosted runner disks; debug assertions remain enabled. Interpreter cache keys include its
+Every build and all acceptance suites still run on cache hits. CI matrix jobs disable debug information and incremental output to fit hosted runner disks; debug assertions remain enabled. Interpreter cache keys include its
 sources, private ABI and standard bindings, dependencies and pinned toolchains; the build rechecks
 the upstream source revision and WASI SDK archive checksum. Acceptance then packages the
 checked-in interpreter so its tests exercise the exact bytes distributed by Rust and npm.
@@ -384,12 +384,11 @@ with the index. The contracts and lockfiles committed beside the examples must m
 builds write. Any other edit under `examples/` must be staged or committed. Commit an edit under
 `examples/`, with the contract and the lockfile it changes, before you run `just ci`.
 
-CI runs each part in a job of its own, side by side, so that each job fits its timeout.
-Each job starts from a clean checkout and checks for such changes at the end. So does the
-`acceptance` job that runs beside them.
-A new Cargo or Bun part is a recipe in `ci` and a line in the job matrix of the
-[quality workflow](.github/workflows/quality.yml). `just check` runs `just check-ci-parts`, which
-fails when the two differ.
+Tembra CI groups check names by Core, Orbs, Tooling and Acceptance. Each part runs in its own
+parallel job with a clean checkout, then checks the checkout for changes. A new Cargo or Bun part
+is a recipe in `ci` and a line in the [workflow matrix](.github/workflows/quality.yml) with a display
+name and timeout. `just check` runs `just check-ci-parts`, which fails when the recipes and matrix
+differ.
 
 ```sh
 just ci
@@ -399,7 +398,7 @@ bun run test:browser
 ### Commands
 
 `just check` builds the engines and SDK. It checks formatting, TypeScript types and dependencies.
-It also checks that the parts of `just ci` are the jobs of the quality workflow.
+It also checks that the parts of `just ci` are the jobs of Tembra CI.
 It runs Clippy, oxlint, Rust tests, SDK tests and React Native adapter tests.
 It also runs Node compatibility tests, the WASM target check and the Rust examples.
 It does not build the interpreter, so isolated orb tests skip. Browser and isolated orb acceptance
@@ -422,7 +421,7 @@ run separately; see [Isolated orbs](#isolated-orbs).
 | `bun run test:browser`     | Exercise Chrome and a module Worker               |
 
 `just test` runs Rust tests and doctests across the workspace with all features enabled.
-In Quality, the `check` job delegates the core, bridge, runtime, native contract and browser-binding
+In Tembra CI, the `check` job delegates the core, bridge, runtime, native contract and browser-binding
 crate suites to the Bazel job. Its Cargo run covers the rest of the workspace.
 Both paths run `just test-minimal-host` in separate Cargo invocations, so adapter features cannot
 hide dependencies through feature unification. This recurring check exercises the core and

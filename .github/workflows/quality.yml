@@ -1,4 +1,4 @@
-name: Quality
+name: Tembra CI
 on:
   push:
   pull_request:
@@ -18,12 +18,12 @@ concurrency:
 
 jobs:
   # One job per part of `just ci`, side by side. A new part is a recipe in `ci` and one line in this
-  # matrix, `- { recipe: <name>, timeout: <minutes> }`. `just check-ci-parts`, which `just check` runs,
+  # matrix with its recipe, display name and timeout. `just check-ci-parts`, which `just check` runs,
   # fails when the two differ.
   # A cold run must take less than two thirds of its job's timeout. It takes 4 minutes of setup, the
   # recipe, and 1.5 minutes to save the cache.
   part:
-    name: just ${{ matrix.recipe }}
+    name: ${{ matrix.label }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.timeout }}
     # Debug assertions remain enabled; omit large debug sections and incremental copies on CI.
@@ -37,34 +37,34 @@ jobs:
       matrix:
         include:
           # Measured on a cold cache: 15.5 minutes, 21 with the setup and the cache save.
-          - { recipe: check, timeout: 35, rust_tests: test-rust-ci }
+          - { recipe: check, label: "Core · Engines & SDK", timeout: 35, rust_tests: test-rust-ci }
           # Compiled Orbs written with `#[orb]`: the macro's output must compile and run.
           # Measured after `check`: 10 minutes. Estimated alone, where it also builds what `check`
           # built: 14 minutes, 20 with the setup and the cache save.
-          - { recipe: test-orb-examples, timeout: 35 }
+          - { recipe: test-orb-examples, label: "Orbs · Rust examples end to end", timeout: 35 }
           # The macro's fixtures, each module built as a component, std and freestanding, and
           # natively. A cold run took 3.6 minutes with 6 jobs on 32 cores, 16 minutes of CPU; the
           # estimate allows for 4 vCPUs and for downloading the crates: 8.5 minutes, 14 with the
           # setup and the cache save.
-          - { recipe: test-orb-macro, timeout: 21 }
+          - { recipe: test-orb-macro, label: "Orbs · Macro-generated components", timeout: 21 }
           # The `cargo tembra` commands on crates it scaffolds. Estimated on a cold cache: 4 minutes,
           # 9.5 with the setup and the cache save. A cold run took 1.7 minutes with 6 jobs on 32
           # cores; the estimate allows for 4 vCPUs and for downloading the crates.
-          - { recipe: test-cargo-tembra, timeout: 15 }
+          - { recipe: test-cargo-tembra, label: "Tooling · Cargo Tembra CLI", timeout: 15 }
           # One Orb built natively and as a component must answer alike. Estimated on a cold cache:
           # 6 minutes, 11.5 with the setup and the cache save. A cold run took 2.7 minutes with 6
           # jobs on 32 loaded cores; the estimate allows for 4 vCPUs.
-          - { recipe: test-orb-parity, timeout: 20 }
+          - { recipe: test-orb-parity, label: "Orbs · Native and Wasm parity", timeout: 20 }
           # Configurations only Cargo sets up, from crates/orb-macro/config-fixtures, and the
           # facade's features. Estimated on a cold cache: 6 minutes, 11.5 with the setup and the
           # cache save. A cold run took 2.5 minutes with 6 jobs on 32 cores; the estimate allows
           # for 4 vCPUs and for downloading the crates.
-          - { recipe: test-configurations, timeout: 20 }
+          - { recipe: test-configurations, label: "Orbs · Cargo configurations", timeout: 20 }
           # Each Orb crate the way the other parts do not build it: the examples' and three fixtures'
           # natively, and the native fixture checked for wasm32. Estimated on a cold cache: 5
           # minutes, 10.5 with the setup and the cache save. Cold runs took 1.7 to 2.6 minutes with
           # 6 jobs on 32 busy cores; the estimate allows for 4 vCPUs and for downloading the crates.
-          - { recipe: test-orb-both-ways, timeout: 20 }
+          - { recipe: test-orb-both-ways, label: "Orbs · Native and Wasm builds", timeout: 20 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -120,7 +120,7 @@ jobs:
       - run: just check-clean-tree
 
   bazel:
-    name: Bazel native
+    name: Core · Native Rust tests (Bazel)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     concurrency:
@@ -213,6 +213,7 @@ jobs:
 
   # Build the pinned interpreter and compiled provider once, then run every isolated Orb suite.
   acceptance:
+    name: Acceptance · All Orbs across runtimes
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:

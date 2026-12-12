@@ -137,10 +137,11 @@ jobs:
               run.path !== ".github/workflows/release.yml" || run.status !== "completed")
             throw new Error("Previous artifacts must come from a completed release workflow in this repository");
           const required = jobs.filter(job => !["publish", "npm-authentication"].includes(job.name));
+          const bazelJobs = new Set(["quality / Bazel native", "quality / Core · Native Rust tests (Bazel)"]);
           if (required.some(job => job.conclusion !== "success") ||
               !["validate", "interpreter", "package", "ios", "android"].every(name => required.some(job => job.name === name)) ||
               required.filter(job => job.name.startsWith("node (")).length !== 6 ||
-              required.filter(job => job.name.startsWith("quality / ") && job.name !== "quality / Bazel native").length !== 8)
+              required.filter(job => job.name.startsWith("quality / ") && !bazelJobs.has(job.name)).length !== 8)
             throw new Error("Previous release platform, quality and package gates must all pass");
           console.log(run.head_sha);
           ')
