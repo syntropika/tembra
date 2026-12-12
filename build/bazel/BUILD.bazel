@@ -1,0 +1,4 @@
+exports_files([
+    "rust.bzl",
+    "wit-bindgen-debug-path.patch",
+])

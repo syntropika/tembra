@@ -15,6 +15,7 @@ Use [mise](https://mise.jdx.dev/) to install and select the pinned development t
 | Bun                                                          | [mise.toml](mise.toml) and [.bun-version](.bun-version)                 | TypeScript dependencies, builds and tests                             |
 | Node.js                                                      | [mise.toml](mise.toml) and [.node-version](.node-version)               | SDK compatibility tests for Node                                      |
 | Just                                                         | [mise.toml](mise.toml) and [CI workflow](.github/workflows/quality.yml) | Repository commands                                                   |
+| Bazelisk                                                     | [mise.toml](mise.toml) and [.bazelversion](.bazelversion)               | Native Rust builds and tests                                          |
 | wasm-bindgen, wasm-component-ld, cargo-machete and git-cliff | [justfile](justfile)                                                    | WASM bindings, component linking, dependency checks and the changelog |
 | Chrome or Chromium                                           | `TEMBRA_BROWSER`                                                        | Browser and module Worker acceptance                                  |
 
@@ -70,6 +71,38 @@ Rust. The engine scripts package its output, and wasm-bindgen generates the brow
 
 The SDK build emits JavaScript and declarations. Bun can import SDK TypeScript sources directly.
 Engine artifacts live in their owning package's `dist` directory.
+
+### Native Rust with Bazel
+
+Bazel builds and tests the native Rust targets on Linux. It reads dependency versions from
+`Cargo.lock` and provisions the Rust and LLVM toolchains pinned in `MODULE.bazel`. Keep the
+Rust version there aligned with `rust-toolchain.toml`.
+
+```sh
+just bazel-build
+just bazel-test
+just bazel-test //crates/tembra/...
+```
+
+The definitions beside the Rust manifests declare the runtime, facade, contract, macro and
+native fixture targets. They also build and test the executor and mobile Rust libraries on the
+host. Cargo still checks its own feature configurations, compilation diagnostics and subprocess
+tests. Node, Swift, Kotlin, the browser, compiled Wasm acceptance and releases use the build
+recipes documented in this guide. Run `just bazel-lock` after changing inputs to Bzlmod and
+commit the updated `MODULE.bazel.lock`.
+
+Bazelisk uses a per-worktree output base. Worktrees share the action cache, dependency downloads
+and fetched repositories under `~/.cache/tembra/bazel` on Linux. Set per-machine overrides in
+`user.bazelrc` at the repository root. Git ignores that file. Bazel expires inactive actions and
+unused fetched repositories after seven days.
+
+The [Quality workflow](.github/workflows/quality.yml) runs the Bazel native checks in a separate
+GitHub-hosted Ubuntu job. It restores an action-cache archive with GitHub Actions Cache and saves
+one generation per week after the library build succeeds on `main`. The tests run in the same job
+and reuse the library build outputs and the disk cache. Bazel validates cached actions
+against their inputs and builds any misses. This job uses the repository cache quota and needs no
+external storage credentials. Its Bazel config keeps the disk cache bounded and uses the process
+wrapper sandbox on the hosted image.
 
 ## Isolated orbs
 
@@ -316,7 +349,8 @@ Then run the recipe of the area. Each area below names its crates and its recipe
   Orb modules, and the facade with each feature alone;
 - `just test-orb-both-ways`, which builds each Orb crate the way the other parts do not: the
   examples' Orb crates, the async and host feature fixtures and the runtime fixture's default
-  module natively, with the facade's `host`. It checks the native fixture for wasm32.
+  module natively, with the facade's `host`. It checks the native fixture for wasm32;
+- `just bazel-test`, which runs the native Bazel build and test targets.
 
 `just ci` does not run `just test-wasm-acceptance`, which CI runs in its `acceptance` job. That
 recipe qualifies the isolated orbs on native Rust, Node and Chrome. It needs the built interpreter,
@@ -331,9 +365,9 @@ builds write. Any other edit under `examples/` must be staged or committed. Comm
 `examples/`, with the contract and the lockfile it changes, before you run `just ci`.
 
 CI runs each part in a job of its own, side by side, so that each job fits its timeout.
-Each job starts from a clean checkout and ends with `just check-clean-tree`, which fails on any
-such change. So does the `acceptance` job that runs beside them.
-A new part is a recipe in `ci` and a line in the job matrix of the
+Each job starts from a clean checkout and checks for such changes at the end. So does the
+`acceptance` job that runs beside them.
+A new Cargo or Bun part is a recipe in `ci` and a line in the job matrix of the
 [quality workflow](.github/workflows/quality.yml). `just check` runs `just check-ci-parts`, which
 fails when the two differ.
 
@@ -368,7 +402,9 @@ run separately; see [Isolated orbs](#isolated-orbs).
 | `bun run test:browser`     | Exercise Chrome and a module Worker               |
 
 `just test` runs Rust tests and doctests across the workspace with all features enabled.
-It also runs `just test-minimal-host` in separate Cargo invocations, so adapter features cannot
+In Quality, the `check` job delegates the core, bridge, runtime, native contract and browser-binding
+crate suites to the Bazel job. Its Cargo run covers the rest of the workspace.
+Both paths run `just test-minimal-host` in separate Cargo invocations, so adapter features cannot
 hide dependencies through feature unification. This recurring check exercises the core and
 bridge without optional dependencies, including hook observation, and the facade with `host`
 alone for hooks, subscriptions and composition.

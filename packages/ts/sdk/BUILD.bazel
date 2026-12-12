@@ -1,0 +1,23 @@
+filegroup(
+    name = "bridge_commands",
+    srcs = ["src/bridge/commands.ts"],
+    visibility = ["//crates/bridge:__pkg__"],
+)
+
+filegroup(
+    name = "executor_fixtures",
+    srcs = [
+        "test/fixtures/wasm-orb/contract.wit",
+        "test/fixtures/wasm-orb/orb.ts",
+    ],
+    visibility = ["//crates/executor-wasm:__pkg__"],
+)
+
+filegroup(
+    name = "interpreter_snapshots",
+    srcs = [
+        "src/interpreter/abi.ts",
+        "src/interpreter/standard.ts",
+    ],
+    visibility = ["//crates/executor-wasm:__pkg__"],
+)

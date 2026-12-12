@@ -117,12 +117,15 @@ test("archive reuse requires every prior build gate and matching application sou
       });
     };
     expect(invoke().status).toBe(0);
+    const bazelJob = { name: "quality / Bazel native", conclusion: "success" };
+    expect(invoke(record, [...jobs, bazelJob]).status).toBe(0);
     expect(invoke({ ...record, path: ".github/workflows/other.yml" }).status).not.toBe(0);
     expect(invoke({ ...record, status: "in_progress" }).status).not.toBe(0);
     for (const refused of [
       jobs.map((job) => (job.name === "ios" ? { ...job, conclusion: "failure" } : job)),
       jobs.filter((job) => job.name !== "node (5)"),
       jobs.filter((job) => job.name !== "quality / 7"),
+      [...jobs, { ...bazelJob, conclusion: "failure" }],
     ])
       expect(invoke(record, refused).status).not.toBe(0);
     writeFileSync(path.join(directory, "justfile"), 'nightly := "nightly-2099-01-01"\n');

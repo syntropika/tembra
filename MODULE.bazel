@@ -1,0 +1,70 @@
+module(name = "tembra")
+
+bazel_dep(name = "rules_rs", version = "0.2.6")
+bazel_dep(name = "llvm", version = "0.8.27")
+
+rules_rust = use_extension("@rules_rs//rs:rules_rust.bzl", "rules_rust")
+use_repo(rules_rust, "rules_rust")
+
+toolchains = use_extension("@rules_rs//rs/toolchains:module_extension.bzl", "toolchains")
+toolchains.toolchain(
+    edition = "2024",
+    version = "1.99.0",
+)
+use_repo(toolchains, "default_rust_toolchains")
+
+register_toolchains("@default_rust_toolchains//...")
+
+llvm = use_extension("@llvm//extensions:llvm.bzl", "llvm")
+llvm.version(llvm_version = "22.1.8")
+use_repo(llvm, "llvm-project")
+
+register_toolchains("@llvm//toolchain:all")
+
+crate = use_extension("@rules_rs//rs:extensions.bzl", "crate")
+crate.from_cargo(
+    cargo_lock = "//:Cargo.lock",
+    cargo_toml = "//:Cargo.toml",
+    generate_lint_config = True,
+    incompatible_no_root_alias_targets = True,
+    incompatible_no_root_crate_data = True,
+    platform_triples = [
+        "aarch64-unknown-linux-gnu",
+        "x86_64-unknown-linux-gnu",
+    ],
+)
+use_repo(crate, "crates")
+
+# Native verification uses the workspace test features. Cargo checks isolated feature sets.
+crate.annotation(
+    crate = "tembra",
+    crate_features = [
+        "authoring",
+        "embedded-interpreter",
+        "macros",
+        "rpc",
+    ],
+)
+crate.annotation(
+    crate = "tembra-orb-native-fixture",
+    crate_features = ["archive"],
+)
+
+# Match Cargo's optimized test dependencies so interpreter deadlines are representative.
+crate.annotation(
+    crate = "cranelift-codegen",
+    rustc_flags = ["-Copt-level=3"],
+)
+crate.annotation(
+    crate = "pulley-interpreter",
+    rustc_flags = ["-Copt-level=3"],
+)
+
+# Resolve optional debug output during expansion, so the proc macro binary can be reused.
+crate.annotation(
+    crate = "wit-bindgen-rust-macro",
+    gen_build_script = "off",
+    patch_args = ["-p1"],
+    patches = ["//build/bazel:wit-bindgen-debug-path.patch"],
+    version = "0.63.0",
+)

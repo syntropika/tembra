@@ -30,3 +30,7 @@ __pycache__/
 # Local task evidence and operational artifacts.
 /.artifacts/
 /.worktrees/
+
+# Bazel's convenience symlinks and local overrides.
+/bazel-*
+/user.bazelrc

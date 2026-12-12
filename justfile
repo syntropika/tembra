@@ -10,6 +10,18 @@ default:
 install:
     bun install --frozen-lockfile
 
+# Build the native Rust targets. Pass labels to select a package or target.
+bazel-build *targets="//:native_libraries":
+    bazelisk build "$@"
+
+# Test the native Rust targets. Pass labels or Bazel test flags to narrow the run.
+bazel-test *targets="//crates/...":
+    bazelisk test "$@"
+
+# Refresh Bzlmod after a toolchain or dependency change.
+bazel-lock:
+    bazelisk test --lockfile_mode=update --nobuild //crates/...
+
 build-sdk:
     bun run --cwd packages/ts/sdk build
 
@@ -34,8 +46,17 @@ lint:
 deps:
     cargo machete
 
-test: build-node build-wasm build-sdk
+test-rust:
     cargo test --locked --workspace --all-features
+
+# Quality's Bazel job covers these native suites. Keep Cargo's separate feature checks below.
+test-rust-ci:
+    cargo test --locked --workspace --all-features \
+        --exclude tembra-core --exclude tembra-bridge --exclude tembra-runtime \
+        --exclude tembra-contracts --exclude tembra-contracts-wasm --exclude tembra-browser-wasm
+
+test rust-tests="test-rust": build-node build-wasm build-sdk
+    just "$1"
     cargo test --locked -p tembra --no-default-features --features wasm --test embedded_interpreter
     cargo test --locked -p tembra-executor-wasm --no-default-features --lib external_interpreter_stays_out_of_the_test_executable
     just test-minimal-host
@@ -337,11 +358,11 @@ test-orb-both-ways:
         exit 1
     fi
 
-check: fmt-check check-ci-parts check-embedded-interpreter build-node build-wasm build-sdk
+check rust-tests="test-rust": fmt-check check-ci-parts check-embedded-interpreter build-node build-wasm build-sdk
     bun run typecheck
     just lint
     just deps
-    just test
+    just test "$1"
     just check-wasm
     just examples
 
@@ -389,7 +410,7 @@ ci: _record-tree \
     test-orb-parity \
     test-configurations \
     test-orb-both-ways \
-    && _compare-tree
+    && bazel-test _compare-tree
 
 # Fail when the parts of `ci` and the recipes of the job matrix in the quality workflow differ.
 check-ci-parts:

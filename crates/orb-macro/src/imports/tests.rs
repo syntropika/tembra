@@ -7,7 +7,7 @@ fn component_imports_wrap_sync_bindings_without_adding_an_await_or_a_yield() {
     let analysis = analyze(
         Options {
             package: Some(literal("example:consumer@1.0.0")),
-            wit: Some(format!("{}/native-fixture/wit", env!("CARGO_MANIFEST_DIR"))),
+            wit: Some("native-fixture/wit".into()),
             imports: vec![literal("example:protocol/codec@1.0.0")],
             ..Options::default()
         },
@@ -55,7 +55,7 @@ fn resource_variant_cases_do_not_use_the_guest_type_escape() {
     let analysis = analyze(
         Options {
             package: Some(literal("example:consumer@1.0.0")),
-            wit: Some(format!("{}/native-fixture/wit", env!("CARGO_MANIFEST_DIR"))),
+            wit: Some("native-fixture/wit".into()),
             imports: vec![literal("example:protocol/packets@1.0.0")],
             ..Options::default()
         },
@@ -76,10 +76,7 @@ fn keyed_declared_hooks_share_the_exported_types_in_both_builds() {
     let analysis = analyze(
         Options {
             package: Some(literal("example:consumer@1.0.0")),
-            wit: Some(format!(
-                "{}/runtime-fixture/admission",
-                env!("CARGO_MANIFEST_DIR")
-            )),
+            wit: Some("runtime-fixture/admission".into()),
             keyed: vec![literal("example:admission/guard@1.0.0")],
             ..Options::default()
         },

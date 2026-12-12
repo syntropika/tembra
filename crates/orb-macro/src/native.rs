@@ -419,11 +419,19 @@ fn orb(
             ::core::result::Result::Ok(orb)
         }
     };
+    // Cargo supplies an absolute manifest directory. Resolve a relative one before rustc looks
+    // for the include beside the source file that called the macro.
+    let manifest = std::env::var_os("CARGO_MANIFEST_DIR")
+        .map(std::path::PathBuf::from)
+        .filter(|dir| dir.is_relative())
+        .and_then(|dir| std::path::absolute(dir.join("Cargo.toml")).ok())
+        .map(|path| Literal::string(&path.to_string_lossy()));
+    let manifest = match manifest {
+        Some(path) => quote! { #path },
+        None => quote! { ::core::concat!(::core::env!("CARGO_MANIFEST_DIR"), "/Cargo.toml") },
+    };
     quote! {
-        const _: &[u8] = ::core::include_bytes!(::core::concat!(
-            ::core::env!("CARGO_MANIFEST_DIR"),
-            "/Cargo.toml"
-        ));
+        const _: &[u8] = ::core::include_bytes!(#manifest);
 
         #[doc = #doc]
         pub fn orb(#parameter) -> ::#facade::Result<::#facade::Orb> {

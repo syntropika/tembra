@@ -140,7 +140,7 @@ jobs:
           if (required.some(job => job.conclusion !== "success") ||
               !["validate", "interpreter", "package", "ios", "android"].every(name => required.some(job => job.name === name)) ||
               required.filter(job => job.name.startsWith("node (")).length !== 6 ||
-              required.filter(job => job.name.startsWith("quality / ")).length !== 8)
+              required.filter(job => job.name.startsWith("quality / ") && job.name !== "quality / Bazel native").length !== 8)
             throw new Error("Previous release platform, quality and package gates must all pass");
           console.log(run.head_sha);
           ')

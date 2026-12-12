@@ -6755,8 +6755,12 @@ fn the_native_side_generates_orb_from_the_manifest_and_the_services() {
     .unwrap_or_else(|error| panic!("{error}"));
     let root = native(&module, &[]);
     let ledger = native(&module, &["ledger"]);
+    let (manifest, _) = root
+        .split_once(" ;")
+        .expect("first item tracks the manifest");
+    assert!(manifest.starts_with("const _ : & [u8] = :: core :: include_bytes !"));
+    assert!(manifest.contains("/Cargo.toml"));
     for expected in [
-        "const _ : & [u8] = :: core :: include_bytes ! (:: core :: concat ! (:: core :: env ! (\"CARGO_MANIFEST_DIR\") , \"/Cargo.toml\")) ;",
         "pub fn orb () -> :: tembra :: Result < :: tembra :: Orb > { orb_named (\"ledgers\" , 3u32) }",
         "pub fn orb_named (name : & str , api_version : u32) -> :: tembra :: Result < :: tembra :: Orb > { :: core :: result :: Result :: Ok (:: tembra :: Orb :: new (name , api_version) . service (self :: __TembraRegistry :: < 1 > :: __tembra_service_ledger (name))) }",
         "struct __TembraRegistry < const SCOPE : usize > ;",

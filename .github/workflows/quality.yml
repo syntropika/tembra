@@ -37,7 +37,7 @@ jobs:
       matrix:
         include:
           # Measured on a cold cache: 15.5 minutes, 21 with the setup and the cache save.
-          - { recipe: check, timeout: 35 }
+          - { recipe: check, timeout: 35, rust_tests: test-rust-ci }
           # Compiled Orbs written with `#[orb]`: the macro's output must compile and run.
           # Measured after `check`: 10 minutes. Estimated alone, where it also builds what `check`
           # built: 14 minutes, 20 with the setup and the cache save.
@@ -92,9 +92,66 @@ jobs:
       - run: cargo install just --version 1.21.0 --locked
       - run: just install-tools
       - run: just install
-      - run: just ${{ matrix.recipe }}
+      - run: just ${{ matrix.recipe }} ${{ hashFiles('MODULE.bazel') != '' && matrix.rust_tests || '' }}
       # The checkout was clean, so a change is the part's: a modified file or a new file that Git does not ignore.
       - run: just check-clean-tree
+
+  bazel:
+    name: Bazel native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.source_ref || github.ref }}
+          persist-credentials: false
+      - name: Select a weekly cache generation
+        id: bazel-cache-key
+        env:
+          RELEASE_SOURCE_REF: ${{ inputs.source_ref }}
+        run: |
+          if [ -n "$RELEASE_SOURCE_REF" ] && [ ! -f MODULE.bazel ]; then
+            echo 'This release source predates Bazel verification.'
+            exit 0
+          fi
+          echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+      - name: Restore Bazel action results
+        id: bazel-cache
+        if: steps.bazel-cache-key.outputs.week != ''
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ~/.cache/tembra/bazel/actions
+          key: bazel-actions-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.bazelversion', 'MODULE.bazel', 'rust-toolchain.toml') }}-${{ steps.bazel-cache-key.outputs.week }}
+          restore-keys: bazel-actions-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.bazelversion', 'MODULE.bazel', 'rust-toolchain.toml') }}-
+      - name: Build native Rust libraries with Bazel
+        if: steps.bazel-cache-key.outputs.week != ''
+        run: bazelisk build --config=ci //:native_libraries
+      # Save the successful library build before test binaries enter the disk cache.
+      - name: Check the action cache size
+        id: bazel-cache-size
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bazel-cache-key.outputs.week != '' && steps.bazel-cache.outputs.cache-hit != 'true'
+        run: |
+          bytes=$(du -sb ~/.cache/tembra/bazel/actions | cut -f1)
+          echo "Bazel action cache: $bytes bytes"
+          if [ "$bytes" -le 2147483648 ]; then
+            echo 'bounded=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Save Bazel action results from main
+        if: steps.bazel-cache-size.outputs.bounded == 'true'
+        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ~/.cache/tembra/bazel/actions
+          key: ${{ steps.bazel-cache.outputs.cache-primary-key }}
+      - name: Run native Rust tests with Bazel
+        if: steps.bazel-cache-key.outputs.week != ''
+        run: bazelisk test --config=ci //crates/...
+      - name: Verify the build kept the checkout clean
+        run: |
+          changes=$(git status --porcelain --untracked-files=normal)
+          if [ -n "$changes" ]; then
+            printf 'The checks changed the tree:\n%s\n' "$changes"
+            exit 1
+          fi
 
   # Build the pinned interpreter and compiled provider once, then run every isolated Orb suite.
   acceptance:
