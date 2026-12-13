@@ -1,7 +1,5 @@
 name: Release
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
     inputs:
       release_tag:
@@ -109,7 +107,7 @@ jobs:
         run: |
           if [ "$RELEASE_EVENT" = push ] || [ -n "$RELEASE_TAG_INPUT" ]; then
             if [ "$RELEASE_EVENT" = workflow_dispatch ]; then
-              test "$GITHUB_REF" = refs/heads/main
+              test "$GITHUB_REF" = refs/heads/test/pr31-ci-base-20261213042556
             fi
             tag="$RELEASE_REF"
             test "$(git rev-parse "refs/tags/$tag^{commit}")" = "$(git rev-parse HEAD)"
@@ -461,47 +459,3 @@ jobs:
           path: target/package/*.crate
           if-no-files-found: error
 
-  publish:
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
-    needs: [validate, package]
-    runs-on: ubuntu-22.04
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      id-token: write
-    env:
-      USE_CRATES_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN != '' }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ needs.validate.outputs.ref }}
-          persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version-file: .node-version
-          registry-url: https://registry.npmjs.org
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: 1.4.3
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: npm-release
-          path: ${{ runner.temp }}/release/npm
-      - name: Authenticate to crates.io with OIDC
-        id: crates
-        if: env.USE_CRATES_TOKEN != 'true'
-        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: crate-release
-          path: ${{ runner.temp }}/release/crates
-      - name: Publish crates in dependency order
-        env:
-          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN || steps.crates.outputs.token }}
-        run: bun scripts/release.ts publish-crates "$RELEASE_TAG" "$RUNNER_TEMP/release/crates"
-      - name: Publish npm archives in dependency order
-        env:
-          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: bun scripts/release.ts publish-npm "$RELEASE_TAG" "$RUNNER_TEMP/release/npm"

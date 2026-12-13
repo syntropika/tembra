@@ -116,7 +116,7 @@ runs:
       shell: bash
       run: sh scripts/check-clean-tree.sh
     - name: Stop Bazel before archiving the cache
-      if: steps.restore.outputs.cache-hit != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+      if: steps.restore.outputs.cache-hit != 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/test/pr31-ci-base-20261213042556'))
       id: stop
       shell: node {0}
       run: |

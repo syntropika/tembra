@@ -3,7 +3,7 @@ name: Bazel Node addons
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [test/pr31-ci-base-20261213042556]
 
 permissions:
   contents: read
@@ -15,6 +15,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - os: ubuntu-24.04
+            platform: linux-x64
+            label: Linux x64
           - os: macos-15-intel
             platform: darwin-x64
             label: macOS x64
