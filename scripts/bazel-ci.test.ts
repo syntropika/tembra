@@ -15,7 +15,11 @@ interface Job {
 function workflow(name: string) {
   return Bun.YAML.parse(
     readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8"),
-  ) as { jobs: Record<string, Job>; permissions?: Record<string, string> };
+  ) as {
+    on?: Record<string, unknown>;
+    jobs: Record<string, Job>;
+    permissions?: Record<string, string>;
+  };
 }
 
 const bazel = workflow("quality").jobs.bazel!;
@@ -155,27 +159,55 @@ test("pull request commits share a cache path and key scoped to their pull reque
   }
 });
 
-test("merged pull request cleanup deletes only matching cache IDs and tolerates eviction", () => {
-  expect(cleanup.if).toBe("github.event.pull_request.merged");
-  expect(cleanupWorkflow.permissions).toEqual({ actions: "write" });
-  expect(bazel.concurrency.group).toContain("bazel-pr-cache-");
-  expect(cleanup.concurrency.group).toBe(
-    "${{ matrix.group }}-${{ github.event.pull_request.number }}${{ matrix.suffix }}",
-  );
-  expect(cleanup.strategy?.matrix.include[0]).toEqual({
-    group: "bazel-pr-cache",
-    prefix: "bazel-pr-actions-v1",
-    suffix: "",
+test("cache cleanup runs after main pushes and reconciles late PR cache writes", () => {
+  expect(cleanupWorkflow.on).toEqual({
+    push: { branches: ["main"] },
+    workflow_run: { workflows: ["Tembra CI", "Bazel Node addons"], types: ["completed"] },
   });
+  expect(cleanup.if).toBe(
+    "github.event_name == 'push' || github.event.workflow_run.event == 'pull_request'",
+  );
+  expect(cleanupWorkflow.permissions).toEqual({ actions: "write", "pull-requests": "read" });
+  expect(cleanup.steps).toHaveLength(1);
+});
+
+test("cleanup removes only Bazel cache IDs scoped to PRs merged into main", () => {
   const directory = mkdtempSync(path.join(tmpdir(), "tembra-bazel-cache-cleanup-"));
+  const cache = (id: number, ref: string, key: string) => ({ id, ref, key });
+  const prRef = "refs/pull/31/merge";
+  const scoped = [
+    cache(17, prRef, "bazel-pr-actions-v1-31-Linux-X64-pinned-libraries"),
+    ...["linux-x64", "darwin-x64", "darwin-arm64", "win32-x64", "win32-arm64"].map(
+      (platform, index) => cache(18 + index, prRef, `bazel-pr-node-v1-31-${platform}-pinned`),
+    ),
+    cache(23, prRef, "bazel-pr-node-cross-v1-31-win32-x64-pinned"),
+    cache(24, prRef, "bazel-pr-node-cross-v1-31-win32-arm64-pinned"),
+  ];
+  const keep = [
+    cache(90, "refs/heads/main", "bazel-node-v1-linux-x64-pinned"),
+    cache(91, "refs/heads/main", scoped[0]!.key),
+    cache(92, "refs/pull/32/merge", "bazel-pr-actions-v1-32-open"),
+    cache(93, "refs/pull/33/merge", "bazel-pr-actions-v1-33-closed"),
+    cache(94, "refs/pull/34/merge", "bazel-pr-actions-v1-34-other-base"),
+    cache(95, prRef, "bazel-pr-node-v1-310-linux-x64-pinned"),
+    cache(96, prRef, "interpreter-Linux-X64-pinned"),
+  ];
   try {
     const gh = `gh() {
       printf '%s\\n' "$*" >> "$CALLS"
       case "$2" in
         --paginate)
-          if [ ! -e "$SEEN" ]; then
-            touch "$SEEN"
-            printf '17\\n19\\n'
+          if [[ " $* " == *" -f ref=$PR_REF "* ]]; then
+            if [ ! -e "$SEEN" ]; then
+              touch "$SEEN"
+              printf '%s\\n' "$OWNED" "$KEEP"
+            elif [ "$REMAINING" = true ]; then
+              printf '%s\\n' "$OWNED" "$KEEP"
+            else
+              printf '%s\\n' "$KEEP"
+            fi
+          else
+            printf '%s\\n' "$KEEP" "$OWNED"
           fi
           ;;
         --method)
@@ -184,10 +216,18 @@ test("merged pull request cleanup deletes only matching cache IDs and tolerates 
             return 1
           fi
           ;;
+        repos/syntropika/tembra/pulls/*)
+          case "\${2##*/}" in
+            31) printf '%s\\n' '{"merged":true,"base":{"ref":"main"}}' ;;
+            32|33) printf '%s\\n' '{"merged":false,"base":{"ref":"main"}}' ;;
+            34) printf '%s\\n' '{"merged":true,"base":{"ref":"release"}}' ;;
+            *) return 2 ;;
+          esac | jq -r "$4"
+          ;;
         *) return 2 ;;
       esac
     }`;
-    const invoke = (scenario: string, error: string, prefix = "bazel-pr-actions-v1-31-") => {
+    const invoke = (scenario: string, error: string, remaining = false) => {
       const calls = path.join(directory, `${scenario}-calls`);
       const result = spawnSync(
         "bash",
@@ -199,74 +239,37 @@ test("merged pull request cleanup deletes only matching cache IDs and tolerates 
             CALLS: calls,
             SEEN: path.join(directory, `${scenario}-seen`),
             DELETE_ERROR: error,
+            REMAINING: String(remaining),
             GITHUB_REPOSITORY: "syntropika/tembra",
-            PR_NUMBER: "31",
-            CACHE_KEY_PREFIX: prefix,
+            PR_REF: prRef,
+            OWNED: JSON.stringify({ actions_caches: scoped }),
+            KEEP: JSON.stringify({ actions_caches: keep }),
           },
         },
       );
       return { result, calls: readFileSync(calls, "utf8").trim().split("\n") };
     };
+
     const evicted = invoke("evicted", "Not Found (HTTP 404)");
     expect(evicted.result.status).toBe(0);
-    const list =
-      "api --paginate --method GET repos/syntropika/tembra/actions/caches -f ref=refs/pull/31/merge -f key=bazel-pr-actions-v1-31- -f per_page=100 --jq .actions_caches[].id";
-    expect(evicted.calls).toEqual([
-      list,
-      "api --method DELETE repos/syntropika/tembra/actions/caches/17",
-      "api --method DELETE repos/syntropika/tembra/actions/caches/19",
-      list,
-    ]);
-
-    const node = workflow("bazel-node").jobs.node!;
-    expect(node.concurrency.group).toBe(
-      "bazel-pr-node-cache-${{ github.event.pull_request.number || github.run_id }}-${{ matrix.platform }}",
+    expect(evicted.result.stdout).toContain("No Bazel caches remain for merged PR #31.");
+    expect(evicted.calls.filter((call) => call.startsWith("api --method DELETE"))).toEqual(
+      scoped.map(({ id }) => `api --method DELETE repos/syntropika/tembra/actions/caches/${id}`),
     );
-    expect(node.strategy?.matrix.include.map(({ platform }) => platform)).toEqual([
-      "darwin-x64",
-      "darwin-arm64",
-    ]);
-    expect(workflow("quality").jobs["acceptance-node"]?.concurrency.group).toBe(
-      "bazel-pr-node-cache-${{ github.event.pull_request.number || github.run_id }}-linux-x64",
-    );
-    for (const platform of [
-      "linux-x64",
-      "darwin-x64",
-      "darwin-arm64",
-      "win32-x64",
-      "win32-arm64",
-    ]) {
-      expect(cleanup.strategy?.matrix.include).toContainEqual({
-        group: "bazel-pr-node-cache",
-        prefix: "bazel-pr-node-v1",
-        suffix: `-${platform}`,
-      });
-      const prefix = `bazel-pr-node-v1-31-${platform}-`;
-      const addon = invoke(platform!, "Not Found (HTTP 404)", prefix);
-      expect(addon.result.status).toBe(0);
-      expect(addon.calls[0]).toBe(list.replace("bazel-pr-actions-v1-31-", prefix));
-    }
-
-    const windows = workflow("bazel-node").jobs["windows-build"]!;
-    expect(windows.concurrency.group).toBe(
-      "bazel-pr-node-cross-cache-${{ github.event.pull_request.number || github.run_id }}-win32-${{ matrix.arch }}",
-    );
-    expect(windows.strategy?.matrix.include.map(({ arch }) => arch)).toEqual(["x64", "arm64"]);
-    for (const { arch } of windows.strategy!.matrix.include) {
-      expect(cleanup.strategy?.matrix.include).toContainEqual({
-        group: "bazel-pr-node-cross-cache",
-        prefix: "bazel-pr-node-cross-v1",
-        suffix: `-win32-${arch}`,
-      });
-      const prefix = `bazel-pr-node-cross-v1-31-win32-${arch}-`;
-      const cross = invoke(`cross-${arch}`, "Not Found (HTTP 404)", prefix);
-      expect(cross.result.status).toBe(0);
-      expect(cross.calls[0]).toBe(list.replace("bazel-pr-actions-v1-31-", prefix));
+    const list = `api --paginate --method GET repos/syntropika/tembra/actions/caches -f ref=${prRef} -f key=bazel-pr- -f per_page=100`;
+    expect(evicted.calls.filter((call) => call.includes("-f ref="))).toEqual([list, list]);
+    for (const number of [31, 32, 33, 34]) {
+      expect(evicted.calls).toContain(
+        `api repos/syntropika/tembra/pulls/${number} --jq .merged and .base.ref == "main"`,
+      );
     }
 
     const denied = invoke("denied", "Forbidden (HTTP 403)");
     expect(denied.result.status).toBe(1);
     expect(denied.result.stderr).toContain("Forbidden (HTTP 403)");
+    const retained = invoke("retained", "Not Found (HTTP 404)", true);
+    expect(retained.result.status).toBe(1);
+    expect(retained.result.stderr).toContain("Bazel caches remain for merged PR #31.");
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

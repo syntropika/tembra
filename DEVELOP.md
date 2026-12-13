@@ -108,7 +108,8 @@ one generation per week after the library build succeeds on `main`. Each pull re
 disk directory and GitHub cache under the pull request's merge ref. Its first compatible archive can
 start from `main`. Later commits restore that pull request archive and Bazel rebuilds changed
 inputs. The [cleanup workflow](.github/workflows/bazel-cache-cleanup.yml) removes the Bazel entries
-for that pull request after merge.
+for pull requests merged into `main`. It runs on pushes to `main` and after PR workflows finish
+to catch archives saved during a merge.
 
 The tests run in the same job and reuse the library build outputs and disk cache. The cache also
 includes the executor unit and integration test executables, which CI passes to the native acceptance jobs.
@@ -124,7 +125,7 @@ C++ toolchain and Git Bash.
 
 The Node jobs restore GitHub action caches by platform, architecture and Bazel toolchain. Each
 pull request saves its own archive under its merge ref and can seed it from the matching `main`
-archive. Cleanup waits for each platform's cache writer and deletes the PR archives after merge.
+archive. Cleanup deletes the merged PR archives by cache ID within its merge ref.
 Windows cross-build caches use separate keys and directories for x64 and Arm64. The shared archives
 keep Rust compiler outputs. Windows SDK setup runs on each Linux runner.
 
