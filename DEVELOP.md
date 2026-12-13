@@ -496,3 +496,5 @@ just test-mobile-wasm /path/to/interpreter.wasm /path/to/arithmetic-component.wa
 ```
 
 This checks portable execution, heap isolation, filesystem/network grants, compiled calls, foreign continuation delivery and invalidation. It complements application tests on iOS and Android; a successful host run does not establish handset qualification.
+
+<!-- Temporary cache-seeding verification. -->
