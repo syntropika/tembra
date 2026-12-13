@@ -1,0 +1,11 @@
+filegroup(
+    name = "orb_sources",
+    srcs = [
+        "contract.wit",
+        "orb.ts",
+    ],
+    visibility = [
+        "//crates/executor-wasm:__pkg__",
+        "//crates/mobile:__pkg__",
+    ],
+)

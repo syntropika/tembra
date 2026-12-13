@@ -864,7 +864,8 @@ pub(crate) fn nested(file: &str) -> Option<String> {
 pub(crate) fn absolute(dir: &str) -> syn::Result<PathBuf> {
     let manifest = std::env::var_os("CARGO_MANIFEST_DIR")
         .ok_or_else(|| error("CARGO_MANIFEST_DIR is not set"))?;
-    Ok(PathBuf::from(manifest).join(dir))
+    std::path::absolute(PathBuf::from(manifest).join(dir))
+        .map_err(|cause| error(format!("the consumed WIT directory {dir:?}: {cause}")))
 }
 
 /// The callback of one hook, read from the consumed packages: its name, and how the bindings spell

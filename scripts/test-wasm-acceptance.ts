@@ -2,6 +2,8 @@
 // The packaged interpreter must already exist; see DEVELOP.md#isolated-orbs.
 import { spawnSync } from "node:child_process";
 import {
+  accessSync,
+  constants,
   cpSync,
   existsSync,
   mkdirSync,
@@ -12,12 +14,15 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { nativeTargets, sourceStreams } from "./acceptance-native-targets.ts";
+import { nativeIntegrationShard } from "./acceptance-shards.ts";
 import { stagePackage } from "./release/npm.ts";
 
 const suites = ["native", "sdk", "node", "browser", "example", "package"];
+const nativeGroups = ["native-core", "native-streams"] as const;
 const usage =
   "Usage: bun scripts/test-wasm-acceptance.ts --out <directory> --provider <component.wasm> " +
-  `--probe <component.wasm> --consumer <component.wasm> --keyed-router <component.wasm> --contributor <component.wasm> --http-client <component.wasm> --sockets <component.wasm> --system <component.wasm> --filesystem <component.wasm> --http-handler <component.wasm> --http-proxy <component.wasm> --resource-provider <component.wasm> --resource-consumer <component.wasm> --stream-producer <component.wasm> --stream-consumer <component.wasm> [--fixtures <directory>] [--suite <${suites.join("|")}>]...`;
+  `--probe <component.wasm> --consumer <component.wasm> --keyed-router <component.wasm> --contributor <component.wasm> --http-client <component.wasm> --sockets <component.wasm> --system <component.wasm> --filesystem <component.wasm> --http-handler <component.wasm> --http-proxy <component.wasm> --resource-provider <component.wasm> --resource-consumer <component.wasm> --stream-producer <component.wasm> --stream-consumer <component.wasm> [--fixtures <directory>] [--executor-tests-dir <directory>] [--native-fixtures <directory>] [--rpc-host <executable>] [--integration-shard <index/count>] [--parity-component <component.wasm>] [--suite <${[...suites, ...nativeGroups].join("|")}>]...`;
 const { values } = parseArgs({
   options: {
     out: { type: "string" },
@@ -37,6 +42,11 @@ const { values } = parseArgs({
     "stream-producer": { type: "string" },
     "stream-consumer": { type: "string" },
     fixtures: { type: "string" },
+    "executor-tests-dir": { type: "string" },
+    "native-fixtures": { type: "string" },
+    "rpc-host": { type: "string" },
+    "integration-shard": { type: "string" },
+    "parity-component": { type: "string" },
     suite: { type: "string", multiple: true },
   },
 });
@@ -60,9 +70,39 @@ if (
 )
   throw new Error(usage);
 const selected = values.suite ?? suites;
-for (const name of selected) if (!suites.includes(name)) throw new Error(usage);
+for (const name of selected)
+  if (![...suites, ...nativeGroups].includes(name)) throw new Error(usage);
 
 const root = path.resolve(import.meta.dir, "..");
+const executorTests = values["executor-tests-dir"] && path.resolve(values["executor-tests-dir"]);
+const nativeFixtures = values["native-fixtures"] && path.resolve(values["native-fixtures"]);
+const rpcHost = values["rpc-host"] && path.resolve(values["rpc-host"]);
+const rpcEnv: Record<string, string> = {};
+if (rpcHost) {
+  if (!nativeFixtures) throw new Error("--rpc-host requires --native-fixtures");
+  accessSync(rpcHost, constants.X_OK);
+  rpcEnv.TEMBRA_RPC_HOST = rpcHost;
+  rpcEnv.TEMBRA_RPC_COMPONENT = path.join(nativeFixtures, "import-provider.wasm");
+  rpcEnv.TEMBRA_RPC_SHAPES_COMPONENT = path.join(nativeFixtures, "rpc-shapes.wasm");
+  accessSync(rpcEnv.TEMBRA_RPC_COMPONENT, constants.R_OK);
+  accessSync(rpcEnv.TEMBRA_RPC_SHAPES_COMPONENT, constants.R_OK);
+}
+const parityComponent = values["parity-component"] && path.resolve(values["parity-component"]);
+const shard = values["integration-shard"]?.split("/").map(Number);
+if (
+  shard &&
+  (!/^[1-9]\d*\/[1-9]\d*$/.test(values["integration-shard"]!) ||
+    !shard.every(Number.isSafeInteger) ||
+    shard[0]! > shard[1]! ||
+    !executorTests ||
+    selected.length !== 1 ||
+    selected[0] !== "native-core")
+)
+  throw new Error("--integration-shard requires a valid index/count and Bazel native-core tests");
+if (executorTests) {
+  accessSync(path.join(executorTests, "integration_test"), constants.X_OK);
+  accessSync(path.join(executorTests, "unit_test"), constants.X_OK);
+}
 const out = path.resolve(values.out);
 const relative = path.relative(out, root);
 // The runner replaces its own subdirectories, so the output cannot contain the checkout.
@@ -103,6 +143,7 @@ for (const file of [
   resourceConsumer,
   streamProducer,
   streamConsumer,
+  ...(parityComponent ? [parityComponent] : []),
 ])
   if (!existsSync(file)) throw new Error(`Missing acceptance input: ${file}`);
 // Native, Node and browser suites must qualify the same packaged interpreter bytes.
@@ -205,44 +246,99 @@ const environment = {
   TEMBRA_WASM_STREAM_CONSUMER: streamConsumer,
   TEMBRA_WASM_SOURCE_HANDLER: path.join(fixtures, "ingress-carrier.wasm"),
 };
+
+/** Execute the native acceptance cases with their real fixture paths. */
+function testExecutor(
+  suite: "native" | "native-core" | "native-streams",
+  scope: Record<string, string>,
+) {
+  for (const [name, file] of Object.entries(scope))
+    if (!existsSync(file)) throw new Error(`Missing acceptance input ${name}: ${file}`);
+
+  if (executorTests) {
+    const integration = path.join(executorTests, "integration_test");
+    const streamModules = sourceStreams.map((name) => `test_${name}::`);
+    if (shard) {
+      const listing = run(integration, ["--list", "--format", "terse"], scope, true);
+      const names = nativeIntegrationShard(listing, shard[0]!, shard[1]!);
+      console.log(`Running ${names.length} native integration tests in shard ${shard.join("/")}`);
+      if (shard[0] === 1) run(path.join(executorTests, "unit_test"), ["--include-ignored"], scope);
+      run(integration, ["--include-ignored", "--exact", ...names], scope);
+      return;
+    }
+    const filters =
+      suite === "native-streams"
+        ? streamModules
+        : suite === "native-core"
+          ? streamModules.flatMap((name) => ["--skip", name])
+          : [];
+    if (suite !== "native-streams")
+      run(path.join(executorTests, "unit_test"), ["--include-ignored"], scope);
+    run(integration, ["--include-ignored", ...filters], scope);
+    return;
+  }
+  const packageName = "tembra-executor-wasm";
+  let targets = ["--tests"];
+  if (suite !== "native") {
+    const metadata = JSON.parse(
+      run("cargo", ["metadata", "--locked", "--no-deps", "--format-version", "1"], {}, true),
+    ) as {
+      packages: { name: string; targets: Parameters<typeof nativeTargets>[0] }[];
+    };
+    const executor = metadata.packages.find(({ name }) => name === packageName);
+    if (!executor) throw new Error(`Cargo metadata is missing ${packageName}`);
+    targets = nativeTargets(executor.targets, suite);
+  }
+  run(
+    "cargo",
+    ["test", "--locked", "-p", packageName, ...targets, "--", "--include-ignored"],
+    scope,
+  );
+}
+
 const timings: string[] = [];
 for (const suite of selected) {
   const started = performance.now();
-  if (suite === "native") {
-    const macro = path.resolve(root, process.env.CARGO_TARGET_DIR ?? "target", "orb-macro");
-    run("just", ["build-orb-macro", macro]);
-    run("just", ["build-import-resources", macro]);
-    run("just", ["build-wit-state", macro]);
+  if (suite === "native-streams") {
+    testExecutor(suite, environment);
+  } else if (suite === "native" || suite === "native-core") {
+    const macro =
+      nativeFixtures ?? path.resolve(root, process.env.CARGO_TARGET_DIR ?? "target", "orb-macro");
     const parity = path.resolve(root, process.env.CARGO_TARGET_DIR ?? "target", "orb-parity");
-    run("just", ["build-orb-parity", parity]);
+    if (!nativeFixtures) {
+      run("just", ["build-orb-macro", macro]);
+      run("just", ["build-import-resources", macro]);
+      run("just", ["build-wit-state", macro]);
+      if (!parityComponent) run("just", ["build-orb-parity", parity]);
+    }
     // Acceptance runs both self-contained components and tests requiring these real artifacts.
-    run(
-      "cargo",
-      ["test", "--locked", "-p", "tembra-executor-wasm", "--tests", "--", "--include-ignored"],
-      {
-        ...environment,
-        TEMBRA_WASM_ORB_WIT_STATE: path.join(macro, "wit-state.wasm"),
-        TEMBRA_WASM_CODEC_PROVIDER: path.join(macro, "codec-provider.wasm"),
-        TEMBRA_WASM_CODEC_CONSUMER: path.join(macro, "codec-consumer.wasm"),
-        TEMBRA_WASM_IMPORT_PROVIDER: path.join(macro, "import-provider.wasm"),
-        TEMBRA_WASM_IMPORT_CONSUMER: path.join(macro, "import-consumer.wasm"),
-        TEMBRA_WASM_PACKET_READER: path.join(macro, "packet-reader.wasm"),
-        TEMBRA_WASM_ORB_MACRO_ASYNC: path.join(
-          macro,
-          "wasm32-unknown-unknown/release/tembra_orb_macro_async_fixture.wasm",
-        ),
-        TEMBRA_WASM_ORB_MACRO_STD: path.join(macro, "std.wasm"),
-        TEMBRA_WASM_ORB_MACRO_NO_STD: path.join(macro, "no-std.wasm"),
-        TEMBRA_WASM_ORB_PARITY: path.join(
-          parity,
-          "wasm32-unknown-unknown/release/tembra_orb_parity_fixture.wasm",
-        ),
-        TEMBRA_WASM_SCRATCH: fresh("scratch"),
-      },
-    );
+    testExecutor(suite, {
+      ...environment,
+      TEMBRA_WASM_ORB_WIT_STATE: path.join(macro, "wit-state.wasm"),
+      TEMBRA_WASM_CODEC_PROVIDER: path.join(macro, "codec-provider.wasm"),
+      TEMBRA_WASM_CODEC_CONSUMER: path.join(macro, "codec-consumer.wasm"),
+      TEMBRA_WASM_IMPORT_PROVIDER: path.join(macro, "import-provider.wasm"),
+      TEMBRA_WASM_IMPORT_CONSUMER: path.join(macro, "import-consumer.wasm"),
+      TEMBRA_WASM_PACKET_READER: path.join(macro, "packet-reader.wasm"),
+      TEMBRA_WASM_ORB_MACRO_ASYNC: path.join(
+        macro,
+        nativeFixtures
+          ? "async.wasm"
+          : "wasm32-unknown-unknown/release/tembra_orb_macro_async_fixture.wasm",
+      ),
+      TEMBRA_WASM_ORB_MACRO_STD: path.join(macro, "std.wasm"),
+      TEMBRA_WASM_ORB_MACRO_NO_STD: path.join(macro, "no-std.wasm"),
+      TEMBRA_WASM_ORB_PARITY:
+        parityComponent ??
+        (nativeFixtures
+          ? path.join(nativeFixtures, "parity.wasm")
+          : path.join(parity, "wasm32-unknown-unknown/release/tembra_orb_parity_fixture.wasm")),
+      TEMBRA_WASM_SCRATCH: fresh("scratch"),
+    });
   } else if (suite === "sdk") {
     run(bun, ["run", "--cwd", "packages/ts/sdk", "test"], environment);
-    run("just", ["test-rpc-compiled-streams", streamProducer], environment);
+    if (rpcHost) run("just", ["test-rpc-resources"], { ...environment, ...rpcEnv });
+    run("just", ["test-rpc-compiled-streams", streamProducer], { ...environment, ...rpcEnv });
   } else if (suite === "node") {
     run(bun, ["run", "--cwd", "packages/ts/sdk", "test:node"], {
       ...environment,
@@ -258,7 +354,7 @@ for (const suite of selected) {
       TEMBRA_WASM_BROWSER_ENGINE: alternate,
     });
     run(bun, ["run", "test:browser"]);
-    run("just", ["test-rpc-browser"]);
+    run("just", ["test-rpc-browser"], rpcEnv);
   } else if (suite === "example") {
     const example = fresh("example");
     run(bun, ["examples/wasm-orb/build.ts", "--provider", provider, "--out", example]);

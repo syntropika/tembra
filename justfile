@@ -10,6 +10,18 @@ default:
 install:
     bun install --frozen-lockfile
 
+# Build the native Rust targets. Pass labels to select a package or target.
+bazel-build *targets="//:native_libraries":
+    bazelisk build "$@"
+
+# Test the native Rust targets. Pass labels or Bazel test flags to narrow the run.
+bazel-test *targets="//crates/...":
+    bazelisk test "$@"
+
+# Refresh Bzlmod after a toolchain or dependency change.
+bazel-lock:
+    bazelisk build --lockfile_mode=update --nobuild //crates/...
+
 build-sdk:
     bun run --cwd packages/ts/sdk build
 
@@ -34,14 +46,30 @@ lint:
 deps:
     cargo machete
 
-test: build-node build-wasm build-sdk
+test-rust:
     cargo test --locked --workspace --all-features
+
+# Quality's Bazel job covers these native suites. Keep Cargo's separate feature checks below.
+test-rust-ci:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    fixtures=()
+    if [ "${TEMBRA_CI_SHARED_NATIVE:-false}" = true ]; then
+        fixtures+=(--exclude tembra-orb-native-fixture)
+    fi
+    cargo test --locked --workspace --all-features \
+        --exclude tembra-core --exclude tembra-bridge --exclude tembra-runtime \
+        --exclude tembra-contracts --exclude tembra-contracts-wasm --exclude tembra-browser-wasm \
+        --exclude tembra --exclude tembra-executor-wasm "${fixtures[@]}"
+
+test rust-tests="test-rust": build-node build-wasm build-sdk
+    just "$1"
     cargo test --locked -p tembra --no-default-features --features wasm --test embedded_interpreter
     cargo test --locked -p tembra-executor-wasm --no-default-features --lib external_interpreter_stays_out_of_the_test_executable
     just test-minimal-host
-    just test-native-fixture
-    just test-native-rpc
-    bun test scripts/release*.test.ts
+    if [ "${TEMBRA_CI_SHARED_NATIVE:-false}" != true ]; then just test-native-fixture; fi
+    just test-native-rpc "${TEMBRA_CI_SHARED_NATIVE:-false}"
+    bun test scripts/release*.test.ts scripts/bazel-ci.test.ts
     bun run --cwd packages/ts/sdk test
     bun run --cwd packages/ts/sdk test:node
     bun run --cwd packages/ts/react-native test
@@ -130,8 +158,15 @@ build-filesystem target-dir toolchain=nightly:
 # Compile the incoming HTTP handler fixture: its handler-only world into "$1/handler" and its proxy
 # world, which also imports the outgoing client, into "$1/proxy".
 build-http-handler target-dir toolchain=nightly:
-    cargo +"$2" rustc --locked --release --target wasm32-unknown-unknown --manifest-path crates/executor-wasm/rust-http-handler/Cargo.toml --target-dir "$1/handler" -- -Clinker=wasm-component-ld
-    cargo +"$2" rustc --locked --release --target wasm32-unknown-unknown --manifest-path crates/executor-wasm/rust-http-handler/Cargo.toml --target-dir "$1/proxy" --features proxy -- -Clinker=wasm-component-ld
+    #!/usr/bin/env bash
+    set -euo pipefail
+    release=wasm32-unknown-unknown/release
+    component=tembra_wasm_http_handler.wasm
+    mkdir -p "$1/handler/$release" "$1/proxy/$release"
+    cargo +"$2" rustc --locked --release --target wasm32-unknown-unknown --manifest-path crates/executor-wasm/rust-http-handler/Cargo.toml --target-dir "$1/cargo" -- -Clinker=wasm-component-ld
+    cp "$1/cargo/$release/$component" "$1/handler/$release/$component"
+    cargo +"$2" rustc --locked --release --target wasm32-unknown-unknown --manifest-path crates/executor-wasm/rust-http-handler/Cargo.toml --target-dir "$1/cargo" --features proxy -- -Clinker=wasm-component-ld
+    cp "$1/cargo/$release/$component" "$1/proxy/$release/$component"
 
 # Rebuild the private source-path stream adapter the executor embeds (64 KiB shadow stack).
 build-stream-adapter target-dir toolchain=nightly:
@@ -152,30 +187,50 @@ test-hook-lifecycle: build-node build-wasm build-sdk
     cargo test --locked -p tembra-core -p tembra-runtime -p tembra -p tembra-executor-wasm --all-features
 
 # Exchange actual SDK RPC frames with native and stable-built Rust-hosted providers.
-test-native-rpc:
+test-native-rpc shared-resources="false":
     cargo build --locked -p tembra --features rpc,authoring --example rpc
     TEMBRA_NATIVE_RPC="$(realpath "${CARGO_TARGET_DIR:-target}")/debug/examples/rpc" bun test packages/ts/sdk/test/rpc-native.test.ts
-    just test-rpc-resources
+    if [ "$1" != true ]; then just test-rpc-resources; fi
 
 # Build both providers for the same generated RPC client without a browser component.
 build-rpc-resources:
     cargo build --locked -p tembra-executor-wasm --example rpc_resources
     cargo rustc --locked --release --target wasm32-unknown-unknown --manifest-path crates/orb-macro/runtime-fixture/Cargo.toml --no-default-features --features rpc-provider --target-dir "${CARGO_TARGET_DIR:-target}/orb-macro" -- -Clinker=wasm-component-ld
     cp "${CARGO_TARGET_DIR:-target}/orb-macro/wasm32-unknown-unknown/release/tembra_orb_runtime_fixture.wasm" "${CARGO_TARGET_DIR:-target}/orb-macro/rpc-provider.wasm"
-    cargo rustc --locked --release --target wasm32-unknown-unknown --manifest-path crates/executor-wasm/rust-resource-provider/Cargo.toml --target-dir "${CARGO_TARGET_DIR:-target}/orb-macro" -- -Clinker=wasm-component-ld
+    just build-rpc-shapes "${CARGO_TARGET_DIR:-target}/orb-macro"
+
+build-rpc-shapes target-dir:
+    cargo rustc --locked --release --target wasm32-unknown-unknown --manifest-path crates/executor-wasm/rust-resource-provider/Cargo.toml --target-dir "$1" -- -Clinker=wasm-component-ld
+
+# Local runs build their own artifacts. CI supplies the same fixture inputs once.
+[private]
+with-rpc-resources +command:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -z "${TEMBRA_RPC_HOST:-}" ]; then
+        just build-rpc-resources
+        target="$(realpath "${CARGO_TARGET_DIR:-target}")"
+        export TEMBRA_RPC_HOST="$target/debug/examples/rpc_resources"
+        export TEMBRA_RPC_COMPONENT="$target/orb-macro/rpc-provider.wasm"
+        export TEMBRA_RPC_SHAPES_COMPONENT="$target/orb-macro/wasm32-unknown-unknown/release/tembra_wasm_resource_provider.wasm"
+    fi
+    test -x "$TEMBRA_RPC_HOST"
+    test -f "$TEMBRA_RPC_COMPONENT"
+    test -f "$TEMBRA_RPC_SHAPES_COMPONENT"
+    exec "$@"
 
 # Exercise owned resources over real RPC bytes with both executor types.
-test-rpc-resources: build-rpc-resources
-    TEMBRA_RPC_HOST="$(realpath "${CARGO_TARGET_DIR:-target}")/debug/examples/rpc_resources" TEMBRA_RPC_COMPONENT="$(realpath "${CARGO_TARGET_DIR:-target}")/orb-macro/rpc-provider.wasm" TEMBRA_RPC_SHAPES_COMPONENT="$(realpath "${CARGO_TARGET_DIR:-target}")/orb-macro/wasm32-unknown-unknown/release/tembra_wasm_resource_provider.wasm" bun test packages/ts/sdk/test/rpc-resources.test.ts packages/ts/sdk/test/rpc-data.test.ts packages/ts/sdk/test/rpc-streams.test.ts
+test-rpc-resources:
+    just with-rpc-resources bun test packages/ts/sdk/test/rpc-resources.test.ts packages/ts/sdk/test/rpc-data.test.ts packages/ts/sdk/test/rpc-streams.test.ts
 
 # Test compiled streaming over RPC using the producer already built for acceptance.
 test-rpc-compiled-streams producer:
-    cargo build --locked -p tembra-executor-wasm --example rpc_resources
-    TEMBRA_RPC_HOST="$(realpath "${CARGO_TARGET_DIR:-target}")/debug/examples/rpc_resources" TEMBRA_RPC_STREAM_COMPONENT="$(realpath "$1")" bun test packages/ts/sdk/test/rpc-streams.test.ts --test-name-pattern '^a compiled'
+    if [ -z "${TEMBRA_RPC_HOST:-}" ]; then cargo build --locked -p tembra-executor-wasm --example rpc_resources; fi
+    TEMBRA_RPC_HOST="${TEMBRA_RPC_HOST:-$(realpath "${CARGO_TARGET_DIR:-target}")/debug/examples/rpc_resources}" TEMBRA_RPC_STREAM_COMPONENT="$(realpath "$1")" bun test packages/ts/sdk/test/rpc-streams.test.ts --test-name-pattern '^a compiled'
 
 # Use the generated client in Chrome over WebSocket RPC to the real Rust host.
-test-rpc-browser: build-rpc-resources
-    TEMBRA_RPC_HOST="$(realpath "${CARGO_TARGET_DIR:-target}")/debug/examples/rpc_resources" TEMBRA_RPC_COMPONENT="$(realpath "${CARGO_TARGET_DIR:-target}")/orb-macro/rpc-provider.wasm" TEMBRA_RPC_SHAPES_COMPONENT="$(realpath "${CARGO_TARGET_DIR:-target}")/orb-macro/wasm32-unknown-unknown/release/tembra_wasm_resource_provider.wasm" bun packages/ts/test/rpc-resources.ts
+test-rpc-browser:
+    just with-rpc-resources bun packages/ts/test/rpc-resources.ts
 
 check-wasm:
     cargo check --locked -p tembra-core -p tembra-browser-wasm --target wasm32-unknown-unknown --all-features
@@ -267,6 +322,26 @@ test-orb-parity:
     TEMBRA_WASM_ORB_PARITY="$fixture_target/wasm32-unknown-unknown/release/tembra_orb_parity_fixture.wasm" \
         cargo test --locked -p tembra-executor-wasm --test orb_macro_parity -- --ignored
 
+# Build the parity component with Bazel on Linux, using the SDK's pinned component tools.
+bazel-build-orb-parity out-dir:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "$(uname -sm)" in
+        "Linux x86_64"|"Linux aarch64") host="$(uname -m)" ;;
+        *) echo 'The Bazel Orb guest build requires x86-64 or Arm64 Linux.' >&2; exit 1 ;;
+    esac
+    args=(--config=ci -c opt --platforms=@rules_rs//rs/platforms:wasm32-unknown-unknown
+          "--host_platform=@rules_rs//rs/platforms:$host-unknown-linux-gnu")
+    bazelisk build "${args[@]}" //build/bazel/wasm:parity
+    module="$(bazelisk cquery "${args[@]}" --output=files //build/bazel/wasm:parity)"
+    execution_root="$(bazelisk info execution_root)"
+    mkdir -p "$1"
+    output="$(cd "$1" && pwd)/tembra_orb_parity_fixture.wasm"
+    bun --cwd packages/ts/sdk -e '
+        import { componentNew } from "@bytecodealliance/jco-transpile/wasm-tools";
+        await Bun.write(process.argv[2], await componentNew(await Bun.file(process.argv[1]).bytes()));
+    ' "$execution_root/$module" "$output"
+
 # Build with Cargo the fixtures of crates/orb-macro/config-fixtures and the facade's features; a failing test names its configuration.
 test-configurations:
     cargo test --locked -p tembra-orb-macro --test configurations -- --ignored
@@ -337,11 +412,11 @@ test-orb-both-ways:
         exit 1
     fi
 
-check: fmt-check check-ci-parts check-embedded-interpreter build-node build-wasm build-sdk
+check rust-tests="test-rust": fmt-check check-ci-parts check-embedded-interpreter build-node build-wasm build-sdk
     bun run typecheck
     just lint
     just deps
-    just test
+    just test "$1"
     just check-wasm
     just examples
 
@@ -389,7 +464,10 @@ ci: _record-tree \
     test-orb-parity \
     test-configurations \
     test-orb-both-ways \
-    && _compare-tree
+    && _bazel-test-linux _compare-tree
+
+_bazel-test-linux:
+    case "$(uname -sm)" in "Linux x86_64"|"Linux aarch64") just bazel-test ;; esac
 
 # Fail when the parts of `ci` and the recipes of the job matrix in the quality workflow differ.
 check-ci-parts:
@@ -410,15 +488,7 @@ check-ci-parts:
 
 # Fail on any modified or deleted file, and on any new file that .gitignore does not list; CI runs it after each part, on a clean checkout.
 check-clean-tree:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    # Show new files whatever `status.showUntrackedFiles` says.
-    changes="$(git status --porcelain --untracked-files=normal)"
-    if [ -n "$changes" ]; then
-        echo "The checks changed the tree:" >&2
-        echo "$changes" >&2
-        exit 1
-    fi
+    sh scripts/check-clean-tree.sh
 
 # Print the id of a Git tree that holds the working tree as it is: the tracked files with their changes, and the new files that .gitignore does not list, but no nested repository that HEAD does not record.
 _tree:

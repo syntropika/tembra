@@ -1,0 +1,7 @@
+ignore_directories([
+    ".artifacts",
+    ".worktrees",
+    "**/dist",
+    "**/node_modules",
+    "**/target",
+])

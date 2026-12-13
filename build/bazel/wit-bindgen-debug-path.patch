@@ -1,0 +1,24 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,7 +1,7 @@
+ use proc_macro2::{Span, TokenStream};
+ use quote::ToTokens;
+ use std::collections::HashMap;
+-use std::path::{Path, PathBuf};
++use std::path::PathBuf;
+ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+ use syn::parse::{Error, Parse, ParseStream, Result};
+ use syn::punctuated::Punctuated;
+@@ -307,9 +307,10 @@
+         // place a formatted version of the expanded code into a file. This file
+         // will then show up in rustc error messages for any codegen issues and can
+         // be inspected manually.
+-        if std::env::var("WIT_BINDGEN_DEBUG").is_ok() || self.debug {
++        if (std::env::var("WIT_BINDGEN_DEBUG").is_ok() || self.debug)
++            && let Some(root) = std::env::var_os("OUT_DIR").map(PathBuf::from)
++        {
+             static INVOCATION: AtomicUsize = AtomicUsize::new(0);
+-            let root = Path::new(env!("DEBUG_OUTPUT_DIR"));
+             let world_name = &self.resolve.worlds[self.world].name;
+             let n = INVOCATION.fetch_add(1, Relaxed);
+             let path = root.join(format!("{world_name}{n}.rs"));

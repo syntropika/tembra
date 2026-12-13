@@ -33,22 +33,22 @@ const IMPLEMENTATION: &str = "mod events {
     }
 }";
 
-fn contract() -> PathBuf {
+fn check_contract() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test-wit");
     assert_eq!(
         std::fs::read_to_string(dir.join("events.wit")).unwrap(),
         CONTRACT
     );
-    dir
 }
 
 fn expanded(source: &str) -> syn::Result<String> {
+    check_contract();
     let options = Options {
         package: Some(syn::LitStr::new(
             "example:consumer@1.0.0",
             proc_macro2::Span::call_site(),
         )),
-        wit: Some(contract().display().to_string()),
+        wit: Some("test-wit".into()),
         ..Options::default()
     };
     expand(

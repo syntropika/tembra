@@ -24,6 +24,12 @@ use tembra_orb_native_fixture::calculator;
 use wit_component::WitPrinter;
 use wit_parser::Resolve;
 
+// Cargo supplies its own executable path. The Bazel acceptance binary uses the runner's Cargo.
+const CARGO: &str = match option_env!("CARGO") {
+    Some(path) => path,
+    None => "cargo",
+};
+
 fn component(variable: &str) -> Vec<u8> {
     let path = std::env::var_os(variable).unwrap_or_else(|| panic!("{variable} is required"));
     std::fs::read(path).unwrap_or_else(|error| panic!("reading {variable}: {error}"))
@@ -1610,7 +1616,7 @@ fn a_component_build_refuses_a_newtype_only_try_from_makes() {
         .expect("the fixture's target directory");
     let manifest =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../orb-macro/runtime-fixture/Cargo.toml");
-    let output = std::process::Command::new(env!("CARGO"))
+    let output = std::process::Command::new(CARGO)
         .args([
             "build",
             "--locked",
@@ -1664,7 +1670,7 @@ fn a_wasm32_guest_with_the_host_feature_answers_as_a_component() {
         &["--features", "no-std,contracts"],
     ]
     .map(|features| {
-        let output = std::process::Command::new(env!("CARGO"))
+        let output = std::process::Command::new(CARGO)
             .args([
                 "rustc",
                 "--locked",
@@ -1763,7 +1769,7 @@ fn module_natively(features: &str) {
     } else {
         "native"
     };
-    let output = std::process::Command::new(env!("CARGO"))
+    let output = std::process::Command::new(CARGO)
         .args(["test", "--locked", "--lib", "--no-default-features"])
         .arg("--features")
         .arg(format!("{features},{native}"))
@@ -1793,7 +1799,7 @@ fn module_component(features: &str) -> Vec<u8> {
     static BUILD: Mutex<()> = Mutex::new(());
     let _alone = BUILD.lock().unwrap_or_else(PoisonError::into_inner);
     let (target, manifest) = runtime_fixture();
-    let output = std::process::Command::new(env!("CARGO"))
+    let output = std::process::Command::new(CARGO)
         .args([
             "rustc",
             "--locked",

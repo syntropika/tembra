@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -117,14 +117,96 @@ test("archive reuse requires every prior build gate and matching application sou
       });
     };
     expect(invoke().status).toBe(0);
+    const bazelJob = { name: "quality / Bazel native", conclusion: "success" };
+    expect(invoke(record, [...jobs, bazelJob]).status).toBe(0);
+    const quality = Bun.YAML.parse(
+      readFileSync(path.join(root, ".github/workflows/quality.yml"), "utf8"),
+    ) as {
+      jobs: {
+        part: { strategy: { matrix: { include: { label: string }[] } } };
+        "acceptance-build": { name: string };
+        "acceptance-node": { name: string };
+        "acceptance-fixtures": { name: string };
+        acceptance: { name: string; strategy: { matrix: { include: { label: string }[] } } };
+        bazel: { name: string };
+      };
+    };
+    const acceptanceNames = [
+      quality.jobs["acceptance-build"].name,
+      quality.jobs["acceptance-node"].name,
+      quality.jobs["acceptance-fixtures"].name,
+      ...quality.jobs.acceptance.strategy.matrix.include.map(({ label }) =>
+        quality.jobs.acceptance.name.replace("${{ matrix.label }}", label),
+      ),
+    ];
+    const renamedJobs = [
+      ...jobs.filter((job) => !job.name.startsWith("quality / ")),
+      ...[
+        ...quality.jobs.part.strategy.matrix.include.map(({ label }) => label),
+        "Acceptance · All Orbs across runtimes",
+        quality.jobs.bazel.name,
+      ].map((name) => ({ name: `quality / ${name}`, conclusion: "success" })),
+    ];
+    expect(invoke(record, renamedJobs).status).toBe(0);
+    const splitJobs = [
+      ...renamedJobs.filter(
+        (job) => job.name !== "quality / Acceptance · All Orbs across runtimes",
+      ),
+      ...acceptanceNames.map((name) => ({ name: `quality / ${name}`, conclusion: "success" })),
+    ];
+    expect(invoke(record, splitJobs).status).toBe(0);
+    const previousSplitJobs = [
+      ...renamedJobs.filter(
+        (job) => job.name !== "quality / Acceptance · All Orbs across runtimes",
+      ),
+      ...[
+        "Build shared artifacts",
+        "Native Rust",
+        "SDK, Node, Chrome, mobile and source streams",
+      ].map((name) => ({ name: `quality / Acceptance · ${name}`, conclusion: "success" })),
+    ];
+    expect(invoke(record, previousSplitJobs).status).toBe(0);
     expect(invoke({ ...record, path: ".github/workflows/other.yml" }).status).not.toBe(0);
     expect(invoke({ ...record, status: "in_progress" }).status).not.toBe(0);
     for (const refused of [
       jobs.map((job) => (job.name === "ios" ? { ...job, conclusion: "failure" } : job)),
       jobs.filter((job) => job.name !== "node (5)"),
       jobs.filter((job) => job.name !== "quality / 7"),
+      [...jobs, { ...bazelJob, conclusion: "failure" }],
+      renamedJobs.filter((job) => job.name !== "quality / Acceptance · All Orbs across runtimes"),
+      ...acceptanceNames.map((name) => splitJobs.filter((job) => job.name !== `quality / ${name}`)),
+      splitJobs.filter(
+        (job) =>
+          !job.name.startsWith("quality / Acceptance · ") ||
+          job.name === "quality / Acceptance · Build shared artifacts",
+      ),
+      renamedJobs.map((job) =>
+        job.name === `quality / ${quality.jobs.bazel.name}`
+          ? { ...job, conclusion: "failure" }
+          : job,
+      ),
     ])
       expect(invoke(record, refused).status).not.toBe(0);
+    for (const input of [
+      ".bazelversion",
+      ".bazelrc",
+      "MODULE.bazel",
+      "MODULE.bazel.lock",
+      "REPO.bazel",
+      "BUILD.bazel",
+      "build/bazel/rust.bzl",
+      ".github/actions/bazel-node/action.yml",
+    ]) {
+      const file = path.join(directory, input);
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, "changed build input\n");
+      git("add", input);
+      git("commit", "--quiet", "-m", "test: change bazel build input");
+      expect(invoke(record, splitJobs).status).not.toBe(0);
+      unlinkSync(file);
+      git("add", input);
+      git("commit", "--quiet", "-m", "test: restore bazel build input");
+    }
     writeFileSync(path.join(directory, "justfile"), 'nightly := "nightly-2099-01-01"\n');
     git("add", "justfile");
     git("commit", "--quiet", "-m", "test: change build inputs");

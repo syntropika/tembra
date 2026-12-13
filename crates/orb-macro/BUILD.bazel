@@ -1,0 +1,37 @@
+load("@crates//tembra-orb-macro:data.bzl", "all_crate_deps", "crate_data")
+load("//build/bazel:rust.bzl", "tembra_rust_library")
+
+tembra_rust_library(
+    crate_data(),
+    all_crate_deps,
+    cargo_tests = ["configurations"],
+    extra_test_data = [
+        ":admission_wit",
+        "//crates/orb-macro/native-fixture:package_files",
+    ],
+    proc_macro = True,
+)
+
+filegroup(
+    name = "admission_wit",
+    srcs = glob(["runtime-fixture/admission/**/*.wit"]),
+    visibility = ["//crates/orb-macro/native-fixture:__pkg__"],
+)
+
+filegroup(
+    name = "canonical_fixture_wit",
+    srcs = glob(["config-fixtures/canonical-packages/wit/**/*.wit"]),
+    visibility = ["//crates/orb-macro/native-fixture:__pkg__"],
+)
+
+filegroup(
+    name = "macro_test_wit",
+    srcs = glob(["test-wit/**/*.wit"]),
+    visibility = ["//crates/executor-wasm:__pkg__"],
+)
+
+filegroup(
+    name = "runtime_fixture_wit",
+    srcs = glob(["runtime-fixture/admission/**/*.wit", "runtime-fixture/consumed/**/*.wit"]),
+    visibility = ["//crates/executor-wasm:__pkg__"],
+)

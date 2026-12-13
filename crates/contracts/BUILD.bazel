@@ -1,0 +1,10 @@
+load("@crates//tembra-contracts:data.bzl", "all_crate_deps", "crate_data")
+load("@node_crates//tembra-contracts:data.bzl", node_crate_data = "crate_data")
+load("//build/bazel:rust.bzl", "tembra_node_library", "tembra_rust_library")
+
+tembra_rust_library(
+    crate_data(),
+    all_crate_deps,
+)
+
+tembra_node_library(cargo = node_crate_data())

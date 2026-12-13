@@ -1,0 +1,181 @@
+name: Bazel Node addons
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  node:
+    name: Node addon · ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15-intel
+            platform: darwin-x64
+            label: macOS x64
+          - os: macos-15
+            platform: darwin-arm64
+            label: macOS Arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    concurrency:
+      group: bazel-pr-node-cache-${{ github.event.pull_request.number || github.run_id }}-${{ matrix.platform }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          architecture: ${{ endsWith(matrix.platform, '-arm64') && 'arm64' || 'x64' }}
+          package-manager-cache: false
+      - uses: ./.github/actions/bazel-node
+        with:
+          platform: ${{ matrix.platform }}
+
+  windows-build:
+    name: Node addon · Build Windows ${{ matrix.label }} on Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include: &windows
+          - { arch: x64, label: x64, os: windows-2022 }
+          - { arch: arm64, label: Arm64, os: windows-11-arm }
+    concurrency:
+      group: bazel-pr-node-cross-cache-${{ github.event.pull_request.number || github.run_id }}-win32-${{ matrix.arch }}
+      cancel-in-progress: false
+    env:
+      BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA: "1"
+      BAZEL_WINDOWS_SDK_EULA: "1"
+      TARGET_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Configure the cross-build action cache
+        id: cache
+        shell: bash
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          TOOLCHAIN: ${{ hashFiles('.bazelversion', '.bazelrc', 'MODULE.bazel', 'MODULE.bazel.lock', 'Cargo.lock', 'build/bazel/*.patch', 'rust-toolchain.toml', 'packages/ts/engine-node/build.ts') }}
+        run: |
+          platform="win32-$TARGET_ARCH"
+          main_prefix="bazel-node-cross-v1-$platform-"
+          pr_prefix="${PR_NUMBER:+bazel-pr-node-cross-v1-$PR_NUMBER-$platform-}"
+          prefix="${pr_prefix:-$main_prefix}"
+          main_cache="$RUNNER_TEMP/tembra-bazel-cross/main/$platform/actions"
+          cache="$RUNNER_TEMP/tembra-bazel-cross/${PR_NUMBER:+pull-}${PR_NUMBER:-main}/$platform/actions"
+          printf 'path=%s\nkey=%s\nprefix=%s\nmain_path=%s\nmain_key=%s\nmain_prefix=%s\n' \
+            "$cache" "$prefix$TOOLCHAIN" "$prefix" "$main_cache" "$main_prefix$TOOLCHAIN" "$main_prefix" >> "$GITHUB_OUTPUT"
+          printf 'BAZEL_ACTION_CACHE=%s\nBAZEL_OUTPUT_BASE=%s\n' \
+            "$cache" "$RUNNER_TEMP/tembra-bazel-cross-$platform" >> "$GITHUB_ENV"
+      - name: Restore Windows cross-build actions
+        id: restore
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ${{ steps.cache.outputs.path }}
+          key: ${{ steps.cache.outputs.key }}
+          restore-keys: ${{ steps.cache.outputs.prefix }}
+      - name: Restore Windows cross-build actions from main as a PR seed
+        id: seed
+        if: github.event_name == 'pull_request' && steps.restore.outputs.cache-matched-key == ''
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ${{ steps.cache.outputs.main_path }}
+          key: ${{ steps.cache.outputs.main_key }}
+          restore-keys: ${{ steps.cache.outputs.main_prefix }}
+      - name: Move the seed into the pull request cache
+        if: steps.seed.outputs.cache-matched-key != ''
+        env:
+          MAIN_CACHE: ${{ steps.cache.outputs.main_path }}
+        run: |
+          mkdir -p "$(dirname "$BAZEL_ACTION_CACHE")"
+          mv -T -- "$MAIN_CACHE" "$BAZEL_ACTION_CACHE"
+      - name: Cross-compile the Windows addon
+        shell: bash
+        run: |
+          node packages/ts/engine-node/build.ts --bazel --windows-target="$TARGET_ARCH"
+          addon="packages/ts/engine-node/dist/tembra-win32-$TARGET_ARCH.node"
+          file "$addon"
+          sha256sum "$addon" | cut -d ' ' -f1 > "$addon.sha256"
+          cat "$addon.sha256"
+      - name: Verify the build kept the checkout clean
+        run: sh scripts/check-clean-tree.sh
+      - name: Stop Bazel and check the cache size
+        if: steps.restore.outputs.cache-hit != 'true'
+        id: cache-size
+        shell: bash
+        run: |
+          bazelisk --output_base="$BAZEL_OUTPUT_BASE" shutdown
+          bytes=$(du -sb "$BAZEL_ACTION_CACHE" | cut -f1)
+          echo "Bazel action cache: $bytes bytes"
+          if [ "$bytes" -le 2147483648 ]; then
+            echo 'bounded=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Save Windows cross-build actions
+        if: steps.cache-size.outputs.bounded == 'true'
+        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ${{ steps.cache.outputs.path }}
+          key: ${{ steps.cache.outputs.key }}
+      - name: Upload the cross-built addon
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cross-addon-win32-${{ matrix.arch }}
+          path: |
+            packages/ts/engine-node/dist/tembra-win32-${{ matrix.arch }}.node
+            packages/ts/engine-node/dist/tembra-win32-${{ matrix.arch }}.node.sha256
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  windows-node:
+    name: Node addon · Windows ${{ matrix.label }}
+    needs: windows-build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include: *windows
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          architecture: ${{ matrix.arch }}
+          package-manager-cache: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: cross-addon-win32-${{ matrix.arch }}
+          path: packages/ts/engine-node/dist
+      - name: Verify the cross-built addon and construct NodeKernel
+        shell: node {0}
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          const { createHash } = require('node:crypto');
+          const { readFileSync } = require('node:fs');
+          const { resolve } = require('node:path');
+          const arch = process.env.TARGET_ARCH;
+          if (process.platform !== 'win32' || process.arch !== arch) throw new Error('Unexpected Node platform');
+          const addon = resolve(`packages/ts/engine-node/dist/tembra-win32-${arch}.node`);
+          const sha256 = createHash('sha256').update(readFileSync(addon)).digest('hex');
+          if (sha256 !== readFileSync(`${addon}.sha256`, 'utf8').trim()) throw new Error('Cross-built addon checksum mismatch');
+          const { NodeKernel } = require(resolve('packages/ts/engine-node/index.cjs'));
+          new NodeKernel();
+          console.log(`Loaded the Linux-built addon on win32-${arch} with Node ${process.version} (SHA-256 ${sha256})`);
