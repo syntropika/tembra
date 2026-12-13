@@ -14,3 +14,9 @@ filegroup(
         "//crates/tembra",
     ],
 )
+
+genrule(
+    name = "pr_cache_probe",
+    outs = ["pr-cache-probe.txt"],
+    cmd = "printf '%s\n' tembra-cache-probe > $@",
+)

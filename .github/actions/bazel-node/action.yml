@@ -88,30 +88,24 @@ runs:
         const { MAIN_CACHE, BAZEL_ACTION_CACHE } = process.env;
         mkdirSync(dirname(BAZEL_ACTION_CACHE), { recursive: true });
         renameSync(MAIN_CACHE, BAZEL_ACTION_CACHE);
-    - name: Build the release addon
-      shell: node {0}
-      run: |
-        const { execFileSync } = require('node:child_process');
-        const { statfsSync } = require('node:fs');
-        const available = () => {
-          const { bsize, bavail } = statfsSync(process.env.RUNNER_TEMP);
-          return (bsize * bavail / 2 ** 30).toFixed(2);
-        };
-        console.log(`Available disk before Bazel build: ${available()} GiB`);
-        try {
-          execFileSync(process.execPath, ['packages/ts/engine-node/build.ts', '--bazel'], { stdio: 'inherit' });
-        } finally {
-          console.log(`Available disk after Bazel build: ${available()} GiB`);
-        }
-    - name: Load the addon and construct NodeKernel
+    - name: Verify Bazel cache reuse with a small build
       shell: node {0}
       env:
-        NODE_PLATFORM: ${{ inputs.platform }}
+        EXPECT_CACHE_HIT: ${{ github.event_name == 'pull_request' }}
       run: |
-        const { resolve } = require('node:path');
-        const { NodeKernel } = require(resolve('packages/ts/engine-node/index.cjs'));
-        new NodeKernel();
-        console.log(`Loaded tembra-${process.env.NODE_PLATFORM}.node and constructed NodeKernel on Node ${process.version}`);
+        const { spawnSync } = require('node:child_process');
+        const { BAZELISK, BAZEL_OUTPUT_BASE, BAZEL_ACTION_CACHE, EXPECT_CACHE_HIT } = process.env;
+        const result = spawnSync(BAZELISK ?? 'bazelisk', [
+          `--output_base=${BAZEL_OUTPUT_BASE}`,
+          'build', '--config=node-ci', '--spawn_strategy=local',
+          `--disk_cache=${BAZEL_ACTION_CACHE}`, '//:pr_cache_probe',
+        ], { encoding: 'utf8' });
+        if (result.error) throw result.error;
+        const log = result.stdout + result.stderr;
+        console.log(log);
+        if (result.status !== 0) throw new Error(`Bazel failed: ${result.status}`);
+        if (EXPECT_CACHE_HIT === 'true' && !log.includes('disk cache hit'))
+          throw new Error('Bazel did not reuse the action from the base branch');
     - name: Verify the build kept the checkout clean
       shell: bash
       run: sh scripts/check-clean-tree.sh

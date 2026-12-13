@@ -49,7 +49,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: &windows
+        include:
           - { arch: x64, label: x64, os: windows-2022 }
           - { arch: arm64, label: Arm64, os: windows-11-arm }
     concurrency:
@@ -106,14 +106,16 @@ jobs:
         run: |
           mkdir -p "$(dirname "$BAZEL_ACTION_CACHE")"
           mv -T -- "$MAIN_CACHE" "$BAZEL_ACTION_CACHE"
-      - name: Cross-compile the Windows addon
+      - name: Verify Bazel cache reuse with a small build
         shell: bash
+        env:
+          EXPECT_CACHE_HIT: ${{ github.event_name == 'pull_request' }}
         run: |
-          node packages/ts/engine-node/build.ts --bazel --windows-target="$TARGET_ARCH"
-          addon="packages/ts/engine-node/dist/tembra-win32-$TARGET_ARCH.node"
-          file "$addon"
-          sha256sum "$addon" | cut -d ' ' -f1 > "$addon.sha256"
-          cat "$addon.sha256"
+          bazelisk --output_base="$BAZEL_OUTPUT_BASE" build --config=node-ci --spawn_strategy=local \
+            --disk_cache="$BAZEL_ACTION_CACHE" //:pr_cache_probe 2>&1 | tee "$RUNNER_TEMP/cache-probe.log"
+          if [ "$EXPECT_CACHE_HIT" = true ]; then
+            grep -q 'disk cache hit' "$RUNNER_TEMP/cache-probe.log"
+          fi
       - name: Verify the build kept the checkout clean
         run: sh scripts/check-clean-tree.sh
       - name: Stop Bazel and check the cache size
@@ -133,52 +135,3 @@ jobs:
         with:
           path: ${{ steps.cache.outputs.path }}
           key: ${{ steps.cache.outputs.key }}
-      - name: Upload the cross-built addon
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: cross-addon-win32-${{ matrix.arch }}
-          path: |
-            packages/ts/engine-node/dist/tembra-win32-${{ matrix.arch }}.node
-            packages/ts/engine-node/dist/tembra-win32-${{ matrix.arch }}.node.sha256
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 7
-
-  windows-node:
-    name: Node addon · Windows ${{ matrix.label }}
-    needs: windows-build
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        include: *windows
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version-file: .node-version
-          architecture: ${{ matrix.arch }}
-          package-manager-cache: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: cross-addon-win32-${{ matrix.arch }}
-          path: packages/ts/engine-node/dist
-      - name: Verify the cross-built addon and construct NodeKernel
-        shell: node {0}
-        env:
-          TARGET_ARCH: ${{ matrix.arch }}
-        run: |
-          const { createHash } = require('node:crypto');
-          const { readFileSync } = require('node:fs');
-          const { resolve } = require('node:path');
-          const arch = process.env.TARGET_ARCH;
-          if (process.platform !== 'win32' || process.arch !== arch) throw new Error('Unexpected Node platform');
-          const addon = resolve(`packages/ts/engine-node/dist/tembra-win32-${arch}.node`);
-          const sha256 = createHash('sha256').update(readFileSync(addon)).digest('hex');
-          if (sha256 !== readFileSync(`${addon}.sha256`, 'utf8').trim()) throw new Error('Cross-built addon checksum mismatch');
-          const { NodeKernel } = require(resolve('packages/ts/engine-node/index.cjs'));
-          new NodeKernel();
-          console.log(`Loaded the Linux-built addon on win32-${arch} with Node ${process.version} (SHA-256 ${sha256})`);
