@@ -9,7 +9,7 @@ interface Job {
   if?: string;
   concurrency: { group: string };
   strategy?: { matrix: { include: Record<string, string>[] } };
-  steps: { id?: string; run: string }[];
+  steps: { name?: string; id?: string; if?: string; run: string; with?: Record<string, string> }[];
 }
 
 function workflow(name: string) {
@@ -22,6 +22,76 @@ const bazel = workflow("quality").jobs.bazel!;
 const selectCache = bazel.steps.find((step) => step.id === "bazel-cache-key")!.run;
 const cleanupWorkflow = workflow("bazel-cache-cleanup");
 const cleanup = cleanupWorkflow.jobs.cleanup!;
+
+test("a fresh Node PR can restore the base archive and move it into its separate cache", () => {
+  const native = Bun.YAML.parse(
+    readFileSync(new URL("../.github/actions/bazel-node/action.yml", import.meta.url), "utf8"),
+  ) as { runs: { steps: Job["steps"] } };
+  const cases = [
+    {
+      steps: native.runs.steps,
+      command: ["node", "-e"],
+      env: { NODE_PLATFORM: `${process.platform}-${process.arch}` },
+    },
+    ...["x64", "arm64"].map((arch) => ({
+      steps: workflow("bazel-node").jobs["windows-build"]!.steps,
+      command: ["bash", "-euo", "pipefail", "-c"],
+      env: { TARGET_ARCH: arch },
+    })),
+  ];
+  const directory = mkdtempSync(path.join(tmpdir(), "tembra-node-cache-seed-"));
+  try {
+    for (const [index, { steps, command, env }] of cases.entries()) {
+      const cache = steps.find((step) => step.id === "cache")!;
+      const restore = steps.find((step) => step.id === "restore")!;
+      const seed = steps.find((step) => step.id === "seed")!;
+      const move = steps.find((step) => step.name === "Move the seed into the pull request cache")!;
+      expect(restore.with?.path).toBe("${{ steps.cache.outputs.path }}");
+      expect(restore.with?.["restore-keys"]).toBe("${{ steps.cache.outputs.prefix }}");
+      expect(seed.with?.path).toBe("${{ steps.cache.outputs.main_path }}");
+      expect(seed.with?.key).toBe("${{ steps.cache.outputs.main_key }}");
+      expect(seed.if).toContain("steps.restore.outputs.cache-matched-key == ''");
+      expect(move.if).toContain("steps.seed.outputs.cache-matched-key != ''");
+      expect(steps.some((step) => step.run === "sh scripts/check-clean-tree.sh")).toBe(true);
+
+      const output = path.join(directory, "output");
+      const runnerEnv = path.join(directory, "env");
+      const runner = { ...process.env, ...env, RUNNER_TEMP: path.join(directory, String(index)) };
+      const configure = (number: string) => {
+        writeFileSync(output, "");
+        writeFileSync(runnerEnv, "");
+        execFileSync(command[0]!, [...command.slice(1), cache.run], {
+          env: {
+            ...runner,
+            PR_NUMBER: number,
+            TOOLCHAIN: "pinned",
+            GITHUB_OUTPUT: output,
+            GITHUB_ENV: runnerEnv,
+          },
+        });
+        return Object.fromEntries(
+          readFileSync(output, "utf8")
+            .trim()
+            .split("\n")
+            .map((line) => line.split("=")),
+        );
+      };
+      const main = configure("");
+      const pull = configure("31");
+      expect(pull.main_path).toBe(main.path);
+      expect(pull.main_key).toBe(main.key);
+      expect(pull.path).not.toBe(main.path);
+      mkdirSync(main.path!, { recursive: true });
+      writeFileSync(path.join(main.path!, "cached"), "base action result");
+      execFileSync(command[0]!, [...command.slice(1), move.run], {
+        env: { ...runner, MAIN_CACHE: main.path, BAZEL_ACTION_CACHE: pull.path },
+      });
+      expect(readFileSync(path.join(pull.path!, "cached"), "utf8")).toBe("base action result");
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 test("pull request commits share a cache path and key scoped to their pull request", () => {
   const directory = mkdtempSync(path.join(tmpdir(), "tembra-bazel-cache-key-"));

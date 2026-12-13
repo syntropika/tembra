@@ -73,10 +73,12 @@ jobs:
         run: |
           platform="win32-$TARGET_ARCH"
           main_prefix="bazel-node-cross-v1-$platform-"
-          prefix="${PR_NUMBER:+bazel-pr-node-cross-v1-$PR_NUMBER-$platform-}"
+          pr_prefix="${PR_NUMBER:+bazel-pr-node-cross-v1-$PR_NUMBER-$platform-}"
+          prefix="${pr_prefix:-$main_prefix}"
+          main_cache="$RUNNER_TEMP/tembra-bazel-cross/main/$platform/actions"
           cache="$RUNNER_TEMP/tembra-bazel-cross/${PR_NUMBER:+pull-}${PR_NUMBER:-main}/$platform/actions"
-          printf 'path=%s\nkey=%s\npr_prefix=%s\nmain_key=%s\nmain_prefix=%s\n' \
-            "$cache" "${prefix:-$main_prefix}$TOOLCHAIN" "$prefix" "$main_prefix$TOOLCHAIN" "$main_prefix" >> "$GITHUB_OUTPUT"
+          printf 'path=%s\nkey=%s\nprefix=%s\nmain_path=%s\nmain_key=%s\nmain_prefix=%s\n' \
+            "$cache" "$prefix$TOOLCHAIN" "$prefix" "$main_cache" "$main_prefix$TOOLCHAIN" "$main_prefix" >> "$GITHUB_OUTPUT"
           printf 'BAZEL_ACTION_CACHE=%s\nBAZEL_OUTPUT_BASE=%s\n' \
             "$cache" "$RUNNER_TEMP/tembra-bazel-cross-$platform" >> "$GITHUB_ENV"
       - name: Restore Windows cross-build actions
@@ -85,10 +87,22 @@ jobs:
         with:
           path: ${{ steps.cache.outputs.path }}
           key: ${{ steps.cache.outputs.key }}
-          restore-keys: |
-            ${{ steps.cache.outputs.pr_prefix }}
-            ${{ steps.cache.outputs.main_key }}
-            ${{ steps.cache.outputs.main_prefix }}
+          restore-keys: ${{ steps.cache.outputs.prefix }}
+      - name: Restore Windows cross-build actions from main as a PR seed
+        id: seed
+        if: github.event_name == 'pull_request' && steps.restore.outputs.cache-matched-key == ''
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ${{ steps.cache.outputs.main_path }}
+          key: ${{ steps.cache.outputs.main_key }}
+          restore-keys: ${{ steps.cache.outputs.main_prefix }}
+      - name: Move the seed into the pull request cache
+        if: steps.seed.outputs.cache-matched-key != ''
+        env:
+          MAIN_CACHE: ${{ steps.cache.outputs.main_path }}
+        run: |
+          mkdir -p "$(dirname "$BAZEL_ACTION_CACHE")"
+          mv -T -- "$MAIN_CACHE" "$BAZEL_ACTION_CACHE"
       - name: Cross-compile the Windows addon
         shell: bash
         run: |
@@ -97,6 +111,8 @@ jobs:
           file "$addon"
           sha256sum "$addon" | cut -d ' ' -f1 > "$addon.sha256"
           cat "$addon.sha256"
+      - name: Verify the build kept the checkout clean
+        run: sh scripts/check-clean-tree.sh
       - name: Stop Bazel and check the cache size
         if: steps.restore.outputs.cache-hit != 'true'
         id: cache-size

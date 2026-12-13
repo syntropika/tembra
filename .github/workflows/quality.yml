@@ -326,7 +326,20 @@ jobs:
           overwrite: true
           compression-level: 1
           retention-days: 7
-      - run: sh scripts/check-clean-tree.sh
+      - &check-acceptance-tree
+        name: Verify the build kept the checkout clean
+        shell: bash
+        run: |
+          if [ -f scripts/check-clean-tree.sh ]; then
+            sh scripts/check-clean-tree.sh
+          else
+            # Recovery checks out the original tag, which may predate the helper.
+            changes=$(git status --porcelain --untracked-files=normal)
+            if [ -n "$changes" ]; then
+              printf 'The checks changed the tree:\n%s\n' "$changes" >&2
+              exit 1
+            fi
+          fi
 
   acceptance-build:
     name: Acceptance · Build shared artifacts
@@ -549,7 +562,7 @@ jobs:
           tar -cf "$RUNNER_TEMP/orb-acceptance-fixtures.tar" \
             -C "$RUNNER_TEMP" acceptance-inputs/fixtures \
             -C "$GITHUB_WORKSPACE" packages/ts/sdk/dist
-      - run: sh scripts/check-clean-tree.sh
+      - *check-acceptance-tree
       - name: Upload the prepared fixtures
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

@@ -160,7 +160,11 @@ jobs:
           console.log(run.head_sha);
           ')
           git fetch --no-tags origin "$previous"
-          git diff --exit-code "$previous" HEAD -- Cargo.toml Cargo.lock rust-toolchain.toml package.json bun.lock mise.toml .node-version .bun-version crates packages scripts/native.ts
+          git diff --exit-code "$previous" HEAD -- \
+            Cargo.toml Cargo.lock rust-toolchain.toml package.json bun.lock mise.toml .node-version .bun-version \
+            crates packages scripts/native.ts \
+            .bazelrc .bazelversion MODULE.bazel MODULE.bazel.lock REPO.bazel BUILD.bazel \
+            build/bazel .github/actions/bazel-node
           previous_build=$(git show "$previous:justfile" | sed '/^    bun test scripts\/release/d')
           current_build=$(sed '/^    bun test scripts\/release/d' justfile)
           test "$previous_build" = "$current_build"

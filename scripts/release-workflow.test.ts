@@ -43,6 +43,30 @@ test("quality runs once for PR updates and is callable by releases", () => {
   expect(quality.on).toHaveProperty("workflow_call.inputs.source_ref");
 });
 
+test("release acceptance checks the checkout even when the candidate predates the helper", () => {
+  const cleanTree = ({ steps }: Job) =>
+    steps?.find((step) => step.name === "Verify the build kept the checkout clean")?.run;
+  const check = cleanTree(quality.jobs["acceptance-node"]!);
+  expect(typeof check).toBe("string");
+  expect(cleanTree(quality.jobs["acceptance-fixtures"]!)).toBe(check);
+  const directory = mkdtempSync(path.join(tmpdir(), "tembra-release-clean-tree-"));
+  try {
+    execFileSync("git", ["init", "--quiet"], { cwd: directory });
+    const verify = () =>
+      spawnSync("bash", ["-euo", "pipefail", "-c", check!], {
+        cwd: directory,
+        encoding: "utf8",
+      });
+    expect(verify().status).toBe(0);
+    writeFileSync(path.join(directory, "untracked"), "unexpected output");
+    const dirty = verify();
+    expect(dirty.status).toBe(1);
+    expect(dirty.stderr).toContain("?? untracked");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("acceptance exercises the interpreter that the release ships", () => {
   const steps = quality.jobs["acceptance-build"]!.steps!;
   const build = steps.findIndex((step) => step.run?.includes("just build-interpreter"));

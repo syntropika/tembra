@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -187,6 +187,26 @@ test("archive reuse requires every prior build gate and matching application sou
       ),
     ])
       expect(invoke(record, refused).status).not.toBe(0);
+    for (const input of [
+      ".bazelversion",
+      ".bazelrc",
+      "MODULE.bazel",
+      "MODULE.bazel.lock",
+      "REPO.bazel",
+      "BUILD.bazel",
+      "build/bazel/rust.bzl",
+      ".github/actions/bazel-node/action.yml",
+    ]) {
+      const file = path.join(directory, input);
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, "changed build input\n");
+      git("add", input);
+      git("commit", "--quiet", "-m", "test: change bazel build input");
+      expect(invoke(record, splitJobs).status).not.toBe(0);
+      unlinkSync(file);
+      git("add", input);
+      git("commit", "--quiet", "-m", "test: restore bazel build input");
+    }
     writeFileSync(path.join(directory, "justfile"), 'nightly := "nightly-2099-01-01"\n');
     git("add", "justfile");
     git("commit", "--quiet", "-m", "test: change build inputs");
