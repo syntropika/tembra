@@ -211,7 +211,7 @@ test.skipIf(!process.env.TEMBRA_NATIVE_RPC)(
 );
 
 test.skipIf(!process.env.TEMBRA_NATIVE_RPC)(
-  "unread output exhausts the bounded writer without blocking the host executor",
+  "unread output saturates the bounded writer and ready replies arrive when reads resume",
   async () => {
     const child = Bun.spawn([process.env.TEMBRA_NATIVE_RPC!], {
       stdin: "pipe",
@@ -267,18 +267,37 @@ test.skipIf(!process.env.TEMBRA_NATIVE_RPC)(
       offset += frame.length;
       input[offset++] = 10;
     }
-    // The peer may close its read end during either the write or its asynchronous flush.
     try {
       child.stdin.write(input);
       await child.stdin.flush();
-    } catch (error) {
-      if (!(error && typeof error === "object" && "code" in error && error.code === "EPIPE"))
-        throw error;
+      const replies = new Map<number, string>();
+      const decoder = new TextDecoder();
+      let output = "";
+      while (replies.size < frames.length) {
+        const chunk = await reader.read();
+        if (chunk.done) throw new Error("native provider ended before delivering all replies");
+        output += decoder.decode(chunk.value, { stream: true });
+        const lines = output.split("\n");
+        output = lines.pop()!;
+        for (const line of lines) {
+          const reply = JSON.parse(line);
+          replies.set(reply.id, reply.ok);
+        }
+      }
+      expect([...replies.keys()].sort((a, b) => a - b)).toEqual(
+        frames.map((_, index) => index + 2),
+      );
+      for (const value of replies.values()) expect(value).toBe("x".repeat(48 * 1024));
+      await child.stdin.end();
+      expect(await child.exited).toBe(0);
+      expect(await stderr).toBe("");
+    } finally {
+      reader.releaseLock();
+      if (child.exitCode === null) {
+        child.kill();
+        await child.exited;
+      }
     }
-    await terminalExit(child);
-    expect(await stderr).toContain('reason: "output_queue"');
-    reader.releaseLock();
-    await child.stdout.cancel();
   },
 );
 

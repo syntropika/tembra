@@ -73,6 +73,7 @@ impl Inner {
                         methods,
                         observation: None,
                         active: true,
+                        sending: false,
                         pending: None,
                         resources: true,
                         delivery: Some(id),

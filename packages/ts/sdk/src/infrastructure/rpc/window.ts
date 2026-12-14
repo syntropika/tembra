@@ -1,19 +1,22 @@
 import { TembraError } from "../../error.ts";
 import { Errors } from "../../errors.ts";
+import { CONTROL_WRITES } from "./channel.ts";
 
-interface QueuedRequest {
+interface Submission {
   frame: Uint8Array;
   stream: boolean;
-  start(frame: Uint8Array): void;
+  start(frame: Uint8Array): void | Promise<void>;
 }
 
-/** One connection's sending window and FIFO of captured requests that have not entered transport. */
+/** One connection's request and write credit, with a FIFO for unsent work. */
 export class RequestWindow {
   readonly #active = new Set<number | symbol>();
   readonly #streams = new Set<number | symbol>();
+  readonly #waiting = new Map<symbol, Submission>();
+  readonly #blocked = new Map<symbol, Submission>();
   #bytes = 0;
+  #writes = 0;
   #draining = false;
-  readonly #waiting = new Map<symbol, QueuedRequest>();
 
   /** Fix active request and stream capacity and the shared waiting budgets. */
   constructor(
@@ -21,6 +24,7 @@ export class RequestWindow {
     private readonly maxQueued: number,
     private readonly maxBytes: number,
     private readonly maxStreams = 0,
+    private readonly control = false,
   ) {
     if (
       !Number.isSafeInteger(maxQueued) ||
@@ -40,20 +44,20 @@ export class RequestWindow {
     this.#drain();
   }
 
-  /** Start immediately when capacity is free, otherwise retain the request within both queue budgets. */
-  submit(id: symbol, frame: Uint8Array, stream: boolean, start: QueuedRequest["start"]): void {
+  /** Capture the submission and wait for request or queue credit. */
+  submit(id: symbol, frame: Uint8Array, stream: boolean, start: Submission["start"]): void {
     if (stream && this.maxStreams === 0) throw new TembraError(Errors.Exhausted.Streams);
-    if (this.#active.size < this.limit && this.#canOpen(stream) && this.#next() === undefined) {
-      this.#start(id, { frame, stream, start });
-      return;
+    const submission = { frame, stream, start };
+    if (this.control) {
+      const canWrite =
+        this.#active.size + this.#waiting.size < this.limit &&
+        this.#writes + this.#waiting.size < this.#writeLimit();
+      if (!canWrite && frame.length > this.maxBytes - this.#bytes)
+        throw new TembraError(Errors.Exhausted.FrameSize);
+      this.#enqueue(id, submission);
+    } else {
+      this.#blocked.set(id, submission);
     }
-    if (this.#waiting.size >= this.maxQueued)
-      throw new TembraError(Errors.Exhausted.PendingRequests);
-    if (frame.length > this.maxBytes - this.#bytes)
-      throw new TembraError(Errors.Exhausted.FrameSize);
-    // Codecs may reuse their output buffer; queued bytes belong to this window.
-    this.#waiting.set(id, { frame: new Uint8Array(frame), stream, start });
-    this.#bytes += frame.length;
     this.#drain();
   }
 
@@ -64,9 +68,12 @@ export class RequestWindow {
     if (this.#streams.delete(token)) this.#streams.add(id);
   }
 
-  /** Return request capacity and keep the reservation for a successful stream result. */
+  /** Return only the credit held by this request, keeping a successful stream reservation. */
   release(id: number | symbol, keepStream = false): void {
-    if (typeof id === "symbol" && this.#takeQueued(id)) return;
+    if (typeof id === "symbol" && (this.#blocked.delete(id) || this.#takeQueued(id))) {
+      this.#drain();
+      return;
+    }
     if (!keepStream) this.#streams.delete(id);
     if (this.#active.delete(id)) this.#drain();
   }
@@ -76,43 +83,78 @@ export class RequestWindow {
     if (this.#streams.delete(id)) this.#drain();
   }
 
-  /** Check additional capacity needed for a stream call. */
-  #canOpen(stream: boolean): boolean {
-    return !stream || this.#streams.size < this.maxStreams;
+  /** Fill the queue in submission order, allowing an oversized frame to occupy it alone. */
+  #admit(): void {
+    for (const [id, submission] of this.#blocked) {
+      if (this.#waiting.size >= this.maxQueued) break;
+      if (this.#waiting.size > 0 && submission.frame.length > this.maxBytes - this.#bytes) break;
+      this.#blocked.delete(id);
+      this.#enqueue(id, submission);
+    }
   }
 
-  /** Reserve capacity before a synchronous transport can reply. */
-  #start(id: symbol, request: QueuedRequest): void {
-    this.#active.add(id);
-    if (request.stream) this.#streams.add(id);
-    request.start(request.frame);
+  /** Charge queue credit only when a submission enters the queue. */
+  #enqueue(id: symbol, submission: Submission): void {
+    this.#waiting.set(id, submission);
+    this.#bytes += submission.frame.length;
   }
 
   /** Transfer a queued frame out of the byte budget exactly once. */
-  #takeQueued(id: symbol) {
+  #takeQueued(id: symbol): Submission | undefined {
     const queued = this.#waiting.get(id);
-    if (!queued) return;
-    this.#waiting.delete(id);
-    this.#bytes -= queued.frame.length;
+    if (queued) {
+      this.#waiting.delete(id);
+      this.#bytes -= queued.frame.length;
+    }
     return queued;
   }
 
   /** Find the oldest eligible request so a full stream window cannot block ordinary calls. */
-  #next(): symbol | undefined {
-    for (const [id, request] of this.#waiting) {
-      if (this.#canOpen(request.stream)) return id;
+  #next(submissions: ReadonlyMap<symbol, Submission>): symbol | undefined {
+    for (const [id, request] of submissions) {
+      if (!request.stream || this.#streams.size < this.maxStreams) return id;
     }
   }
 
-  /** Send waiting requests, including work queued by a synchronous response handler. */
+  /** Leave part of the control reserve available for one-way frames while release writes stall. */
+  #writeLimit(): number {
+    return this.control ? Math.min(this.limit, CONTROL_WRITES / 2) : this.limit;
+  }
+
+  /** Keep a write slot until the transport returns ownership or settles its asynchronous write. */
+  #written = (): void => {
+    this.#writes--;
+    this.#drain();
+  };
+
+  /** Reserve request, write and stream capacity before a synchronous transport can reply. */
+  #start(id: symbol, request: Submission): void {
+    this.#active.add(id);
+    if (request.stream) this.#streams.add(id);
+    this.#writes++;
+    const write = request.start(request.frame);
+    if (write) void write.then(this.#written, this.#written);
+    else this.#written();
+  }
+
+  /** Send admitted work first, then eligible callers that can use request credit directly. */
   #drain(): void {
     if (this.#draining) return;
     this.#draining = true;
     try {
-      while (this.#active.size < this.limit) {
-        const id = this.#next();
-        if (id === undefined) break;
-        this.#start(id, this.#takeQueued(id)!);
+      for (;;) {
+        this.#admit();
+        if (this.#active.size >= this.limit || this.#writes >= this.#writeLimit()) break;
+        const queued = this.#next(this.#waiting);
+        if (queued !== undefined) {
+          this.#start(queued, this.#takeQueued(queued)!);
+          continue;
+        }
+        const blocked = this.#next(this.#blocked);
+        if (blocked === undefined) break;
+        const submission = this.#blocked.get(blocked)!;
+        this.#blocked.delete(blocked);
+        this.#start(blocked, submission);
       }
     } finally {
       this.#draining = false;
@@ -121,6 +163,7 @@ export class RequestWindow {
 
   /** Discard unsent frames after their callers have been rejected by connection closure. */
   close(): void {
+    this.#blocked.clear();
     this.#waiting.clear();
     this.#active.clear();
     this.#streams.clear();

@@ -1,6 +1,6 @@
-//! Outgoing requests keep captured frames in a byte-bounded FIFO until admitted.
+//! Outgoing requests wait for admission before consuming queue or request credit.
 use super::*;
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, rc::Weak};
 
 /// Keep captured JSON and the position of its provisional protocol ID.
 struct Frame {
@@ -42,14 +42,22 @@ pub(super) struct Request {
     pub response: Option<oneshot::Sender<Result<Response>>>,
 }
 
+type Work = (Frame, Request);
+
+/// Hold captured work in its calling future until queue or request credit is available.
+struct Submission {
+    bytes: usize,
+    stream: bool,
+    work: RefCell<Option<Work>>,
+}
+
 pub(super) struct Window {
     pub limit: usize,
     pub active: BTreeMap<u64, Request>,
     streams: BTreeSet<u64>,
     max_streams: usize,
-    waiting: BTreeMap<u64, (Frame, Request)>,
-    reserved: BTreeMap<u64, (Frame, Request)>,
-    reserved_streams: usize,
+    waiting: BTreeMap<u64, Work>,
+    blocked: BTreeMap<u64, Weak<Submission>>,
     bytes: usize,
     max_count: usize,
     max_bytes: usize,
@@ -65,8 +73,7 @@ impl Window {
             streams: BTreeSet::new(),
             max_streams,
             waiting: BTreeMap::new(),
-            reserved: BTreeMap::new(),
-            reserved_streams: 0,
+            blocked: BTreeMap::new(),
             bytes: 0,
             max_count,
             max_bytes,
@@ -74,24 +81,11 @@ impl Window {
         }
     }
 
-    /// Reserve eligible work even during reentry, and budget only work waiting for capacity.
-    fn submit(&mut self, local: u64, frame: Frame, request: Request) -> Result<()> {
-        if request.stream && self.max_streams == 0 {
-            return Err(Error::new(Code::Exhausted, "streams", "open stream limit"));
-        }
-        if self.can_start(&request) && self.next_waiting().is_none() {
-            self.reserved_streams += usize::from(request.stream);
-            self.reserved.insert(local, (frame, request));
-            return Ok(());
-        }
-        if self.waiting.len() >= self.max_count {
-            return Err(Error::new(
-                Code::Exhausted,
-                "pending_requests",
-                "queued request limit",
-            ));
-        }
-        if frame.bytes.len() > self.max_bytes - self.bytes {
+    /// Admit a release within the independent cleanup budget.
+    fn submit_release(&mut self, local: u64, frame: Frame, request: Request) -> Result<()> {
+        if self.active.len().saturating_add(self.waiting.len()) >= self.limit
+            && frame.bytes.len() > self.max_bytes.saturating_sub(self.bytes)
+        {
             return Err(size_error());
         }
         self.bytes += frame.bytes.len();
@@ -99,42 +93,62 @@ impl Window {
         Ok(())
     }
 
-    /// Return the capacity of an unsent frame, including a reentrant reservation.
-    fn take(&mut self, local: u64) -> Option<(Frame, Request)> {
-        if let Some((frame, request)) = self.reserved.remove(&local) {
-            self.reserved_streams -= usize::from(request.stream);
-            return Some((frame, request));
-        }
+    /// Remove unsent work and return any queue credit it actually held.
+    fn remove(&mut self, local: u64) -> bool {
+        self.blocked.remove(&local).is_some() || self.take_waiting(local).is_some()
+    }
+
+    /// Transfer an admitted frame out of the byte budget exactly once.
+    fn take_waiting(&mut self, local: u64) -> Option<Work> {
         let (frame, request) = self.waiting.remove(&local)?;
         self.bytes -= frame.bytes.len();
         Some((frame, request))
     }
 
-    /// Check both slots that a stream call needs to reserve.
-    fn can_start(&self, request: &Request) -> bool {
-        self.active.len() + self.reserved.len() < self.limit
-            && (!request.stream || self.streams.len() + self.reserved_streams < self.max_streams)
+    /// Check the additional slot a stream call needs to reserve.
+    fn can_open(&self, stream: bool) -> bool {
+        !stream || self.streams.len() < self.max_streams
     }
 
-    /// Find the oldest eligible request so stream saturation cannot block ordinary calls.
-    fn next_waiting(&self) -> Option<u64> {
-        if self.active.len() + self.reserved.len() >= self.limit {
+    /// Fill the queue in submission order, allowing an oversized frame to occupy it alone.
+    fn admit(&mut self) {
+        while self.waiting.len() < self.max_count {
+            let Some((&local, submission)) = self.blocked.first_key_value() else {
+                break;
+            };
+            let submission = submission.upgrade().expect("live waiting caller");
+            if !self.waiting.is_empty()
+                && submission.bytes > self.max_bytes.saturating_sub(self.bytes)
+            {
+                break;
+            }
+            self.blocked.remove(&local);
+            self.bytes += submission.bytes;
+            let work = submission.work.borrow_mut().take().expect("unsent work");
+            self.waiting.insert(local, work);
+        }
+    }
+
+    /// Send the oldest eligible request, including direct sends around a full stream window.
+    fn next(&mut self) -> Option<Work> {
+        self.admit();
+        if self.active.len() >= self.limit {
             return None;
         }
-        self.waiting
+        if let Some((&local, _)) = self
+            .waiting
             .iter()
-            .find_map(|(&id, (_, request))| self.can_start(request).then_some(id))
-    }
-
-    /// Send reserved work first, then transfer newly eligible work out of the byte budget.
-    fn next(&mut self) -> Option<(Frame, Request)> {
-        let local = self
-            .reserved
-            .keys()
-            .next()
-            .copied()
-            .or_else(|| self.next_waiting())?;
-        self.take(local)
+            .find(|(_, (_, req))| self.can_open(req.stream))
+        {
+            return self.take_waiting(local);
+        }
+        let (&local, submission) = self.blocked.iter().find_map(|(local, submission)| {
+            let submission = submission.upgrade().expect("live waiting caller");
+            self.can_open(submission.stream)
+                .then_some((local, submission))
+        })?;
+        self.blocked.remove(&local);
+        submission.work.borrow_mut().take()
     }
 
     /// Reserve both slots before the transport can respond synchronously.
@@ -159,14 +173,17 @@ impl Window {
     /// Discard queued frames and wake every waiter with the transport's cause.
     pub fn close(&mut self, error: &Error) {
         let waiting = std::mem::take(&mut self.waiting);
-        let reserved = std::mem::take(&mut self.reserved);
+        let blocked = std::mem::take(&mut self.blocked);
         let active = std::mem::take(&mut self.active);
-        self.reserved_streams = 0;
         self.streams.clear();
         self.bytes = 0;
         for mut request in waiting
             .into_values()
-            .chain(reserved.into_values())
+            .chain(
+                blocked
+                    .into_values()
+                    .filter_map(|submission| submission.upgrade()?.work.borrow_mut().take()),
+            )
             .map(|(_, request)| request)
             .chain(active.into_values())
         {
@@ -188,7 +205,14 @@ impl Drop for Waiter<'_> {
     /// Cancel delivered work or return the queue budget if delivery never started.
     fn drop(&mut self) {
         let Some(id) = self.delivery.get() else {
-            self.peer.window(self.release).borrow_mut().take(self.local);
+            let removed = self
+                .peer
+                .window(self.release)
+                .borrow_mut()
+                .remove(self.local);
+            if removed {
+                self.peer.drain(self.release);
+            }
             return;
         };
         let cancelled = self
@@ -245,16 +269,32 @@ impl Peer {
         let (send, receive) = oneshot::channel();
         let release = op == "release";
         let delivery = Rc::new(Cell::new(None));
-        let local = self.submit(
-            op,
-            payload,
-            Request {
-                acquire: op == "get",
+        let frame = Frame::new(self.next_wire()?, op, payload, self.frame.get())?;
+        let local = self.allocate_local();
+        let request = Request {
+            acquire: op == "get",
+            stream,
+            response: Some(send),
+            delivery: delivery.clone(),
+        };
+        let mut submission = None;
+        if release {
+            self.releases
+                .borrow_mut()
+                .submit_release(local, frame, request)?;
+        } else {
+            let mut window = self.ordinary.borrow_mut();
+            if stream && window.max_streams == 0 {
+                return Err(Error::new(Code::Exhausted, "streams", "open stream limit"));
+            }
+            let work = Rc::new(Submission {
+                bytes: frame.bytes.len(),
                 stream,
-                response: Some(send),
-                delivery: delivery.clone(),
-            },
-        )?;
+                work: RefCell::new(Some((frame, request))),
+            });
+            window.blocked.insert(local, Rc::downgrade(&work));
+            submission = Some(work);
+        }
         let _waiter = Waiter {
             peer: self,
             local,
@@ -262,7 +302,9 @@ impl Peer {
             delivery,
         };
         self.drain(release);
-        receive.await.unwrap_or_else(|_| Err(gone()))
+        let result = receive.await.unwrap_or_else(|_| Err(gone()));
+        drop(submission);
+        result
     }
 
     /// Deliver a reply after removing its slot so transport re-entry sees available capacity.
@@ -322,9 +364,15 @@ impl Peer {
 
     /// Queue a late acquisition's release with independent cleanup capacity.
     fn release_late(&self, reference: u64) -> Result<()> {
-        self.submit(
+        let frame = Frame::new(
+            self.next_wire()?,
             "release",
             json!({"reference": reference}),
+            self.frame.get(),
+        )?;
+        self.releases.borrow_mut().submit_release(
+            self.allocate_local(),
+            frame,
             Request {
                 acquire: false,
                 stream: false,
@@ -349,15 +397,11 @@ impl Peer {
         Ok(id)
     }
 
-    /// Capture the frame and identify it locally until it enters the transport.
-    fn submit(&self, op: &str, payload: Value, request: Request) -> Result<u64> {
-        let frame = Frame::new(self.next_wire()?, op, payload, self.frame.get())?;
+    /// Identify a submission locally until it enters the transport.
+    fn allocate_local(&self) -> u64 {
         let local = self.next_local.get() + 1;
         self.next_local.set(local);
-        self.window(op == "release")
-            .borrow_mut()
-            .submit(local, frame, request)?;
-        Ok(local)
+        local
     }
 
     /// Recheck prepared frames after negotiation and enter the transport without holding a borrow.
@@ -388,7 +432,7 @@ impl Peer {
             };
             window.borrow_mut().start(id, request);
             self.next_wire.set(id);
-            if self.send(frame).is_err() {
+            if self.send(frame, release).is_err() {
                 break;
             }
         }

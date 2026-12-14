@@ -77,20 +77,25 @@ within the smaller of the two `maxFrame` values. Embeddings configure their fram
 every hop on the transport path, including any relay. Authorization and remote-reference limits
 remain separate from flow control.
 
-The client sends at most the smaller of its `maxPending` and the advertised `maxPending`.
-Further ordinary requests wait in a FIFO on the client. A reply frees a request slot, including
-the initial result of a streaming call. Clients send the oldest eligible request first, and
-requests can complete in any order. Queued arguments are encoded at submission and cannot
-change while waiting. Frames prepared before the announcement are size-checked again before
-delivery. Clients assign request IDs as frames enter transport. Servers retain their own admission
-checks against peers that exceed the announced window.
+Clients default to 64 active ordinary requests and use the smaller of their own limit and the
+server's announcement. Further requests wait for credit. A reply frees a request slot, including
+the initial result of a streaming call. Clients send the oldest eligible request first. A full
+stream window can delay stream calls while other requests proceed. Clients capture arguments at
+submission and assign request IDs as frames enter transport. Servers enforce their announced
+limits independently.
 
-The queue defaults to 1,024 requests and eight times the client's `maxFrame` in encoded bytes.
-Configure `maxQueued` and `maxQueuedBytes` on `RemoteHost` to change those bounds. For ordinary
-requests, a full count budget rejects only the new request with `exhausted/pending_requests`; a full
-byte budget or an oversized frame answers `exhausted/frame_size`. Neither retries a request or
-closes a healthy channel.
-Zero disables the respective waiting budget; await `remote.ready` before requesting with no queue.
+The ordinary queue defaults to 1,024 entries. The encoded byte budget defaults to eight times
+the default frame size (65,536 bytes) in Rust and eight times the configured `maxFrame` in the
+SDK. Configure
+`maxPending`, `maxQueued` and `maxQueuedBytes` on `RemoteHost`, or `max_pending`, `max_queued`
+and `max_queued_bytes` on Rust's `ClientOptions`. When either queue budget is full, submissions
+keep their captured arguments while waiting for credit. Memory held by those submissions
+depends on how many calls the application issues concurrently. An empty queue can admit one
+frame larger than its byte budget. A zero entry budget means submissions wait directly for a request
+slot. If the encoded request exceeds the negotiated frame limit, it returns
+`exhausted/frame_size` before delivery. Frames captured before the announcement are checked
+again against the negotiated limit. Use a WIT [byte stream result](#rpc-byte-streams) for binary
+payloads that do not fit a single frame.
 
 ```ts
 serve(host, serverTransport, {
@@ -115,31 +120,58 @@ the existing cleanup path. Closing rejects active and queued requests with the c
 Local encoding failures return their slot; uncertain transport failures close the connection without
 replaying work. Server rejections are never retried.
 
-Releases have a separate sending window and a byte-bounded queue, so ordinary requests cannot block
-cleanup. Their active window uses the same negotiated bound; queued release bytes remain limited
-to the client's `maxFrame`. High-level reference and resource release operations, including cleanup
-of late replies, close the connection if their release cannot be queued. This prevents silently
-discarding ownership cleanup.
-Cancel, resource-acceptance and stream-pull messages bypass ordinary admission.
-Transport implementations must still bound their own queued and in-flight output bytes.
+Releases have a separate sending window with the same negotiated bound and a queue limited to
+the client's `maxFrame` bytes. Negotiation, releases, cancellation, resource acceptance and
+stream credit use reserved write capacity. Buffered transports can provide
+`Transport.sendControl` in the SDK or `Client::with_control_sender` in Rust. A shared sender
+must provide the same capacity for control work. Classify control by the validated RPC message
+type. Give transport-native pings and pongs the same independent capacity after validating them
+at the transport layer. Preserve the order of frames already accepted by the writer; controls
+can bypass ordinary frames still waiting for capacity. A valid cancel can use the reserve at any
+size within the negotiated frame limit. Malformed controls fail with a typed protocol error and
+frames above the negotiated limit fail with `exhausted/frame_size`.
+
+Each client caps concurrent control writes at 16, including reentrant Rust sender calls.
+In the SDK, asynchronous release writes can occupy up to half of these slots, leaving capacity
+for one-way messages. This reserve lets cleanup and credit reach the peer under ordinary
+saturation and bounds memory when control writes stall. Transport implementations must bound their own
+queued and in-flight output bytes after accepting a frame. If release cleanup exhausts its
+own capacity or delivery fails, the connection closes and the host drains its claims.
 With the Rust server, use each request ID once per connection, including releases and refused
 requests. IDs may arrive out of order. The server coalesces adjacent IDs and closes the
 connection with `exhausted/request_ids` if the history would require more than 4,096 ranges.
 
 ## Native Rust server
 
-Enable `tembra`'s `rpc` feature and use `tembra::rpc::serve(host, options, send)`.
+Enable `tembra`'s `rpc` feature. Use `tembra::rpc::serve_with_backpressure(host, options, ready, send)`
+for a bounded carrier, or `serve(host, options, send)` for a synchronous sender with capacity
+guaranteed at handoff.
 Construct `Options::new(principal, allow)` from trusted infrastructure. The policy receives `None`
 for catalog discovery and `Some(key)` for acquisition. Configure `max_frame`, `max_pending`,
 `max_references` and `max_streams` before serving. Enable `views` when using native service access policies.
 
-Feed complete incoming frames to `Connection::receive`. The sender accepts an entire encoded frame
-or returns an error; it must never block the host executor and must bound queued and in-flight bytes.
-Perform blocking I/O elsewhere and refuse a full queue. Carry complete, ordered byte frames in
-both directions. Metadata frames use JSON on the Rust server, and stream chunks carry raw bytes.
+Feed complete incoming frames to `Connection::receive`. A carrier that allocates input capacity
+by lane can call `classify_request(bytes, frame_limit)` on complete frames, using
+`Connection::frame_limit()` on the host executor or the same negotiated limit in its reader.
+Classification validates wire shape and size. The connection checks sequencing, stream credit and
+authority. Keep control input available while ordinary dispatch is paused. On one ordered byte
+stream, stage ordinary frames within the announced request window so the reader can reach controls.
+
+The `ready(kind, bytes)` future waits for room for the entire frame in the indicated lane. A zero
+byte count probes ordinary capacity for admission without reserving it. Wake all eligible waiters
+when the carrier drains and ensure a nonzero readiness result guarantees the immediately following
+`send(kind, frame)`. Track queued and in-flight bytes until the transport finishes writing. Use
+separate count and byte capacity for control, sized for a complete negotiated frame. The server
+holds ready replies until handoff, pauses ordinary admission while the carrier is full, and returns
+request credit when it publishes a reply. Report a terminal write failure through `send` or
+`Connection::close_with`.
+
+Carry complete, ordered byte frames in both directions. Metadata frames use JSON on the Rust server,
+and stream chunks carry raw bytes.
 Monitor `Connection::closed()` in the same transport pump as input/output and propagate
 `close_cause()` when closing the real channel.
-Use `close_with(error)` on transport failure. One task may await closure at a time. The connection
+Use `close_with(error)` on transport failure. One task may await closure at a time. Close the
+connection before awaiting host shutdown so stalled carrier writes can settle. The connection
 releases observations and claims and signals cancellation; managed callbacks can settle later.
 
 Oversized initial State and results return `exhausted/frame_size` when the error fits. Oversized live
@@ -149,7 +181,14 @@ resource cause to the transport's agreed close/error notification; JSON RPC adds
 A disconnected call or oversized result can
 have an unknown or already performed effect; Tembra never replays it.
 
-SDK transports implement optional `close(cause?: unknown)`. `Channel.close` passes its terminal cause
+SDK servers serialize ordinary writes and pause ordinary admission while a write is stalled. A
+buffered SDK transport can implement `waitForCapacity()` to pause admission as soon as its ordinary
+lane fills, and must await room for the entire frame in `send`. Use `sendControl` for independent
+output and settle outstanding writes and capacity waits on transport closure. A peer exceeding
+the advertised request window receives a typed terminal error on the buffered Rust server or SDK
+server.
+
+SDK transports implement `close(cause?: unknown)`. `Channel.close` passes its terminal cause
 after detaching listeners, so the embedding must report ownership closure in that method even when
 its socket callback is detached. Handle or ignore the cause and wrap native platform close methods
 rather than passing the cause as a socket close code. Nonfatal observer reports through `onError`
@@ -200,15 +239,12 @@ cancels the remote call. Call `Client::close_with` when the transport fails and 
   reserves its slot before delivery and gives it back after an initial refusal or a `stream-end`
   event. Returning an iterator, aborting it, or dropping a Rust stream sends cancellation and keeps
   the slot until the terminal event. Zero disables stream calls with `exhausted/streams`.
-- While stream slots are full, further stream calls wait in call order in the ordinary request
-  queue. Other requests can use available request slots while stream calls wait. The shared queue
-  defaults to 1,024 requests and 524,288 encoded bytes in Rust, and 1,024 requests and eight times
-  `maxFrame` in the SDK. Configure `max_queued` and `max_queued_bytes` in Rust or `maxQueued` and
-  `maxQueuedBytes` in the SDK. Count exhaustion returns `exhausted/pending_requests` and byte
-  exhaustion returns `exhausted/frame_size`. Dropping a queued Rust future or aborting a queued SDK
-  call removes its `call` frame before delivery and sends no `cancel` for it. SDK cleanup can send
-  `release` for owned WIT arguments through the separate release window. Connection close rejects
-  queued calls with its cause.
+- While stream slots are full, further stream calls wait in call order using the ordinary
+  queue. Other requests can use available request slots while stream calls wait. Dropping
+  a waiting Rust future or aborting a waiting SDK call removes its submission and returns any
+  queue credit it held. No `call` or `cancel` frame is sent for that submission. SDK cleanup
+  can send `release` for owned WIT arguments through the reserved write path. Connection close
+  rejects waiting calls with its cause.
 - A compiled producer holds its revision's Store until it physically settles. While that
   producer depends on remote reads, calls and factory admission on the same revision return
   `unavailable/wasm_executor_busy`. Calls on other revisions can proceed. Drain or close the

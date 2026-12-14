@@ -109,8 +109,10 @@ impl Inner {
                 frame.extend_from_slice(&id.to_le_bytes());
                 frame.extend_from_slice(&chunk[offset..end]);
                 offset = end;
-                credit.bytes.set(0);
-                if let Err(error) = (self.send)(frame) {
+                if let Err(error) = self
+                    .write(FrameKind::Ordinary, frame, || credit.bytes.set(0))
+                    .await
+                {
                     self.close(Some(error.clone()));
                     return Err(error);
                 }
@@ -132,7 +134,7 @@ impl Inner {
     }
 
     /// End the stream after returning its slot and preserving the producer's typed error.
-    pub(super) fn stream_end(&self, id: u64, result: Result<()>) -> Result<()> {
+    pub(super) async fn stream_end(&self, id: u64, result: Result<()>) -> Result<()> {
         let frame = |error: Option<Error>| {
             let mut payload = json!({"id": id});
             if let Some(error) = error {
@@ -140,7 +142,11 @@ impl Inner {
             }
             self.encode(&json!({"event": "stream-end", "payload": payload}))
         };
-        (self.send)(frame(result.err()).or_else(|_| frame(Some(size_error())))?)
+        let terminal = frame(result.err()).or_else(|_| frame(Some(size_error())))?;
+        self.write(FrameKind::Control, terminal, || {
+            self.streams.borrow_mut().remove(&id);
+        })
+        .await
     }
 }
 

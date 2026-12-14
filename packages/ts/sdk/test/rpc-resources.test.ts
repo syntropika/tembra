@@ -771,55 +771,40 @@ for (const mode of ["native", "wasm"]) {
   test.skipIf(
     !process.env.TEMBRA_RPC_HOST || (mode === "wasm" && !process.env.TEMBRA_RPC_COMPONENT),
   )(
-    `${mode} RPC resources: release and rejected owned submissions survive a full request queue`,
+    `${mode} RPC resources: release and waiting owned submissions survive a full request queue`,
     async () => {
       const source = await generated();
       const connection = connect(mode, { maxPending: 2, maxQueued: 1 });
       try {
         const codec = await source.get(connection.remote, { orb: "codec", key: "main" });
         const control = (await connection.remote.get("control", "main")) as unknown as Control;
-        const borrowed = await codec.open(1n);
         const released = await codec.open(2n);
-        const failed = await codec.open(3n);
+        const owned = await codec.open(3n);
         const before = await codec.stats();
-        let settled = false;
-        const pending = borrowed.wait().then((value) => {
-          settled = true;
-          return value;
+        const held = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        let heldCount = 0;
+        connection.hold((frame) => {
+          if (frame.ok === null) release.resolve();
+          if (typeof frame.ok !== "object" || frame.ok === null || !("started" in frame.ok))
+            return false;
+          if (++heldCount === 2) held.resolve();
+          return true;
         });
-        await until(async () => (await control.stats()).started === 1);
-        connection.hold(
-          (frame) => typeof frame.ok === "object" && frame.ok !== null && "started" in frame.ok,
-        );
-        const other = control.stats();
-        const responses = connection.received.length;
-        await until(async () =>
-          connection.received
-            .slice(responses)
-            .some(
-              (frame) => typeof frame.ok === "object" && frame.ok !== null && "started" in frame.ok,
-            ),
-        );
+        const active = [control.stats(), control.stats()];
+        await held.promise;
         const queued = connection.remote.installedOrbs();
         released.release();
-        await expect(codec.consume(failed)).rejects.toMatchObject({
-          code: "exhausted",
-          reason: "pending_requests",
-        });
-        await until(
-          async () => connection.received.filter((frame) => frame.ok === null).length >= 2,
-        );
+        const consumed = codec.consume(owned);
+        await release.promise;
+        expect(connection.sent.some((frame) => frame.payload?.method === "consume")).toBe(false);
         expect(connection.remote.channel.closed).toBe(false);
-        expect(settled).toBe(false);
         connection.flush();
         expect(Array.isArray(await queued)).toBe(true);
-        expect((await other).started).toBe(1);
-        await control.open();
-        expect(await pending).toBe(1n);
+        await Promise.all(active);
+        expect(await consumed).toBe(3n);
         expect(await codec.stats()).toEqual([before[0] + 2, before[1] + 1]);
-        await expect(failed.total()).rejects.toThrow();
-        borrowed.release();
-        await connection.remote.installedOrbs();
+        await expect(owned.total()).rejects.toThrow();
         codec.reference.release();
         control.release();
       } finally {

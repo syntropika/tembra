@@ -66,7 +66,10 @@ test("queued cancellation removes unsent work and returns its count and byte bud
   const controller = new AbortController();
   const cause = new Error("cancel before delivery");
   const queued = wire.remote.request("describe", null, controller.signal);
-  await expect(wire.remote.installedOrbs()).rejects.toMatchObject({ reason: "pending_requests" });
+  const waiting = new AbortController();
+  const blocked = wire.remote.request("describe", "outside queue", waiting.signal);
+  waiting.abort(cause);
+  await expect(blocked).rejects.toBe(cause);
   controller.abort(cause);
   await expect(queued).rejects.toBe(cause);
   const replacement = wire.remote.installedOrbs();
@@ -108,13 +111,14 @@ test("queued arguments are captured, and queue bytes are bounded independently o
   const payload = { value: 1 };
   const queued = wire.remote.request("describe", payload);
   payload.value = 9;
-  await expect(wire.remote.request("describe", { text: "x".repeat(200) })).rejects.toMatchObject({
-    reason: "frame_size",
-  });
+  const larger = wire.remote.request("describe", { text: "x".repeat(200) });
+  expect(wire.requests()).toHaveLength(1);
   wire.reply(1);
   expect(wire.requests().at(-1)?.payload).toEqual({ value: 1 });
   wire.reply(2);
-  await Promise.all([active, queued]);
+  expect(wire.requests().at(-1)?.payload).toEqual({ text: "x".repeat(200) });
+  wire.reply(3);
+  await Promise.all([active, queued, larger]);
   expect(wire.remote.channel.closed).toBe(false);
   wire.remote.close();
 });
@@ -155,27 +159,122 @@ test("queued frames own their bytes when a codec reuses its output buffer", asyn
   wire.remote.close();
 });
 
-test("release has its own window while ordinary work is full", async () => {
-  const wire = connection();
+test("large calls wait for byte credit and keep submission order", async () => {
+  const wire = connection({ maxPending: 64, maxQueuedBytes: 512 * 1024 });
+  wire.announce(128);
+  const call = (index: number, text = "") => wire.remote.request("call", { index, text });
+  const active = Array.from({ length: 64 }, (_, index) => call(index));
+  const queued = call(64);
+  const text = "x".repeat(513 * 1024);
+  const large = call(65, text);
+  const later = call(66);
+
+  await expect(call(67, "x".repeat(1024 * 1024))).rejects.toMatchObject({
+    code: "exhausted",
+    reason: "frame_size",
+  });
+  expect(wire.requests()).toHaveLength(64);
+
+  for (const [reply, index] of [
+    [1, 64],
+    [2, 65],
+    [3, 66],
+  ] as const) {
+    wire.reply(reply);
+    expect(wire.requests().at(-1)).toMatchObject({ id: index + 1, payload: { index } });
+  }
+  expect(wire.requests()[65]?.payload.text).toBe(text);
+  for (let id = 4; id <= 67; id++) wire.reply(id);
+  const calls = [...active, queued, large, later];
+  expect(await Promise.all(calls)).toEqual(Array.from({ length: 67 }, (_, index) => index + 1));
+  expect(wire.closed).toEqual([]);
+  wire.remote.close();
+});
+
+test("release and cancel use reserved writes with a full call window and queue", async () => {
+  const wire = connection({ maxQueued: 1 });
   wire.announce(1);
-  const active = wire.remote.installedOrbs();
-  const queued = wire.remote.installedOrbs();
+  const send = wire.transport.send;
+  const ordinaryWrite = Promise.withResolvers<void>();
+  const written = Promise.withResolvers<void>();
+  wire.transport.sendControl = send;
+  wire.transport.send = (bytes) => {
+    expect((jsonCodec.deserialize(bytes) as Wire).op).toBe("call");
+    send(bytes);
+    if (wire.requests().length === 1) return ordinaryWrite.promise;
+    written.resolve();
+  };
+  const cancel = new AbortController();
+  const active = wire.remote.request("call", "active", cancel.signal);
+  const queued = wire.remote.request("call", "queued");
+  const waiting = new AbortController();
+  const blocked = wire.remote.request("call", "cancel before credit", waiting.signal);
+  const next = wire.remote.request("call", "next");
+  waiting.abort();
+  await expect(blocked).rejects.toMatchObject({ name: "AbortError" });
+  expect(wire.sent.map(({ op }) => op)).toEqual(["hello", "call"]);
+
+  cancel.abort();
+  await expect(active).rejects.toMatchObject({ name: "AbortError" });
   const released = wire.remote.request("release", { reference: 7 });
-  expect(wire.requests().map((value) => value.op)).toEqual(["describe", "release"]);
+  expect(wire.sent.slice(-2)).toEqual([
+    { op: "cancel", payload: { id: 1 } },
+    { id: 2, op: "release", payload: { reference: 7 } },
+  ]);
   wire.reply(2);
-  await released;
-  expect(wire.requests()).toHaveLength(2);
+  await expect(released).resolves.toBe(2);
+
   wire.reply(1);
+  expect(wire.requests()).toHaveLength(2);
+  ordinaryWrite.resolve();
+  await written.promise;
+  expect(wire.requests().at(-1)).toMatchObject({ id: 3, payload: "queued" });
   wire.reply(3);
-  await Promise.all([active, queued]);
+  expect(wire.requests().at(-1)).toMatchObject({ id: 4, payload: "next" });
+  wire.reply(4);
+  expect(await Promise.all([queued, next])).toEqual([3, 4]);
+  expect(wire.closed).toEqual([]);
+  wire.remote.close();
+});
+
+test("stalled release writes leave control capacity for cancellation", async () => {
+  const wire = connection();
+  wire.announce(64);
+  const send = wire.transport.send;
+  const releaseWrite = Promise.withResolvers<void>();
+  const lastStarted = Promise.withResolvers<void>();
+  wire.transport.sendControl = (bytes) => {
+    const { id, op } = jsonCodec.deserialize(bytes) as Wire;
+    send(bytes);
+    if (op === "release") {
+      if (id === 10) lastStarted.resolve();
+      return releaseWrite.promise;
+    }
+  };
+
+  const controller = new AbortController();
+  const active = wire.remote.request("call", null, controller.signal);
+  const releases = Array.from({ length: 9 }, (_, index) =>
+    wire.remote.request("release", { reference: index + 1 }),
+  );
+  expect(wire.requests()).toHaveLength(9);
+  controller.abort();
+  await expect(active).rejects.toMatchObject({ name: "AbortError" });
+  expect(wire.sent.at(-1)).toEqual({ op: "cancel", payload: { id: 1 } });
+
+  releaseWrite.resolve();
+  await lastStarted.promise;
+  for (let id = 1; id <= 10; id++) wire.reply(id);
+  expect(await Promise.all(releases)).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  expect(wire.closed).toEqual([]);
   wire.remote.close();
 });
 
 test("closing rejects active and queued requests with the original cause without sending them", async () => {
   for (const announced of [false, true]) {
-    const wire = connection();
+    const wire = connection({ maxQueued: 1 });
     if (announced) wire.announce(1);
-    const calls = [wire.remote.installedOrbs(), wire.remote.installedOrbs()];
+    const calls = Array.from({ length: 3 }, () => wire.remote.installedOrbs());
     const outcome = Promise.allSettled(calls);
     const cause = new Error("disconnected");
     wire.remote.channel.close(cause);
@@ -236,9 +335,12 @@ test("zero waiting capacity still permits requests after the required announceme
   wire.announce(1);
   await wire.remote.ready;
   const active = wire.remote.installedOrbs();
-  await expect(wire.remote.installedOrbs()).rejects.toMatchObject({ reason: "pending_requests" });
+  const waiting = wire.remote.installedOrbs();
+  expect(wire.requests()).toHaveLength(1);
   wire.reply(1);
-  expect(await active).toBe(1);
+  expect(wire.requests()).toHaveLength(2);
+  wire.reply(2);
+  expect(await Promise.all([active, waiting])).toEqual([1, 2]);
   wire.remote.close();
 });
 

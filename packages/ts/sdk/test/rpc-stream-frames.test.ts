@@ -108,19 +108,16 @@ test("stream reservations cover pending heads, cancellation settlement and initi
   }
 });
 
-test("stream calls use the ordinary request queue count and byte budgets", async () => {
-  for (const [options, reason] of [
-    [{ maxQueued: 1 }, "pending_requests"],
-    [{ maxQueuedBytes: 0 }, "frame_size"],
-  ] as const) {
+test("stream calls wait for ordinary request queue credit", async () => {
+  for (const options of [{ maxQueued: 1 }, { maxQueuedBytes: 0 }]) {
     const wire = await peer({ maxStreams: 1, ...options });
     try {
       const { result, id } = await wire.start();
       wire.frame({ id, ok: { stream: id } });
       await result;
-      const queued = "maxQueued" in options ? wire.call() : undefined;
-      void queued?.catch(() => {});
-      await expect(wire.call()).rejects.toMatchObject({ code: "exhausted", reason });
+      const queued = wire.call();
+      const blocked = wire.call();
+      const outcomes = Promise.allSettled([queued, blocked]);
       expect(wire.sent.filter(({ op }) => op === "call")).toHaveLength(1);
       const ordinary = wire.remote.installedOrbs();
       const request = wire.sent.at(-1)!;
@@ -128,8 +125,11 @@ test("stream calls use the ordinary request queue count and byte budgets", async
       wire.frame({ id: request.id, ok: [] });
       await expect(ordinary).resolves.toEqual([]);
       wire.remote.close();
-      if (queued) {
-        await expect(queued).rejects.toMatchObject({ code: "gone", reason: "connection" });
+      for (const outcome of await outcomes) {
+        expect(outcome).toMatchObject({
+          status: "rejected",
+          reason: { code: "gone", reason: "connection" },
+        });
       }
     } finally {
       wire.remote.close();

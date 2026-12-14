@@ -17,6 +17,8 @@ use requests::Window;
 pub use stream::RemoteByteStream;
 use stream::StreamState;
 
+const CONTROL_WRITES: usize = 16;
+
 type Streams = BTreeMap<u64, std::rc::Weak<StreamState>>;
 
 /// The Rust caller's receiving frame and outgoing request queue limits.
@@ -27,9 +29,10 @@ pub struct ClientOptions {
     pub max_pending: usize,
     /// Maximum pending or open stream results (default 32). Zero refuses all stream calls.
     pub max_streams: usize,
-    /// Maximum ordinary requests, including stream calls, waiting to send (default 1,024).
+    /// Maximum ordinary requests, including stream calls, admitted to the queue (default 1,024).
     pub max_queued: usize,
-    /// Maximum encoded bytes of ordinary requests waiting to send (default 524,288).
+    /// Encoded byte budget of the ordinary queue (default eight times the default frame size).
+    /// An empty queue can admit one frame larger than this budget.
     pub max_queued_bytes: usize,
 }
 
@@ -52,6 +55,8 @@ pub struct Client(Rc<Peer>);
 struct Peer {
     options: ClientOptions,
     send: Sender,
+    send_control: Sender,
+    control_writes: Cell<usize>,
     started: Cell<bool>,
     ready: Cell<bool>,
     frame: Cell<usize>,
@@ -71,11 +76,30 @@ enum Response {
 }
 
 impl Client {
-    /// Attach a bounded sender. Call [Self::start] once the transport can receive replies.
+    /// Attach an ordered sender that can accept control frames during ordinary saturation.
+    /// Use [Self::with_control_sender] when the embedding buffers the two kinds separately.
+    /// Call [Self::start] once the transport can receive replies.
     pub fn new(
         options: ClientOptions,
         send: impl Fn(Vec<u8>) -> Result<()> + 'static,
     ) -> Result<Self> {
+        let send: Sender = Rc::new(send);
+        Self::attach(options, send.clone(), send)
+    }
+
+    /// Attach ordered senders with separate bounded output capacity.
+    /// Reserve transport storage for releases, cancellation, negotiation and stream credit.
+    /// Both senders must preserve the order in which the client enters them.
+    pub fn with_control_sender(
+        options: ClientOptions,
+        send: impl Fn(Vec<u8>) -> Result<()> + 'static,
+        send_control: impl Fn(Vec<u8>) -> Result<()> + 'static,
+    ) -> Result<Self> {
+        Self::attach(options, Rc::new(send), Rc::new(send_control))
+    }
+
+    /// Initialize both windows before transport callbacks can run.
+    fn attach(options: ClientOptions, send: Sender, send_control: Sender) -> Result<Self> {
         if options.max_frame == 0 || options.max_frame as u64 > MAX_ID || options.max_pending == 0 {
             return Err(invalid("RPC limits must be positive safe integers"));
         }
@@ -88,7 +112,9 @@ impl Client {
         Ok(Self(Rc::new(Peer {
             frame: Cell::new(options.max_frame),
             options,
-            send: Rc::new(send),
+            send,
+            send_control,
+            control_writes: Cell::new(0),
             started: Cell::new(false),
             ready: Cell::new(false),
             cause: RefCell::new(None),
@@ -121,7 +147,7 @@ impl Client {
         result
     }
 
-    /// Submit an ordinary data operation. Dropping the future cancels the request.
+    /// Submit a data operation or release. Dropping the future cancels the request.
     pub async fn request(&self, op: &str, payload: Value) -> Result<Value> {
         if !matches!(op, "describe" | "get" | "call" | "release") {
             return Err(invalid("invalid RPC data operation"));
@@ -210,8 +236,8 @@ impl Peer {
             self.ordinary.borrow_mut().limit = limit;
             self.releases.borrow_mut().limit = limit;
             self.ready.set(true);
-            self.drain(false);
             self.drain(true);
+            self.drain(false);
             return Ok(());
         }
         match frame.get("event").and_then(Value::as_str) {
@@ -225,7 +251,7 @@ impl Peer {
     /// Send control work without spending a request slot.
     fn control(&self, value: Value) -> Result<()> {
         self.check()?;
-        let result = encode(&value, self.frame.get()).and_then(|frame| self.send(frame));
+        let result = encode(&value, self.frame.get()).and_then(|frame| self.send(frame, true));
         if let Err(error) = &result {
             self.close(error.clone());
         }
@@ -233,12 +259,28 @@ impl Peer {
     }
 
     /// Pass a prepared frame to the embedding and retain its first delivery failure.
-    fn send(&self, frame: Vec<u8>) -> Result<()> {
-        if let Err(error) = (self.send)(frame) {
+    fn send(&self, frame: Vec<u8>, control: bool) -> Result<()> {
+        let result = if control {
+            let writes = self.control_writes.get();
+            if writes >= CONTROL_WRITES {
+                Err(Error::new(
+                    Code::Exhausted,
+                    "pending_requests",
+                    "control write reserve is full",
+                ))
+            } else {
+                self.control_writes.set(writes + 1);
+                let result = (self.send_control)(frame);
+                self.control_writes.set(writes);
+                result
+            }
+        } else {
+            (self.send)(frame)
+        };
+        if let Err(error) = &result {
             self.close(error.clone());
-            return Err(error);
         }
-        Ok(())
+        result
     }
 
     /// Fail queued work and reads once, keeping the terminal cause for later operations.

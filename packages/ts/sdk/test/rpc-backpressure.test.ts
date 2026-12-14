@@ -1,0 +1,229 @@
+import { expect, test } from "bun:test";
+import { jsonCodec } from "../src/codec.ts";
+import { createHost } from "../src/node.ts";
+import { orb } from "../src/orb.ts";
+import { RemoteHost, serve, type Transport } from "../src/rpc.ts";
+
+/** Hold exactly one ordinary reply until the peer reads it. */
+function carrier() {
+  let serverReceive = (_bytes: Uint8Array) => {};
+  let clientReceive = (_bytes: Uint8Array) => {};
+  let output: Uint8Array | undefined;
+  let readable = Promise.withResolvers<void>();
+  const controls: Uint8Array[] = [];
+  const closed: unknown[] = [];
+  const blocked = Promise.withResolvers<void>();
+  let capacity = Promise.withResolvers<void>();
+  const server: Transport = {
+    send(frame) {
+      expect(output).toBeUndefined();
+      output = frame;
+      readable.resolve();
+    },
+    waitForCapacity() {
+      if (!output) return;
+      blocked.resolve();
+      return capacity.promise;
+    },
+    sendControl: (frame) => clientReceive(frame),
+    listen(receive) {
+      serverReceive = receive;
+      return () => {
+        serverReceive = () => {};
+      };
+    },
+    close(error) {
+      closed.push(error);
+      capacity.resolve();
+    },
+  };
+  const client: Transport = {
+    send: (frame) => serverReceive(frame),
+    sendControl(frame) {
+      controls.push(frame);
+      serverReceive(frame);
+    },
+    listen(receive) {
+      clientReceive = receive;
+      return () => {
+        clientReceive = () => {};
+      };
+    },
+    close() {},
+  };
+  return {
+    server,
+    client,
+    controls,
+    closed,
+    blocked: blocked.promise,
+    waitForReply: () => readable.promise,
+    async read() {
+      await readable.promise;
+      const frame = output!;
+      output = undefined;
+      readable = Promise.withResolvers<void>();
+      const returned = capacity;
+      capacity = Promise.withResolvers<void>();
+      clientReceive(frame);
+      returned.resolve();
+    },
+  };
+}
+
+test("ready replies survive saturation, pause admission and leave a path for large cancellation", async () => {
+  const wire = carrier();
+  const host = createHost();
+  const running = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
+  const cancelled = Promise.withResolvers<void>();
+  const entered: number[] = [];
+  await host.install(
+    orb({
+      name: "held",
+      apiVersion: 1,
+      services: {
+        held: {
+          create: () => ({}),
+          methods: {
+            async run(_value, ctx, index: number) {
+              entered.push(index);
+              if (index === 3) {
+                const abort = Promise.withResolvers<void>();
+                ctx.signal.addEventListener("abort", () => abort.resolve(), { once: true });
+                running.resolve();
+                await abort.promise;
+                cancelled.resolve();
+                ctx.check();
+              } else if (index <= 2) {
+                await released.promise;
+              }
+              return index;
+            },
+          },
+        },
+      },
+    }),
+  );
+  const codec = {
+    ...jsonCodec,
+    serialize(value: unknown) {
+      if (typeof value === "object" && value !== null && "op" in value && value.op === "cancel")
+        return jsonCodec.serialize({ ...value, padding: "x".repeat(8192) });
+      return jsonCodec.serialize(value);
+    },
+  };
+  const server = serve(host, wire.server, { principal: "reader", maxPending: 4 });
+  const remote = new RemoteHost(wire.client, { codec });
+  try {
+    const acquiring = remote.request("get", { service: "held", key: ["main"] });
+    await wire.read();
+    const { reference } = await acquiring;
+    const call = (index: number, signal?: AbortSignal) =>
+      remote.request("call", { reference, method: "run", arguments: [index] }, signal);
+    const first = call(1);
+    const second = call(2);
+    const abort = new AbortController();
+    const interrupted = call(3, abort.signal);
+    await running.promise;
+    released.resolve();
+    await wire.blocked;
+    const fourth = call(4);
+    abort.abort();
+    await expect(interrupted).rejects.toMatchObject({ name: "AbortError" });
+    await cancelled.promise;
+    expect(wire.controls.at(-1)!.length).toBeGreaterThan(4096);
+    expect(jsonCodec.deserialize(wire.controls.at(-1)!)).toMatchObject({ op: "cancel" });
+    await expect(remote.request("release", { reference: 999 })).resolves.toBeNull();
+    expect(entered).toEqual([1, 2, 3]);
+    expect(wire.closed).toEqual([]);
+    for (let count = 0; count < 4; count++) await wire.read();
+    expect(await Promise.all([first, second, fourth])).toEqual([1, 2, 4]);
+    expect(entered).toEqual([1, 2, 3, 4]);
+    expect(wire.closed).toEqual([]);
+  } finally {
+    released.resolve();
+    remote.close();
+    server.close();
+    await host.close();
+  }
+});
+
+test("a buffered call keeps its receiver across a later release", async () => {
+  const wire = carrier();
+  const host = createHost();
+  const entered: number[] = [];
+  await host.install(
+    orb({
+      name: "held",
+      apiVersion: 1,
+      services: {
+        held: {
+          create: () => ({}),
+          methods: {
+            run(_value, _ctx, index: number) {
+              entered.push(index);
+              return index;
+            },
+          },
+        },
+      },
+    }),
+  );
+  const server = serve(host, wire.server, { principal: "reader" });
+  const remote = new RemoteHost(wire.client);
+  try {
+    const acquiring = remote.request("get", { service: "held", key: ["main"] });
+    await wire.read();
+    const { reference } = await acquiring;
+    const filler = remote.request("describe", null);
+    await wire.waitForReply();
+
+    const calling = (index: number) =>
+      remote.request("call", { reference, method: "run", arguments: [index] });
+    const first = calling(1);
+    await wire.blocked;
+    await expect(remote.request("release", { reference })).resolves.toBeNull();
+    const later = calling(2);
+    expect(entered).toEqual([]);
+
+    await wire.read();
+    await filler;
+    const results = Promise.allSettled([first, later]);
+    await wire.read();
+    await wire.read();
+    expect(await results).toEqual([
+      { status: "fulfilled", value: 1 },
+      {
+        status: "rejected",
+        reason: expect.objectContaining({ code: "forbidden", reason: "method" }),
+      },
+    ]);
+    expect(entered).toEqual([1]);
+    expect(host.diagnostics().references).toBe(0);
+  } finally {
+    remote.close();
+    server.close();
+    await host.close();
+  }
+});
+
+for (const [frame, code, reason] of [
+  [{ op: "cancel", payload: { id: "3" } }, "invalid", "rpc_request"],
+  [{ op: "cancel", id: null, payload: { id: 3 } }, "invalid", "rpc_request"],
+  [{ op: "pull", payload: { id: 3, bytes: 65_536 } }, "invalid", "rpc_request"],
+  [{ op: "release", id: 3, payload: {} }, "invalid", "rpc_request"],
+  [{ op: "cancel", payload: { id: 3 }, padding: "x".repeat(65_536) }, "exhausted", "frame_size"],
+] as const) {
+  test(`server reports ${code}/${reason} for malformed or oversized ${frame.op}`, async () => {
+    const host = createHost();
+    const wire = carrier();
+    serve(host, wire.server, { principal: "reader", maxFrame: 65_536 });
+    wire.client.send(
+      jsonCodec.serialize({ op: "hello", payload: { version: 2, maxFrame: 65_536 } }),
+    );
+    wire.client.send(jsonCodec.serialize(frame));
+    expect(wire.closed).toEqual([expect.objectContaining({ code, reason })]);
+    await host.close();
+  });
+}

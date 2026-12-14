@@ -279,19 +279,13 @@ fn dropping_a_queued_stream_call_returns_both_queue_budgets_without_sending() {
     let client = pair.client.clone();
     let mut oversized = pair.stream_payload(0, None, None);
     oversized["padding"] = json!("x".repeat(256));
-    let error = pair
-        .pool
-        .run_until(pair.client.call_stream(oversized))
-        .err()
-        .unwrap();
-    assert_eq!(error.reason, "frame_size");
-    let mut cancelled = Box::pin(client.call_stream(pair.stream_payload(1, None, None)));
-    pair.pool
-        .run_until(async { assert!(poll!(&mut cancelled).is_pending()) });
-    assert_eq!(
-        pair.request_stream(2, None, None).err().unwrap().reason,
-        "pending_requests"
-    );
+    let mut cancelled = Box::pin(client.call_stream(oversized));
+    let mut blocked = Box::pin(client.call_stream(pair.stream_payload(2, None, None)));
+    pair.pool.run_until(async {
+        assert!(poll!(&mut cancelled).is_pending());
+        assert!(poll!(&mut blocked).is_pending());
+    });
+    drop(blocked);
     assert!(
         pair.pool
             .run_until(client.request("describe", Value::Null))

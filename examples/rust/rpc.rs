@@ -10,11 +10,8 @@ use std::{
     cell::Cell,
     io::{self, BufRead, Read, Write},
     rc::Rc,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-        mpsc as output_queue,
-    },
+    sync::{Arc, Mutex, mpsc as output_queue},
+    task::{Poll, Waker},
 };
 use tembra::{
     Context, Declaration, Error, Host, Orb, Result, Service, State, StateContract, WitState,
@@ -221,13 +218,49 @@ fn io_error(error: io::Error) -> Error {
     Error::invalid("stdio", error.to_string())
 }
 
-/// Refuse output instead of blocking the host when the transport cannot keep up.
-fn output_full() -> Error {
-    Error::new(
-        tembra::Code::Exhausted,
-        "output_queue",
-        "stdio output budget is full",
-    )
+#[derive(Default)]
+struct WriteBudget {
+    ordinary_frames: usize,
+    ordinary_bytes: usize,
+    control_frames: usize,
+    waiting: Vec<Waker>,
+}
+
+impl WriteBudget {
+    /// Keep a full-size reserve for each control slot alongside the ordinary byte budget.
+    fn fits(&self, kind: rpc::FrameKind, bytes: usize) -> bool {
+        match kind {
+            rpc::FrameKind::Ordinary => {
+                self.ordinary_frames < QUEUE_CAPACITY
+                    && bytes <= MAX_OUTPUT_BYTES - self.ordinary_bytes
+            }
+            rpc::FrameKind::Control => self.control_frames < QUEUE_CAPACITY,
+        }
+    }
+
+    /// Charge queued and physically in-flight output to the same budget.
+    fn retain(&mut self, kind: rpc::FrameKind, bytes: usize) {
+        debug_assert!(self.fits(kind, bytes));
+        match kind {
+            rpc::FrameKind::Ordinary => {
+                self.ordinary_frames += 1;
+                self.ordinary_bytes += bytes;
+            }
+            rpc::FrameKind::Control => self.control_frames += 1,
+        }
+    }
+
+    /// Return capacity when the writer finishes the frame and its delimiter.
+    fn release(&mut self, kind: rpc::FrameKind, bytes: usize) -> Vec<Waker> {
+        match kind {
+            rpc::FrameKind::Ordinary => {
+                self.ordinary_frames -= 1;
+                self.ordinary_bytes -= bytes;
+            }
+            rpc::FrameKind::Control => self.control_frames -= 1,
+        }
+        std::mem::take(&mut self.waiting)
+    }
 }
 
 /// Feed complete application frames into RPC while the local executor runs native calls.
@@ -240,18 +273,23 @@ fn main() -> Result<()> {
             && key.is_none_or(|key| key.first().is_some_and(|part| part != "denied"))
     });
     options.max_frame = MAX_FRAME;
-    let (output, output_frames) = output_queue::sync_channel::<Vec<u8>>(QUEUE_CAPACITY);
-    let retained = Arc::new(AtomicUsize::new(0));
+    // The writer's shared budget covers channel entries and the active physical write.
+    let (output, output_frames) = output_queue::channel::<(rpc::FrameKind, Vec<u8>)>();
+    let retained = Arc::new(Mutex::new(WriteBudget::default()));
     let writing = retained.clone();
+    let capacity = retained.clone();
     let (failure, failed) = oneshot::channel();
     let writer = std::thread::spawn(move || {
         let mut stdout = io::stdout().lock();
-        while let Ok(frame) = output_frames.recv() {
+        while let Ok((kind, frame)) = output_frames.recv() {
             let result = stdout
                 .write_all(&frame)
                 .and_then(|()| stdout.write_all(b"\n"))
                 .and_then(|()| stdout.flush());
-            writing.fetch_sub(frame.len() + 1, Ordering::AcqRel);
+            let waiting = writing.lock().unwrap().release(kind, frame.len() + 1);
+            for waker in waiting {
+                waker.wake();
+            }
             if let Err(error) = result {
                 let error = io_error(error);
                 let _ = failure.send(error.clone());
@@ -260,28 +298,33 @@ fn main() -> Result<()> {
         }
         Ok(())
     });
-    let connection = rpc::serve(host.clone(), options, move |frame| {
-        let bytes = frame.len() + 1;
-        retained
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-                current
-                    .checked_add(bytes)
-                    .filter(|next| *next <= MAX_OUTPUT_BYTES)
-            })
-            .map_err(|_| output_full())?;
-        match output.try_send(frame) {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                retained.fetch_sub(bytes, Ordering::AcqRel);
-                match error {
-                    output_queue::TrySendError::Full(_) => Err(output_full()),
-                    output_queue::TrySendError::Disconnected(_) => {
-                        Err(Error::invalid("stdio", "output writer stopped"))
-                    }
+    let connection = rpc::serve_with_backpressure(
+        host.clone(),
+        options,
+        move |kind, bytes| {
+            let capacity = capacity.clone();
+            std::future::poll_fn(move |cx| {
+                let mut budget = capacity.lock().unwrap();
+                if budget.fits(kind, bytes.max(1) + 1) {
+                    return Poll::Ready(Ok(()));
                 }
-            }
-        }
-    });
+                if !budget
+                    .waiting
+                    .iter()
+                    .any(|waker| waker.will_wake(cx.waker()))
+                {
+                    budget.waiting.push(cx.waker().clone());
+                }
+                Poll::Pending
+            })
+        },
+        move |kind, frame| {
+            retained.lock().unwrap().retain(kind, frame.len() + 1);
+            output
+                .send((kind, frame))
+                .map_err(|_| Error::invalid("stdio", "output writer stopped"))
+        },
+    );
     let (mut send, mut receive) = mpsc::channel(QUEUE_CAPACITY);
     let reader = std::thread::spawn(move || {
         let mut input = io::stdin().lock();

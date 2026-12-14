@@ -26,7 +26,7 @@ impl Drop for Handle {
 }
 
 /// Serve actual canonical data and resource methods through the existing portable boundary.
-fn provider(closed: Rc<Cell<u32>>) -> Orb {
+pub(super) fn provider(closed: Rc<Cell<u32>>) -> Orb {
     let contract = Contract::from_source(
         "rpc.wit",
         r#"

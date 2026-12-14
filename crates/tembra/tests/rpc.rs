@@ -14,6 +14,8 @@ use tembra::{
 #[path = "support/state.rs"]
 mod fixtures;
 
+#[path = "rpc/backpressure.rs"]
+mod backpressure;
 #[path = "rpc/resources.rs"]
 mod resources;
 #[path = "rpc/streams.rs"]

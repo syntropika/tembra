@@ -24,6 +24,7 @@ async function verify(mode) {
   socket.binaryType = 'arraybuffer';
   await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
   let holdStats = false;
+  const statsHeld = Promise.withResolvers();
   const heldFrames = [];
   let deliver;
   const connection = new RemoteHost({
@@ -34,7 +35,10 @@ async function verify(mode) {
         const bytes = new Uint8Array(event.data);
         if (bytes[0] === 255) { receive(bytes); return; }
         const frame = JSON.parse(new TextDecoder().decode(bytes));
-        if (holdStats && frame.ok && typeof frame.ok.started === 'number') heldFrames.push(bytes);
+        if (holdStats && frame.ok && typeof frame.ok.started === 'number') {
+          heldFrames.push(bytes);
+          statsHeld.resolve();
+        }
         else receive(bytes);
       };
       const ended = () => closed();
@@ -69,34 +73,25 @@ async function verify(mode) {
     const [first, list] = await codec.pair(3n);
     assert(await codec.consumeMany([[first, null], {tag:'ok', val:list[1]}]) === 7n, mode + ' resource containers');
     const released = await codec.open(8n);
-    const failed = await codec.open(9n);
     let finished = false;
     const pending = decoder.next().then(value => { finished = true; return value; });
-    for (let tries=0;;tries++) {
-      if ((await control.stats()).started === 1) break;
-      if (tries > 1000) throw new Error('provider never suspended');
-      await new Promise(resolve => setTimeout(resolve, 2));
-    }
+    let stats = await control.stats();
+    while (stats.started === 0) stats = await control.stats();
+    assert(stats.started === 1, mode + ' provider suspended');
     holdStats = true;
     const ordinary = control.stats();
-    for (let tries=0; heldFrames.length === 0; tries++) {
-      if (tries > 1000) throw new Error('stats response never arrived');
-      await new Promise(resolve => setTimeout(resolve, 2));
-    }
+    await statsHeld.promise;
     let queuedFinished = false;
     const queued = connection.installedOrbs().then(value => { queuedFinished = true; return value; });
     released.release();
-    let exhausted = false;
-    try { await codec.consume(failed); } catch(error) { exhausted = error.code === 'exhausted' && error.reason === 'pending_requests'; }
-    assert(exhausted, mode + ' failed owned submission');
+    const overflow = connection.installedOrbs();
     assert(!queuedFinished, mode + ' ordinary request waits in the bounded queue');
     assert(!connection.channel.closed && !finished, mode + ' release preserves unrelated saturated work');
     holdStats = false;
     for (const frame of heldFrames.splice(0)) deliver(frame);
     await ordinary;
     await queued;
-    // A response proves that both earlier release frames reached the host before another release.
-    await control.stats();
+    assert(Array.isArray(await overflow), mode + ' ordinary submission resumes after queue credit');
     decoder.release();
     await control.stats();
     codec.reference.release();
