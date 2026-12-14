@@ -95,7 +95,7 @@ frame larger than its byte budget. A zero entry budget means submissions wait di
 slot. If the encoded request exceeds the negotiated frame limit, it returns
 `exhausted/frame_size` before delivery. Frames captured before the announcement are checked
 again against the negotiated limit. Use a WIT [byte stream result](#rpc-byte-streams) for binary
-payloads above 512 KiB.
+payloads that do not fit a single frame.
 
 ```ts
 serve(host, serverTransport, {
@@ -124,8 +124,12 @@ Releases have a separate sending window with the same negotiated bound and a que
 the client's `maxFrame` bytes. Negotiation, releases, cancellation, resource acceptance and
 stream credit use reserved write capacity. Buffered transports can provide
 `Transport.sendControl` in the SDK or `Client::with_control_sender` in Rust. A shared sender
-must provide the same capacity for control work. Reserve space for transport pings on that
-path as well, and preserve frame order across both kinds of writes.
+must provide the same capacity for control work. Classify control by the validated RPC message
+type. Give transport-native pings and pongs the same independent capacity after validating them
+at the transport layer. Preserve the order of frames already accepted by the writer; controls
+can bypass ordinary frames still waiting for capacity. A valid cancel can use the reserve at any
+size within the negotiated frame limit. Malformed controls fail with a typed protocol error and
+frames above the negotiated limit fail with `exhausted/frame_size`.
 
 Each client caps concurrent control writes at 16, including reentrant Rust sender calls.
 In the SDK, asynchronous release writes can occupy up to half of these slots, leaving capacity
@@ -139,18 +143,35 @@ connection with `exhausted/request_ids` if the history would require more than 4
 
 ## Native Rust server
 
-Enable `tembra`'s `rpc` feature and use `tembra::rpc::serve(host, options, send)`.
+Enable `tembra`'s `rpc` feature. Use `tembra::rpc::serve_with_backpressure(host, options, ready, send)`
+for a bounded carrier, or `serve(host, options, send)` for a synchronous sender with capacity
+guaranteed at handoff.
 Construct `Options::new(principal, allow)` from trusted infrastructure. The policy receives `None`
 for catalog discovery and `Some(key)` for acquisition. Configure `max_frame`, `max_pending`,
 `max_references` and `max_streams` before serving. Enable `views` when using native service access policies.
 
-Feed complete incoming frames to `Connection::receive`. The sender accepts an entire encoded frame
-or returns an error; it must never block the host executor and must bound queued and in-flight bytes.
-Perform blocking I/O elsewhere and refuse a full queue. Carry complete, ordered byte frames in
-both directions. Metadata frames use JSON on the Rust server, and stream chunks carry raw bytes.
+Feed complete incoming frames to `Connection::receive`. A carrier that allocates input capacity
+by lane can call `classify_request(bytes, frame_limit)` on complete frames, using
+`Connection::frame_limit()` on the host executor or the same negotiated limit in its reader.
+Classification validates wire shape and size. The connection checks sequencing, stream credit and
+authority. Keep control input available while ordinary dispatch is paused. On one ordered byte
+stream, stage ordinary frames within the announced request window so the reader can reach controls.
+
+The `ready(kind, bytes)` future waits for room for the entire frame in the indicated lane. A zero
+byte count probes ordinary capacity for admission without reserving it. Wake all eligible waiters
+when the carrier drains and ensure a nonzero readiness result guarantees the immediately following
+`send(kind, frame)`. Track queued and in-flight bytes until the transport finishes writing. Use
+separate count and byte capacity for control, sized for a complete negotiated frame. The server
+holds ready replies until handoff, pauses ordinary admission while the carrier is full, and returns
+request credit when it publishes a reply. Report a terminal write failure through `send` or
+`Connection::close_with`.
+
+Carry complete, ordered byte frames in both directions. Metadata frames use JSON on the Rust server,
+and stream chunks carry raw bytes.
 Monitor `Connection::closed()` in the same transport pump as input/output and propagate
 `close_cause()` when closing the real channel.
-Use `close_with(error)` on transport failure. One task may await closure at a time. The connection
+Use `close_with(error)` on transport failure. One task may await closure at a time. Close the
+connection before awaiting host shutdown so stalled carrier writes can settle. The connection
 releases observations and claims and signals cancellation; managed callbacks can settle later.
 
 Oversized initial State and results return `exhausted/frame_size` when the error fits. Oversized live
@@ -160,7 +181,14 @@ resource cause to the transport's agreed close/error notification; JSON RPC adds
 A disconnected call or oversized result can
 have an unknown or already performed effect; Tembra never replays it.
 
-SDK transports implement optional `close(cause?: unknown)`. `Channel.close` passes its terminal cause
+SDK servers serialize ordinary writes and pause ordinary admission while a write is stalled. A
+buffered SDK transport can implement `waitForCapacity()` to pause admission as soon as its ordinary
+lane fills, and must await room for the entire frame in `send`. Use `sendControl` for independent
+output and settle outstanding writes and capacity waits on transport closure. A peer exceeding
+the advertised request window receives a typed terminal error on the buffered Rust server or SDK
+server.
+
+SDK transports implement `close(cause?: unknown)`. `Channel.close` passes its terminal cause
 after detaching listeners, so the embedding must report ownership closure in that method even when
 its socket callback is detached. Handle or ignore the cause and wrap native platform close methods
 rather than passing the cause as a socket close code. Nonfatal observer reports through `onError`

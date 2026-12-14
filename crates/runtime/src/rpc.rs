@@ -3,12 +3,13 @@
 //! The embedding authenticates the peer, fixes its principal and supplies a bounded byte sender.
 //! There is no socket, reconnect policy or second lifecycle engine here. See [`serve`].
 use crate::{Code, Context, Error, Host, Observation, Reference, Result};
-use futures::FutureExt;
+use futures::{FutureExt, channel::oneshot, future::Shared};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
+    future::Future,
     io::Write,
     rc::{Rc, Weak},
 };
@@ -18,9 +19,12 @@ mod delivery;
 mod requests;
 pub(crate) mod resources;
 mod streams;
+mod transport;
 pub use client::{Client, ClientOptions, RemoteByteStream};
 use requests::{PreparedCall, RequestIds};
 use resources::{Capabilities, Target};
+use transport::Output;
+pub use transport::{FrameKind, classify_request};
 
 const VERSION: u64 = 2;
 const MAX_ID: u64 = 9_007_199_254_740_991;
@@ -43,6 +47,7 @@ enum Op {
 
 #[derive(Deserialize)]
 struct Request {
+    #[serde(default, deserialize_with = "transport::present_id")]
     id: Option<u64>,
     op: Op,
     #[serde(default)]
@@ -94,12 +99,13 @@ struct Claim {
     methods: BTreeSet<String>,
     observation: Option<Observation>,
     active: bool,
+    sending: bool,
     pending: Option<Vec<u8>>,
 }
 
 struct Inner {
     host: Host,
-    send: Sender,
+    output: Output,
     options: Options,
     closed: Cell<bool>,
     peer_frame: Cell<Option<usize>>,
@@ -109,6 +115,8 @@ struct Inner {
     claims: RefCell<BTreeMap<u64, Claim>>,
     request_ids: RefCell<RequestIds>,
     requests: RefCell<BTreeMap<u64, bool>>,
+    admission_tail: RefCell<Option<Shared<oneshot::Receiver<()>>>>,
+    releases: Cell<usize>,
     calls: RefCell<BTreeMap<u64, Context>>,
     streams: RefCell<BTreeMap<u64, Rc<streams::Credit>>>,
 }
@@ -123,9 +131,8 @@ pub struct Connection(Rc<Inner>);
 /// with a `ready` event containing its own limits. Both directions use the smaller frame size.
 ///
 /// The sender must accept the entire frame synchronously or return a structured error. It must
-/// never block the host executor: move blocking I/O elsewhere and refuse a full queue. It must
-/// bound queued **and in-flight** bytes itself. This adapter retains at most one bounded State frame
-/// per attaching claim, coalesced until its acquisition reply is accepted. A sender
+/// never block the host executor. Use [serve_with_backpressure] for a buffered carrier whose
+/// capacity can run out. The sender must bound queued **and in-flight** bytes itself. A sender
 /// error closes the logical connection, without retrying the frame. Returning `Ok(())` transfers
 /// delivery responsibility to the embedding; it does not acknowledge peer receipt.
 ///
@@ -151,9 +158,50 @@ pub fn serve(
     options: Options,
     send: impl Fn(Vec<u8>) -> Result<()> + 'static,
 ) -> Connection {
+    attach(
+        host,
+        options,
+        Output::new(None, move |_, frame| send(frame)),
+    )
+}
+
+/// Serve a buffered carrier with independently available ordinary and control capacity.
+///
+/// `ready(kind, bytes)` waits until the carrier can accept the specified frame. A zero
+/// byte count probes for ordinary admission without reserving output. Implement readiness
+/// for concurrent waiters and wake them when capacity changes. A successful wait for a
+/// nonzero length is followed by `send` in the same executor turn. The carrier guarantees that
+/// this send fits, retains the frame until written, and accounts for queued and in-flight bytes.
+/// Reserve space for control frames up to the effective frame limit.
+///
+/// Incoming ordinary work within the negotiated window waits for capacity before dispatch.
+/// Replies release request credit at handoff. A peer exceeding the announced window gets a
+/// typed terminal error. Monitor [Connection::closed] and call [Connection::close_with] on
+/// transport failure to stop all outstanding waits.
+pub fn serve_with_backpressure<F>(
+    host: Host,
+    options: Options,
+    ready: impl Fn(FrameKind, usize) -> F + 'static,
+    send: impl Fn(FrameKind, Vec<u8>) -> Result<()> + 'static,
+) -> Connection
+where
+    F: Future<Output = Result<()>> + 'static,
+{
+    attach(
+        host,
+        options,
+        Output::new(
+            Some(Rc::new(move |kind, bytes| ready(kind, bytes).boxed_local())),
+            send,
+        ),
+    )
+}
+
+/// Initialize both flow-control paths before accepting a peer frame.
+fn attach(host: Host, options: Options, output: Output) -> Connection {
     Connection(Rc::new(Inner {
         host,
-        send: Rc::new(send),
+        output,
         options,
         closed: Cell::new(false),
         peer_frame: Cell::new(None),
@@ -163,6 +211,8 @@ pub fn serve(
         claims: RefCell::new(BTreeMap::new()),
         request_ids: RefCell::default(),
         requests: RefCell::new(BTreeMap::new()),
+        admission_tail: RefCell::default(),
+        releases: Cell::new(0),
         calls: RefCell::new(BTreeMap::new()),
         streams: RefCell::new(BTreeMap::new()),
     }))
@@ -196,10 +246,7 @@ impl Connection {
 
     fn receive_open(&self, bytes: &[u8]) -> Result<()> {
         let inner = &self.0;
-        if bytes.len() > inner.send_limit() {
-            return Err(size_error());
-        }
-        let mut request: Request = serde_json::from_slice(bytes).map_err(invalid)?;
+        let (mut request, _) = Request::decode(bytes, inner.send_limit())?;
         if matches!(request.op, Op::Hello) {
             if inner.options.max_pending == 0
                 || inner.options.max_pending as u64 > MAX_ID
@@ -208,11 +255,8 @@ impl Connection {
             {
                 return Err(invalid("RPC limits must be positive safe integers"));
             }
-            if request.id.is_some() || inner.peer_frame.get().is_some() {
+            if inner.peer_frame.get().is_some() {
                 return Err(invalid("invalid or repeated RPC greeting"));
-            }
-            if request.payload.get("version").and_then(Value::as_u64) != Some(VERSION) {
-                return Err(invalid("unsupported RPC protocol version"));
             }
             let limit = request
                 .payload
@@ -225,7 +269,12 @@ impl Connection {
                 "maxPending": inner.options.max_pending,
                 "maxFrame": inner.options.max_frame,
             }}))?;
-            return (inner.send)(frame);
+            if inner.output.wait.is_some() {
+                let (announced, waiting) = oneshot::channel();
+                *inner.admission_tail.borrow_mut() = Some(waiting.shared());
+                return inner.send_control(frame, move |_| drop(announced));
+            }
+            return inner.send_control(frame, |_| {});
         }
         if inner.peer_frame.get().is_none() {
             return Err(invalid("an RPC greeting is required"));
@@ -254,83 +303,32 @@ impl Connection {
             }
             return Ok(());
         }
-        let id = request
-            .id
-            .filter(|id| *id > 0 && *id <= MAX_ID)
-            .ok_or_else(|| invalid("invalid request id"))?;
+        let id = request.id.expect("validated request ID");
         inner.request_ids.borrow_mut().insert(id)?;
         // Release revokes authority in frame order and cannot be blocked by pending callbacks.
         if matches!(request.op, Op::Release) {
-            return inner.respond(id, inner.release(request.payload));
+            if inner.output.wait.is_some() && inner.releases.get() >= inner.options.max_pending {
+                return Err(pending_error());
+            }
+            let reply = inner.encode_reply(id, inner.release(request.payload))?;
+            inner.releases.set(inner.releases.get() + 1);
+            return inner.send_control(reply, |state| state.releases.set(state.releases.get() - 1));
+        }
+        if inner.output.wait.is_some() {
+            if inner.requests.borrow().len() >= inner.options.max_pending {
+                return Err(pending_error());
+            }
+            inner.requests.borrow_mut().insert(id, false);
+            return inner.admit_buffered(id, request);
         }
         // Reserve receivers and revoke moves in frame order, before any executor can reorder work.
-        let prepared = matches!(request.op, Op::Call)
-            .then(|| inner.prepare_call(std::mem::take(&mut request.payload)));
+        let prepared = inner.prepare_request(&mut request);
         if inner.requests.borrow().len() >= inner.options.max_pending {
-            return inner.respond(
-                id,
-                Err(Error::new(
-                    Code::Exhausted,
-                    "pending_requests",
-                    "pending request limit",
-                )),
-            );
+            let reply = inner.encode_reply(id, Err(pending_error()))?;
+            return (inner.output.send)(FrameKind::Ordinary, reply);
         }
         inner.requests.borrow_mut().insert(id, false);
-        let state = inner.clone();
-        let spawned = inner.host.rpc_spawn(async move {
-            let result = state
-                .dispatch(id, request.op, request.payload, prepared)
-                .await;
-            let result = match result {
-                Ok(Reply::StreamEnd(outcome)) => {
-                    if !state.closed.get()
-                        && let Err(error) = state.stream_end(id, outcome)
-                    {
-                        state.close(Some(error));
-                    }
-                    return Ok(());
-                }
-                Ok(Reply::Value(value)) => Ok(value),
-                Err(error) => Err(error),
-            };
-            // The reply returns this slot to a client, which may send its next frame synchronously.
-            state.requests.borrow_mut().remove(&id);
-            if !state.closed.get() {
-                let activated = if matches!(request.op, Op::Get) {
-                    result
-                        .as_ref()
-                        .ok()
-                        .and_then(|v| v.get("reference"))
-                        .and_then(Value::as_u64)
-                } else {
-                    None
-                };
-                if let Err(error) = state.respond(id, result) {
-                    state.close(Some(error));
-                }
-                if let Some(reference) = activated {
-                    let pending = {
-                        let mut claims = state.claims.borrow_mut();
-                        claims.get_mut(&reference).and_then(|claim| {
-                            claim.active = true;
-                            claim.pending.take()
-                        })
-                    };
-                    if let Some(bytes) = pending
-                        && !state.closed.get()
-                        && let Err(error) = (state.send)(bytes)
-                    {
-                        state.close(Some(error));
-                    }
-                }
-            }
-            Ok(())
-        });
-        if spawned.is_err() {
-            inner.requests.borrow_mut().remove(&id);
-        }
-        spawned
+        inner.spawn_request(id, request, prepared)
     }
 
     /// Cancel calls and release remote claims once. This does not wait for physical settlement.
@@ -367,6 +365,16 @@ impl Connection {
     pub fn is_closed(&self) -> bool {
         self.0.closed.get()
     }
+
+    /// Read the effective encoded frame limit for carrier validation.
+    pub fn frame_limit(&self) -> usize {
+        self.0.send_limit()
+    }
+}
+
+/// Report a peer exceeding its request window.
+fn pending_error() -> Error {
+    Error::new(Code::Exhausted, "pending_requests", "pending request limit")
 }
 
 impl Drop for Connection {
@@ -399,6 +407,9 @@ impl Inner {
             return;
         }
         *self.cause.borrow_mut() = cause;
+        self.output.close();
+        self.requests.borrow_mut().clear();
+        self.streams.borrow_mut().clear();
         self.closed_waker.wake();
         let contexts: Vec<_> = self.calls.borrow().values().cloned().collect();
         for context in contexts {
@@ -440,18 +451,19 @@ fn encode(message: &impl serde::Serialize, limit: usize) -> Result<Vec<u8>> {
 }
 
 impl Inner {
-    fn respond(&self, id: u64, result: Result<Value>) -> Result<()> {
+    /// Encode a reply or its bounded frame-size refusal.
+    fn encode_reply(&self, id: u64, result: Result<Value>) -> Result<Vec<u8>> {
         let message = match result {
             Ok(ok) => json!({"id":id,"ok":ok}),
             Err(error) => {
                 json!({"id":id,"error":{"code":error.code.as_str(),"reason":error.reason,"message":error.message}})
             }
         };
-        let bytes = self.encode(&message).or_else(|_| self.encode(&json!({"id":id,"error":{"code":"exhausted","reason":"frame_size","message":"encoded frame exceeds limit"}})))?;
-        (self.send)(bytes)
+        self.encode(&message).or_else(|_| self.encode(&json!({"id":id,"error":{"code":"exhausted","reason":"frame_size","message":"encoded frame exceeds limit"}})))
     }
 
-    fn state(&self, reference: u64, value: Value) {
+    /// Coalesce observations while a claim attaches or its carrier write waits.
+    fn state(self: &Rc<Self>, reference: u64, value: Value) {
         if self.closed.get() {
             return;
         }
@@ -464,21 +476,46 @@ impl Inner {
                 return;
             }
         };
-        let pending = {
+        if let Some(claim) = self.claims.borrow_mut().get_mut(&reference) {
+            claim.pending = Some(bytes);
+        }
+        self.pump_state(reference);
+    }
+
+    /// Keep at most one waiting write and one coalesced update per claim.
+    fn pump_state(self: &Rc<Self>, reference: u64) {
+        let frame = {
             let mut claims = self.claims.borrow_mut();
             let Some(claim) = claims.get_mut(&reference) else {
                 return;
             };
-            if claim.active {
-                Some(bytes)
-            } else {
-                claim.pending = Some(bytes);
-                None
+            if !claim.active || claim.sending {
+                return;
             }
+            claim.pending.take()
         };
-        if let Some(bytes) = pending
-            && let Err(error) = (self.send)(bytes)
-        {
+        let Some(frame) = frame else { return };
+        if self.output.wait.is_none() {
+            if let Err(error) = (self.output.send)(FrameKind::Ordinary, frame) {
+                self.close(Some(error));
+            }
+            return;
+        }
+        if let Some(claim) = self.claims.borrow_mut().get_mut(&reference) {
+            claim.sending = true;
+        }
+        let state = self.clone();
+        if let Err(error) = self.host.rpc_spawn(async move {
+            if let Err(error) = state.write(FrameKind::Ordinary, frame, || {}).await {
+                state.close(Some(error));
+                return Ok(());
+            }
+            if let Some(claim) = state.claims.borrow_mut().get_mut(&reference) {
+                claim.sending = false;
+            }
+            state.pump_state(reference);
+            Ok(())
+        }) {
             self.close(Some(error));
         }
     }
@@ -566,6 +603,7 @@ impl Inner {
                 methods: methods.into_iter().collect(),
                 observation: None,
                 active: false,
+                sending: false,
                 pending: None,
             },
         );

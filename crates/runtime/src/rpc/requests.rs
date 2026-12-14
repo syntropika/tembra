@@ -52,13 +52,121 @@ impl Drop for CallRegistration<'_> {
     /// Return the root and stream registrations even if the request unwinds.
     fn drop(&mut self) {
         self.state.calls.borrow_mut().remove(&self.id);
-        self.state.streams.borrow_mut().remove(&self.id);
+        let mut streams = self.state.streams.borrow_mut();
+        if streams
+            .get(&self.id)
+            .is_some_and(|credit| !credit.open.get())
+        {
+            streams.remove(&self.id);
+        }
     }
 }
 
 impl Inner {
+    /// Admit ordinary requests in receipt order when the carrier can begin a write.
+    pub(super) fn admit_buffered(self: &Rc<Self>, id: u64, mut request: Request) -> Result<()> {
+        let previous = self.admission_tail.borrow().clone();
+        if previous
+            .as_ref()
+            .is_none_or(|tail| tail.clone().now_or_never().is_some())
+            && let Some(ready) = self.wait_admission().now_or_never()
+        {
+            ready?;
+            let prepared = self.prepare_request(&mut request);
+            return self.spawn_request(id, request, prepared);
+        }
+
+        let (admitted, waiting) = oneshot::channel();
+        *self.admission_tail.borrow_mut() = Some(waiting.shared());
+        let state = self.clone();
+        // Spawn here so a suspended request keeps the embedding's own task scope.
+        self.host.rpc_spawn(async move {
+            if let Some(previous) = previous {
+                let _ = previous.await;
+            }
+            let result = async {
+                state.wait_admission().await?;
+                let prepared = state.prepare_request(&mut request);
+                state.spawn_request(id, request, prepared)
+            }
+            .await;
+            if let Err(error) = result {
+                state.close(Some(error));
+            }
+            drop(admitted);
+            Ok(())
+        })
+    }
+
+    /// Reserve receivers and take moves as the request enters ordinary admission.
+    pub(super) fn prepare_request(&self, request: &mut Request) -> Option<Result<PreparedCall>> {
+        matches!(request.op, Op::Call)
+            .then(|| self.prepare_call(std::mem::take(&mut request.payload)))
+    }
+
+    /// Keep a ready response and its request credit until the carrier can accept it.
+    pub(super) fn spawn_request(
+        self: &Rc<Self>,
+        id: u64,
+        request: Request,
+        prepared: Option<Result<PreparedCall>>,
+    ) -> Result<()> {
+        let state = self.clone();
+        let spawned = self.host.rpc_spawn(async move {
+            if let Err(error) = state.run_request(id, request, prepared).await {
+                state.close(Some(error));
+            }
+            Ok(())
+        });
+        if spawned.is_err() {
+            self.requests.borrow_mut().remove(&id);
+        }
+        spawned
+    }
+
+    /// Dispatch one admitted request and publish its result before enabling observations.
+    async fn run_request(
+        self: &Rc<Self>,
+        id: u64,
+        request: Request,
+        prepared: Option<Result<PreparedCall>>,
+    ) -> Result<()> {
+        let result = self
+            .dispatch(id, request.op, request.payload, prepared)
+            .await;
+        if self.closed.get() {
+            return Ok(());
+        }
+        let result = match result {
+            Ok(Reply::StreamEnd(outcome)) => return self.stream_end(id, outcome).await,
+            Ok(Reply::Value(value)) => Ok(value),
+            Err(error) => Err(error),
+        };
+        let activated = if matches!(request.op, Op::Get) {
+            result
+                .as_ref()
+                .ok()
+                .and_then(|value| value["reference"].as_u64())
+        } else {
+            None
+        };
+        let frame = self.encode_reply(id, result)?;
+        self.write(FrameKind::Ordinary, frame, || {
+            // The client may send its next frame synchronously.
+            self.requests.borrow_mut().remove(&id);
+        })
+        .await?;
+        if let Some(reference) = activated {
+            if let Some(claim) = self.claims.borrow_mut().get_mut(&reference) {
+                claim.active = true;
+            }
+            self.pump_state(reference);
+        }
+        Ok(())
+    }
+
     /// Preflight the selected channel and take moves before queueing or refusing work.
-    pub(super) fn prepare_call(&self, payload: Value) -> Result<PreparedCall> {
+    fn prepare_call(&self, payload: Value) -> Result<PreparedCall> {
         #[derive(Deserialize)]
         struct Call {
             reference: u64,
@@ -248,10 +356,14 @@ impl Inner {
             issued.settled().await;
             return Err(error);
         }
-        // A stream occupies its own slot once the head enters the transport.
-        self.requests.borrow_mut().remove(&id);
-        credit.open.set(true);
-        let outcome = match (self.send)(head) {
+        let outcome = match self
+            .write(FrameKind::Ordinary, head, || {
+                // A stream occupies its own slot once the head enters the transport.
+                self.requests.borrow_mut().remove(&id);
+                credit.open.set(true);
+            })
+            .await
+        {
             Ok(()) => self.transfer(id, stream, &credit, context).await,
             Err(error) => {
                 self.close(Some(error.clone()));

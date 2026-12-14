@@ -15,6 +15,12 @@ export interface Transport {
   /** Accept an encoded frame in order and settle once its write capacity is free. */
   send(frame: Uint8Array): void | Promise<void>;
   /**
+   * Wait for ordinary output capacity before the server admits work or attempts a write.
+   * Return void if capacity is available. Settle outstanding waits when the transport closes.
+   * A buffered send must also wait for capacity for the entire frame.
+   */
+  waitForCapacity?(): void | Promise<void>;
+  /**
    * Send using independently reserved output capacity, preserving frame submission order.
    * If omitted, send must also accept control frames during ordinary saturation.
    */
@@ -92,10 +98,15 @@ export class Channel {
             chunk(frame);
             return;
           }
-          const message = this.codec.deserialize(frame);
+          let message: unknown;
+          try {
+            message = this.codec.deserialize(frame);
+          } catch (error) {
+            throw error instanceof TembraError ? error : new TembraError(Errors.Invalid.RpcFrame);
+          }
           if (!message || typeof message !== "object" || Array.isArray(message))
             throw new TembraError(Errors.Invalid.RpcFrame);
-          receive(message);
+          receive(message as Wire);
         } catch (error) {
           this.report(error);
           this.close(error);

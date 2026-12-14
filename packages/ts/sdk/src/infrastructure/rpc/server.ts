@@ -8,7 +8,8 @@ import type { Host } from "../../host.ts";
 import type { Context } from "../../runtime/context.ts";
 
 import { Channel, errorValue, type Limits, type Transport } from "./channel.ts";
-import { RPC_VERSION } from "./protocol.ts";
+import { RPC_VERSION, STREAM_PULL, validateRequest } from "./protocol.ts";
+import { ServerOutput } from "./server-output.ts";
 
 /** Trusted infrastructure supplies the principal and authorization policy; peers cannot choose it. */
 export function serve(
@@ -38,6 +39,7 @@ export function serve(
   let pending = 0;
   let pendingReleases = 0;
   let greeted = false;
+  const output = new ServerOutput(() => channel);
   const pump = (reference: number, record: Claim) => {
     if (record.sending || !record.active || record.closed) return;
     record.sending = true;
@@ -45,40 +47,37 @@ export function serve(
       while (Object.hasOwn(record, "pending") && !record.closed) {
         const value = record.pending;
         delete record.pending;
-        await channel.send({ event: RpcEvent.State, payload: { reference, value } });
+        await output.send({ event: RpcEvent.State, payload: { reference, value } });
       }
     })()
       .catch((error) => channel.close(error))
       .finally(() => {
         record.sending = false;
+        if (Object.hasOwn(record, "pending")) pump(reference, record);
       });
   };
   const channel = new Channel(
     transport,
     options,
     (message) => {
+      validateRequest(message, channel.frameLimit);
       if (message.op === RpcOp.Hello) {
-        if (
-          greeted ||
-          message.id !== undefined ||
-          message.payload?.version !== RPC_VERSION ||
-          !Number.isSafeInteger(message.payload?.maxFrame) ||
-          message.payload.maxFrame <= 0
-        ) {
-          channel.close(new TembraError(Errors.Invalid.RpcRequest));
-          return;
-        }
+        if (greeted) throw new TembraError(Errors.Invalid.RpcRequest);
         greeted = true;
         channel.limitSending(message.payload.maxFrame);
-        void channel
-          .send({
-            event: RpcEvent.Ready,
-            payload: {
-              version: RPC_VERSION,
-              maxPending: channel.maxPending,
-              maxFrame: channel.maxFrame,
+        void output
+          .send(
+            {
+              event: RpcEvent.Ready,
+              payload: {
+                version: RPC_VERSION,
+                maxPending: channel.maxPending,
+                maxFrame: channel.maxFrame,
+              },
             },
-          })
+            () => output.announce(),
+            true,
+          )
           .catch((error) => channel.close(error));
         return;
       }
@@ -92,24 +91,20 @@ export function serve(
         calls.get(message.payload?.id)?.cancel();
         return;
       }
-      const id = message.id;
-      if (!Number.isSafeInteger(id) || !id || id <= 0 || !message.op) {
-        channel.close(new TembraError(Errors.Invalid.RpcRequest));
-        return;
-      }
+      // This server publishes neither provisional owners nor byte streams.
+      if (message.op === RpcOp.Accept || message.op === STREAM_PULL) return;
+      const id = message.id!;
       const release = message.op === RpcOp.Release;
-      if ((release ? pendingReleases : pending) >= channel.maxPending || requests.has(id)) {
-        void channel
-          .send({ id, error: errorValue(new TembraError(Errors.Exhausted.PendingRequests)) })
-          .catch(() => channel.close());
-        return;
-      }
+      if (requests.has(id)) throw new TembraError(Errors.Invalid.RpcRequest);
+      if ((release ? pendingReleases : pending) >= channel.maxPending)
+        throw new TembraError(Errors.Exhausted.PendingRequests);
       if (release) pendingReleases++;
       else pending++;
       const request = { cancelled: false };
       requests.set(id, request);
-      void (async () => {
+      const execute = async () => {
         const payload = message.payload;
+        if (request.cancelled) throw new TembraError(Errors.Cancelled.Request);
         switch (message.op) {
           case RpcOp.Describe:
             return host.installedOrbs().map(({ describe, ...info }) => info);
@@ -185,7 +180,6 @@ export function serve(
               typeof record.reference[payload.method] !== "function"
             )
               throw new TembraError(Errors.Forbidden.Method);
-            if (request.cancelled) throw new TembraError(Errors.Cancelled.Request);
             return host.root(
               async (ctx) => {
                 calls.set(id, ctx);
@@ -208,29 +202,40 @@ export function serve(
           default:
             throw new TembraError(Errors.Invalid.RpcOperation);
         }
-      })()
-        .then(
-          (ok) => ({ ok }),
-          (error: unknown) => ({ error: errorValue(error) }),
-        )
-        .then(async (reply) => {
-          // Return capacity before a synchronous transport lets the client send its next frame.
-          requests.delete(id);
-          if (release) pendingReleases--;
-          else pending--;
-          await channel.send({ id, ...reply });
-          if (message.op === RpcOp.Get && "ok" in reply) {
-            const reference = (reply.ok as { reference: number }).reference;
-            const record = references.get(reference);
-            if (record) {
-              record.active = true;
-              pump(reference, record);
+      };
+
+      /** Dispatch after admission and retain the request slot through reply handoff. */
+      const dispatch = () => {
+        void execute()
+          .then(
+            (ok) => ({ ok }),
+            (error: unknown) => ({ error: errorValue(error) }),
+          )
+          .then(async (reply) => {
+            // A synchronous transport can deliver the reply and the next request in this turn.
+            const returnCredit = () => {
+              requests.delete(id);
+              if (release) pendingReleases--;
+              else pending--;
+            };
+            await output.send({ id, ...reply }, returnCredit, release);
+            if (message.op === RpcOp.Get && "ok" in reply) {
+              const reference = (reply.ok as { reference: number }).reference;
+              const record = references.get(reference);
+              if (record) {
+                record.active = true;
+                pump(reference, record);
+              }
             }
-          }
-        })
-        .catch((error) => channel.close(error));
+          })
+          .catch((error) => channel.close(error));
+      };
+      if (release) dispatch();
+      else output.admit(dispatch);
     },
-    () => {
+    (error) => {
+      output.close(error);
+      requests.clear();
       for (const ctx of calls.values()) {
         try {
           ctx.cancel();
