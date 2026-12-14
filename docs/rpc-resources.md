@@ -42,9 +42,10 @@ its original provider revision.
 
 A result owns a separate portable resource claim. Releasing the original service reference does
 not release its returned resources. `resource.release()` is idempotent and ends that ownership.
-Method receivers borrow the resource. The host processes release in frame order, even when
-pending callbacks fill its admission budget. Releasing a resource prevents later frames from
-reserving it while the admitted physical callback keeps its existing pin until it settles.
+Method receivers borrow the resource. The host reserves receivers and processes releases in frame
+order, even when ordinary output is full. Releasing a resource prevents later frames from
+reserving it. Earlier calls keep their reservations while they wait for capacity and through
+physical settlement.
 
 The SDK reserves a separate release window of `maxPending` requests alongside the ordinary
 request window. Additional releases wait in a byte-bounded queue, so releasing more owners than
@@ -57,9 +58,10 @@ error because delivery is uncertain. Calls are not replayed.
 
 An `own<T>` argument consumes its wrapper. Validate and cancel a call before starting it when
 ownership must remain with the caller. Once the SDK submits the move, failure, cancellation,
-refused admission or an uncertain response never restores ownership. The host validates the full
-batch before moving it; any undispatched moved batch closes on failure. Duplicate, foreign,
-stale and cross-connection claims grant no authority. Moving an owner currently reserved by a
+refused admission or an uncertain response never restores ownership. The host validates and moves
+the full batch when it receives the call, before waiting for ordinary output capacity. Any
+undispatched moved batch closes on failure. Duplicate, foreign, stale and cross-connection
+claims grant no authority. Moving an owner currently reserved by a
 pending RPC method is refused before provider execution, consistently for both executors.
 
 After a successful result, the SDK accepts its resource delivery. Cancellation before acceptance

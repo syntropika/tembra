@@ -57,6 +57,7 @@ function carrier() {
     controls,
     closed,
     blocked: blocked.promise,
+    waitForReply: () => readable.promise,
     async read() {
       await readable.promise;
       const frame = output!;
@@ -142,6 +143,65 @@ test("ready replies survive saturation, pause admission and leave a path for lar
     expect(wire.closed).toEqual([]);
   } finally {
     released.resolve();
+    remote.close();
+    server.close();
+    await host.close();
+  }
+});
+
+test("a buffered call keeps its receiver across a later release", async () => {
+  const wire = carrier();
+  const host = createHost();
+  const entered: number[] = [];
+  await host.install(
+    orb({
+      name: "held",
+      apiVersion: 1,
+      services: {
+        held: {
+          create: () => ({}),
+          methods: {
+            run(_value, _ctx, index: number) {
+              entered.push(index);
+              return index;
+            },
+          },
+        },
+      },
+    }),
+  );
+  const server = serve(host, wire.server, { principal: "reader" });
+  const remote = new RemoteHost(wire.client);
+  try {
+    const acquiring = remote.request("get", { service: "held", key: ["main"] });
+    await wire.read();
+    const { reference } = await acquiring;
+    const filler = remote.request("describe", null);
+    await wire.waitForReply();
+
+    const calling = (index: number) =>
+      remote.request("call", { reference, method: "run", arguments: [index] });
+    const first = calling(1);
+    await wire.blocked;
+    await expect(remote.request("release", { reference })).resolves.toBeNull();
+    const later = calling(2);
+    expect(entered).toEqual([]);
+
+    await wire.read();
+    await filler;
+    const results = Promise.allSettled([first, later]);
+    await wire.read();
+    await wire.read();
+    expect(await results).toEqual([
+      { status: "fulfilled", value: 1 },
+      {
+        status: "rejected",
+        reason: expect.objectContaining({ code: "forbidden", reason: "method" }),
+      },
+    ]);
+    expect(entered).toEqual([1]);
+    expect(host.diagnostics().references).toBe(0);
+  } finally {
     remote.close();
     server.close();
     await host.close();

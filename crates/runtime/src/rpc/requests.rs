@@ -64,7 +64,12 @@ impl Drop for CallRegistration<'_> {
 
 impl Inner {
     /// Admit ordinary requests in receipt order when the carrier can begin a write.
-    pub(super) fn admit_buffered(self: &Rc<Self>, id: u64, mut request: Request) -> Result<()> {
+    pub(super) fn admit_buffered(
+        self: &Rc<Self>,
+        id: u64,
+        request: Request,
+        prepared: Option<Result<PreparedCall>>,
+    ) -> Result<()> {
         let previous = self.admission_tail.borrow().clone();
         if previous
             .as_ref()
@@ -72,7 +77,6 @@ impl Inner {
             && let Some(ready) = self.wait_admission().now_or_never()
         {
             ready?;
-            let prepared = self.prepare_request(&mut request);
             return self.spawn_request(id, request, prepared);
         }
 
@@ -86,7 +90,6 @@ impl Inner {
             }
             let result = async {
                 state.wait_admission().await?;
-                let prepared = state.prepare_request(&mut request);
                 state.spawn_request(id, request, prepared)
             }
             .await;
@@ -98,7 +101,7 @@ impl Inner {
         })
     }
 
-    /// Reserve receivers and take moves as the request enters ordinary admission.
+    /// Reserve receivers and take moves in frame order before waiting for admission.
     pub(super) fn prepare_request(&self, request: &mut Request) -> Option<Result<PreparedCall>> {
         matches!(request.op, Op::Call)
             .then(|| self.prepare_call(std::mem::take(&mut request.payload)))

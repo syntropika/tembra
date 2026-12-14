@@ -7,7 +7,7 @@ import { Errors } from "../../errors.ts";
 import type { Host } from "../../host.ts";
 import type { Context } from "../../runtime/context.ts";
 
-import { Channel, errorValue, type Limits, type Transport } from "./channel.ts";
+import { Channel, errorValue, type Limits, type Transport, type Wire } from "./channel.ts";
 import { RPC_VERSION, STREAM_PULL, validateRequest } from "./protocol.ts";
 import { ServerOutput } from "./server-output.ts";
 
@@ -31,15 +31,47 @@ export function serve(
     sending: boolean;
     closed: boolean;
     active: boolean;
+    reservations: number;
   };
+  type ReservedCall = { receiver: Claim; method: string; arguments: unknown[] };
+  type Request = { cancelled: boolean; call: ReservedCall | undefined };
   const references = new Map<number, Claim>();
   const calls = new Map<number, Context>();
-  const requests = new Map<number, { cancelled: boolean }>();
+  const requests = new Map<number, Request>();
   let next = 0;
   let pending = 0;
   let pendingReleases = 0;
   let greeted = false;
   const output = new ServerOutput(() => channel);
+
+  /** Reserve the receiver in frame order before waiting for ordinary output. */
+  const reserveCall = (payload: Wire["payload"]): ReservedCall | undefined => {
+    const receiver = references.get(payload?.reference);
+    if (
+      !receiver ||
+      typeof payload.method !== "string" ||
+      !receiver.methods.has(payload.method) ||
+      !Array.isArray(payload.arguments) ||
+      typeof receiver.reference[payload.method] !== "function"
+    )
+      return;
+    receiver.reservations++;
+    return { receiver, method: payload.method, arguments: payload.arguments };
+  };
+
+  /** Drop a revoked receiver after its last reserved call settles or is discarded. */
+  const unreserve = ({ receiver }: ReservedCall) => {
+    receiver.reservations--;
+    if (receiver.reservations === 0 && receiver.closed) receiver.reference.release();
+  };
+
+  /** Revoke the remote claim while keeping its reference alive for reserved calls. */
+  const closeClaim = (record: Claim) => {
+    record.closed = true;
+    record.detach?.();
+    if (record.reservations === 0) record.reference.release();
+  };
+
   const pump = (reference: number, record: Claim) => {
     if (record.sending || !record.active || record.closed) return;
     record.sending = true;
@@ -100,9 +132,12 @@ export function serve(
         throw new TembraError(Errors.Exhausted.PendingRequests);
       if (release) pendingReleases++;
       else pending++;
-      const request = { cancelled: false };
+      const request: Request = {
+        cancelled: false,
+        call: message.op === RpcOp.Call ? reserveCall(message.payload) : undefined,
+      };
       requests.set(id, request);
-      const execute = async () => {
+      const execute = async (call: ReservedCall | undefined) => {
         const payload = message.payload;
         if (request.cancelled) throw new TembraError(Errors.Cancelled.Request);
         switch (message.op) {
@@ -140,6 +175,7 @@ export function serve(
               sending: false,
               closed: false,
               active: false,
+              reservations: 0,
             };
             references.set(referenceId, record);
             let snapshot: { state?: unknown } = {};
@@ -163,32 +199,22 @@ export function serve(
           case RpcOp.Release: {
             const record = references.get(payload?.reference);
             if (record) {
-              record.closed = true;
-              record.detach?.();
-              record.reference.release();
               references.delete(payload.reference);
+              closeClaim(record);
             }
             return null;
           }
           case RpcOp.Call: {
-            const record = references.get(payload?.reference);
-            if (
-              !record ||
-              typeof payload.method !== "string" ||
-              !record.methods.has(payload.method) ||
-              !Array.isArray(payload.arguments) ||
-              typeof record.reference[payload.method] !== "function"
-            )
-              throw new TembraError(Errors.Forbidden.Method);
+            if (!call) throw new TembraError(Errors.Forbidden.Method);
             return host.root(
               async (ctx) => {
                 calls.set(id, ctx);
                 try {
                   return (
                     (await host.session.calls.invokeSettled(
-                      record.reference,
-                      payload.method,
-                      payload.arguments,
+                      call.receiver.reference,
+                      call.method,
+                      call.arguments,
                       ctx,
                     )) ?? null
                   );
@@ -206,7 +232,10 @@ export function serve(
 
       /** Dispatch after admission and retain the request slot through reply handoff. */
       const dispatch = () => {
-        void execute()
+        const call = request.call;
+        request.call = undefined;
+        const result = execute(call);
+        void (call ? result.finally(() => unreserve(call)) : result)
           .then(
             (ok) => ({ ok }),
             (error: unknown) => ({ error: errorValue(error) }),
@@ -235,17 +264,16 @@ export function serve(
     },
     (error) => {
       output.close(error);
+      for (const request of requests.values()) {
+        if (request.call) unreserve(request.call);
+      }
       requests.clear();
       for (const ctx of calls.values()) {
         try {
           ctx.cancel();
         } catch {}
       }
-      for (const record of references.values()) {
-        record.closed = true;
-        record.detach?.();
-        record.reference.release();
-      }
+      for (const record of references.values()) closeClaim(record);
       references.clear();
     },
   );

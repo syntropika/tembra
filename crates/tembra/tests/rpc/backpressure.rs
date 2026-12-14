@@ -140,6 +140,85 @@ fn ready_replies_survive_saturation_and_cancel_reaches_a_running_call() {
 }
 
 #[test]
+fn buffered_receiver_call_survives_a_later_release() {
+    let mut pool = LocalPool::new();
+    let host = Host::new(pool.spawner());
+    let closed = Rc::new(Cell::new(0));
+    host.install(vec![resources::provider(closed.clone())])
+        .unwrap();
+    let carrier = Rc::new(Carrier::default());
+    let wait = carrier.clone();
+    let write = carrier.clone();
+    let connection = serve_with_backpressure(
+        host.clone(),
+        options(),
+        move |lane, bytes| wait.clone().ready(lane, bytes),
+        move |lane, frame| write.write(lane, frame),
+    );
+    connection
+        .receive(br#"{"op":"hello","payload":{"version":2,"maxFrame":65536}}"#)
+        .unwrap();
+    request(
+        &connection,
+        1,
+        "get",
+        json!({"service":"codec","key":["main"],"resources":1}),
+    );
+    pool.run_until_stalled();
+    let acquired = carrier.read()["ok"].clone();
+    request(
+        &connection,
+        2,
+        "call",
+        json!({"reference":acquired["reference"],"method":"open","input":"[]","capabilities":{"signature":acquired["signature"]}}),
+    );
+    pool.run_until_stalled();
+    let descriptor = carrier.read()["ok"]["owned"][0].clone();
+    connection
+        .receive(br#"{"op":"accept","payload":{"id":2}}"#)
+        .unwrap();
+
+    request(&connection, 3, "describe", Value::Null);
+    pool.run_until_stalled();
+    assert_eq!(carrier.ordinary.borrow().as_ref().unwrap()["id"], 3);
+    let read = json!({
+        "reference": descriptor["reference"],
+        "method": "[method]handle.read",
+        "input": "[]",
+        "capabilities": {"signature":acquired["signature"],"receiver":descriptor},
+    });
+    request(&connection, 4, "call", read.clone());
+    request(
+        &connection,
+        5,
+        "release",
+        json!({"reference":descriptor["reference"],"resource":descriptor}),
+    );
+    request(&connection, 6, "call", read);
+    pool.run_until_stalled();
+    assert_eq!(
+        carrier.control.borrow().last().unwrap(),
+        &json!({"id":5,"ok":null})
+    );
+    assert_eq!(carrier.ready_replies.get(), 3);
+
+    carrier.read();
+    let mut replies = BTreeMap::new();
+    for _ in 0..2 {
+        pool.run_until_stalled();
+        let reply = carrier.read();
+        replies.insert(reply["id"].as_u64().unwrap(), reply);
+    }
+    let earlier = &replies[&4];
+    assert_eq!(earlier["ok"]["output"], "7", "{earlier}");
+    assert_eq!(replies[&6]["error"]["code"], "forbidden");
+    assert_eq!(replies[&6]["error"]["reason"], "method");
+    assert_eq!(closed.get(), 1);
+    connection.close();
+    pool.run_until(host.close()).unwrap();
+}
+
+#[test]
 fn malformed_and_oversized_controls_fail_with_typed_protocol_errors() {
     for (frame, limit, code, reason) in [
         (

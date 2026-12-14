@@ -319,7 +319,8 @@ impl Connection {
                 return Err(pending_error());
             }
             inner.requests.borrow_mut().insert(id, false);
-            return inner.admit_buffered(id, request);
+            let prepared = inner.prepare_request(&mut request);
+            return inner.admit_buffered(id, request, prepared);
         }
         // Reserve receivers and revoke moves in frame order, before any executor can reorder work.
         let prepared = inner.prepare_request(&mut request);
