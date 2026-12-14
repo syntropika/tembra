@@ -160,7 +160,7 @@ test("queued frames own their bytes when a codec reuses its output buffer", asyn
 });
 
 test("large calls wait for byte credit and keep submission order", async () => {
-  const wire = connection();
+  const wire = connection({ maxPending: 64, maxQueuedBytes: 512 * 1024 });
   wire.announce(128);
   const call = (index: number, text = "") => wire.remote.request("call", { index, text });
   const active = Array.from({ length: 64 }, (_, index) => call(index));

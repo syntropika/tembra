@@ -58,8 +58,8 @@ export class RemoteHost {
       );
     this.#ordinary = new RequestWindow(
       0,
-      options.maxQueued ?? 128,
-      options.maxQueuedBytes ?? 512 * 1024,
+      options.maxQueued ?? 1024,
+      options.maxQueuedBytes ?? 8 * maxFrame,
       maxStreams,
     );
     this.#releases = new RequestWindow(0, Number.MAX_SAFE_INTEGER, maxFrame, 0, true);

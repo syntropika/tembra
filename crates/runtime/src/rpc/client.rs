@@ -29,9 +29,9 @@ pub struct ClientOptions {
     pub max_pending: usize,
     /// Maximum pending or open stream results (default 32). Zero refuses all stream calls.
     pub max_streams: usize,
-    /// Maximum ordinary requests, including stream calls, admitted to the queue (default 128).
+    /// Maximum ordinary requests, including stream calls, admitted to the queue (default 1,024).
     pub max_queued: usize,
-    /// Encoded byte budget of the ordinary queue (default 524,288).
+    /// Encoded byte budget of the ordinary queue (default eight times the default frame size).
     /// An empty queue can admit one frame larger than this budget.
     pub max_queued_bytes: usize,
 }
@@ -43,8 +43,8 @@ impl Default for ClientOptions {
             max_frame: 65_536,
             max_pending: 64,
             max_streams: DEFAULT_MAX_STREAMS,
-            max_queued: 128,
-            max_queued_bytes: 512 * 1024,
+            max_queued: 1024,
+            max_queued_bytes: 8 * 65_536,
         }
     }
 }

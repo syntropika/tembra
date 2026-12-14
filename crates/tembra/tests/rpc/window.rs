@@ -187,6 +187,8 @@ fn large_calls_wait_for_byte_credit_and_keep_submission_order() {
     let client = Client::new(
         ClientOptions {
             max_frame: 1024 * 1024,
+            max_pending: 64,
+            max_queued_bytes: 512 * 1024,
             ..ClientOptions::default()
         },
         move |frame| {

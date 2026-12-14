@@ -84,7 +84,9 @@ stream window can delay stream calls while other requests proceed. Clients captu
 submission and assign request IDs as frames enter transport. Servers enforce their announced
 limits independently.
 
-The ordinary queue defaults to 128 entries and 512 KiB of encoded frames. Configure
+The ordinary queue defaults to 1,024 entries. The encoded byte budget defaults to eight times
+the default frame size (65,536 bytes) in Rust and eight times the configured `maxFrame` in the
+SDK. Configure
 `maxPending`, `maxQueued` and `maxQueuedBytes` on `RemoteHost`, or `max_pending`, `max_queued`
 and `max_queued_bytes` on Rust's `ClientOptions`. When either queue budget is full, submissions
 keep their captured arguments while waiting for credit. Memory held by those submissions

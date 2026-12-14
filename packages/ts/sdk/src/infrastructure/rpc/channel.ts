@@ -34,9 +34,9 @@ export interface Limits {
   maxPending?: number;
   /** Maximum pending or open byte streams on a client (default 32; zero refuses all stream calls). */
   maxStreams?: number;
-  /** Maximum ordinary requests admitted to the client queue (default 128). */
+  /** Maximum ordinary requests admitted to the client queue (default 1,024). */
   maxQueued?: number;
-  /** Client queue byte budget (default 512 KiB). An empty queue can admit one larger frame. */
+  /** Client queue byte budget (default eight times maxFrame). An empty queue can admit one larger frame. */
   maxQueuedBytes?: number;
   onError?: (error: unknown) => void;
 }
