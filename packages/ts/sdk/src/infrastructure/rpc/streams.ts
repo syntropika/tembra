@@ -84,7 +84,7 @@ export class RemoteStreams {
 
   /** Control traffic bypasses requests, and uncertain delivery closes the connection. */
   #send(op: typeof STREAM_PULL | typeof RpcOp.Cancel, payload: unknown): void {
-    void this.channel.send({ op, payload }).catch((error) => this.channel.close(error));
+    void this.channel.sendControl({ op, payload }).catch((error) => this.channel.close(error));
   }
 }
 

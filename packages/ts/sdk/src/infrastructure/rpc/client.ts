@@ -58,14 +58,14 @@ export class RemoteHost {
       );
     this.#ordinary = new RequestWindow(
       0,
-      options.maxQueued ?? 1024,
-      options.maxQueuedBytes ?? 8 * maxFrame,
+      options.maxQueued ?? 128,
+      options.maxQueuedBytes ?? 512 * 1024,
       maxStreams,
     );
-    this.#releases = new RequestWindow(0, Number.MAX_SAFE_INTEGER, maxFrame);
+    this.#releases = new RequestWindow(0, Number.MAX_SAFE_INTEGER, maxFrame, 0, true);
     this.channel = new Channel(
       transport,
-      options,
+      { ...options, maxPending: options.maxPending ?? 64 },
       (message) => {
         const hasEvent = Object.hasOwn(message, "event");
         const event = hasEvent ? message.event : undefined;
@@ -88,8 +88,8 @@ export class RemoteHost {
           this.channel.limitSending(window.maxFrame);
           ready();
           const limit = Math.min(this.channel.maxPending, window.maxPending);
-          this.#ordinary.configure(limit);
           this.#releases.configure(limit);
+          this.#ordinary.configure(limit);
           return;
         }
         if (!this.#ready)
@@ -154,7 +154,7 @@ export class RemoteHost {
     this.#streams = new RemoteStreams(this.channel);
     this.#greeted = true;
     void this.channel
-      .send({ op: RpcOp.Hello, payload: { version: RPC_VERSION, maxFrame } })
+      .sendControl({ op: RpcOp.Hello, payload: { version: RPC_VERSION, maxFrame } })
       .catch((error) => this.channel.close(error));
   }
 
@@ -166,6 +166,10 @@ export class RemoteHost {
 
   /** Correlate one bounded remote request with optional cancellation. */
   request(op: RpcOp, payload: unknown, signal?: AbortSignal): Promise<any> {
+    if (op !== RpcOp.Describe && op !== RpcOp.Get && op !== RpcOp.Call && op !== RpcOp.Release)
+      return Promise.reject(
+        new TembraError(Errors.Invalid.RpcRequest, "Invalid RPC data operation"),
+      );
     return this.#request(op, payload, signal);
   }
 
@@ -179,8 +183,8 @@ export class RemoteHost {
   ): Promise<any> {
     if (signal) checkSignal(signal);
     if (this.channel.closed) throw new TembraError(Errors.Gone.Connection);
-    // Releases use a separate, equally bounded window so ordinary work cannot block cleanup.
-    const window = op === RpcOp.Release ? this.#releases : this.#ordinary;
+    const release = op === RpcOp.Release;
+    const window = release ? this.#releases : this.#ordinary;
     const resources =
       op === RpcOp.Call &&
       typeof payload === "object" &&
@@ -201,7 +205,7 @@ export class RemoteHost {
             received?.(value);
             if (resources && Array.isArray(value?.owned) && value.owned.length > 0) {
               void this.channel
-                .send({ op: RpcOp.Accept, payload: { id } })
+                .sendControl({ op: RpcOp.Accept, payload: { id } })
                 .catch((error) => this.channel.close(error));
             }
             resolve(value);
@@ -234,7 +238,7 @@ export class RemoteHost {
         reject(signal?.reason ?? new TembraError(Errors.Cancelled.Request));
         if (typeof key === "number")
           void this.channel
-            .send({ op: RpcOp.Cancel, payload: { id: key } })
+            .sendControl({ op: RpcOp.Cancel, payload: { id: key } })
             .catch((error) => this.channel.close(error));
       };
       signal?.addEventListener("abort", abort, { once: true });
@@ -254,16 +258,19 @@ export class RemoteHost {
         window.submit(token, frame, stream, (captured) => {
           try {
             const { id, frame } = this.#bindRequestId(provisional, captured);
-            void this.channel
-              .sendPrepared(frame, () => {
+            const write = this.channel.writePrepared(
+              frame,
+              () => {
                 if (signal) checkSignal(signal);
                 this.#next = id;
                 key = id;
                 window.deliver(token, id);
                 this.#pending.delete(token);
                 this.#pending.set(id, pending);
-              })
-              .catch(failed);
+              },
+              release,
+            );
+            return write && Promise.resolve(write).catch(failed);
           } catch (error) {
             failed(error);
           }

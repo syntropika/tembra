@@ -49,8 +49,8 @@ reserving it while the admitted physical callback keeps its existing pin until i
 The SDK reserves a separate release window of `maxPending` requests alongside the ordinary
 request window. Additional releases wait in a byte-bounded queue, so releasing more owners than
 `maxPending` in one burst does not close the connection. The queue holds at most `maxFrame` bytes
-of encoded release envelopes; replies free control slots and drain that queue in order. Ordinary
-saturation does not prevent explicit release, failed-move cleanup or disposal of late replies.
+of encoded release envelopes; replies free control slots and drain that queue in order. Release uses the [reserved write capacity](communication.md#rpc-flow-control) for explicit
+release, failed-move cleanup and disposal of late replies during ordinary saturation.
 If stalled release responses exhaust the byte budget, cleanup closes the connection with the
 size error and the host drains its claims. Failed release writes close with the original transport
 error because delivery is uncertain. Calls are not replayed.

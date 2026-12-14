@@ -271,15 +271,19 @@ test("aborted acquisitions and their cleanup retain a bounded pending budget", a
     cancelled.push(expect(acquiring).rejects.toMatchObject({ name: "AbortError" }));
   }
   await Promise.all(cancelled);
-  await expect(remote.get("counter", "blocked")).rejects.toMatchObject({
-    code: "exhausted",
-    reason: "pending_requests",
-  });
+  const firstWait = new AbortController();
+  const blocked = remote.get("counter", "blocked", { signal: firstWait.signal });
   expect(connection.sent.filter((message) => message.op === "get")).toHaveLength(2);
+  firstWait.abort();
+  await expect(blocked).rejects.toMatchObject({ name: "AbortError" });
 
   connection.receive({ id: 1, ok: { reference: 1, methods: [], state: { value: 0 } } });
   const recovered = remote.get("counter", "recovered");
-  await expect(remote.get("counter", "still-blocked")).rejects.toMatchObject({ code: "exhausted" });
+  const secondWait = new AbortController();
+  const stillBlocked = remote.get("counter", "still-blocked", { signal: secondWait.signal });
+  expect(connection.sent.filter((message) => message.op === "get")).toHaveLength(3);
+  secondWait.abort();
+  await expect(stillBlocked).rejects.toMatchObject({ name: "AbortError" });
   connection.receive({
     id: 2,
     error: { code: "cancelled", reason: "request", message: "Cancelled" },
@@ -335,7 +339,7 @@ test("release has a bounded control budget independent of ordinary requests", as
     remote.request("release", { reference: 2 }),
   ];
   const queued = remote.request("release", { reference: 3 });
-  await expect(remote.installedOrbs()).rejects.toMatchObject({ code: "exhausted" });
+  const waiting = remote.installedOrbs();
   expect(connection.sent).toHaveLength(4);
   connection.receive({ id: 3, ok: null });
   connection.receive({ id: 4, ok: null });
@@ -346,6 +350,8 @@ test("release has a bounded control budget independent of ordinary requests", as
   connection.receive({ id: 1, ok: ["first"] });
   connection.receive({ id: 2, ok: ["second"] });
   expect(await Promise.all(ordinary)).toEqual([["first"], ["second"]]);
+  connection.receive({ id: 6, ok: [] });
+  expect(await waiting).toEqual([]);
   remote.close();
 });
 

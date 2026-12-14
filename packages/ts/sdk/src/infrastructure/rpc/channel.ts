@@ -8,11 +8,17 @@ import { Errors } from "../../errors.ts";
 import { CHUNK_TAG, type STREAM_END, type STREAM_PULL } from "./protocol.ts";
 
 export const DEFAULT_MAX_FRAME = 1024 * 1024;
+export const CONTROL_WRITES = 16;
 
 /** Adapters for WebSocket, MessagePort, or an application channel implement this byte boundary. */
 export interface Transport {
-  /** Send one encoded frame through the application transport. */
+  /** Accept an encoded frame in order and settle once its write capacity is free. */
   send(frame: Uint8Array): void | Promise<void>;
+  /**
+   * Send using independently reserved output capacity, preserving frame submission order.
+   * If omitted, send must also accept control frames during ordinary saturation.
+   */
+  sendControl?(frame: Uint8Array): void | Promise<void>;
   /** Register frame and connection callbacks until detached. */
   listen(receive: (frame: Uint8Array) => void, closed: (error?: unknown) => void): () => void;
   /**
@@ -24,12 +30,13 @@ export interface Transport {
 export interface Limits {
   codec?: Codec;
   maxFrame?: number;
+  /** Maximum active ordinary requests (default 64 for clients and 128 for servers). */
   maxPending?: number;
   /** Maximum pending or open byte streams on a client (default 32; zero refuses all stream calls). */
   maxStreams?: number;
-  /** Maximum ordinary requests, including stream calls, waiting in the client (default 1,024). */
+  /** Maximum ordinary requests admitted to the client queue (default 128). */
   maxQueued?: number;
-  /** Maximum encoded bytes waiting in the client (default eight times maxFrame). */
+  /** Client queue byte budget (default 512 KiB). An empty queue can admit one larger frame. */
   maxQueuedBytes?: number;
   onError?: (error: unknown) => void;
 }
@@ -53,6 +60,7 @@ export class Channel {
   readonly maxPending: number;
   closed = false;
   #sendLimit: number;
+  #controlWrites = 0;
   #detach: () => void;
 
   /** Attach the transport with frame limits and the chosen codec. */
@@ -127,20 +135,59 @@ export class Channel {
     const frame = this.codec.serialize(message);
     if (frame.length > this.#sendLimit) throw new TembraError(Errors.Exhausted.FrameSize);
     if (frame[0] === CHUNK_TAG) throw new TembraError(Errors.Invalid.RpcFrame);
-    return frame;
+    // A custom codec can reuse its output buffer while a frame waits or is being written.
+    return this.codec === jsonCodec ? frame : new Uint8Array(frame);
   }
 
-  /** Recheck a captured frame against any limit learned while it waited, then enter the transport. */
-  async sendPrepared(frame: Uint8Array, beforeDelivery?: () => void): Promise<void> {
+  /** Recheck a captured frame and use the selected output capacity through write settlement. */
+  writePrepared(
+    frame: Uint8Array,
+    beforeDelivery?: () => void,
+    control = false,
+  ): void | Promise<void> {
     if (this.closed) throw new TembraError(Errors.Gone.Connection);
     if (frame.length > this.#sendLimit) throw new TembraError(Errors.Exhausted.FrameSize);
-    beforeDelivery?.();
-    await this.transport.send(frame);
+    if (!control) {
+      beforeDelivery?.();
+      return this.transport.send(frame);
+    }
+    if (this.#controlWrites >= CONTROL_WRITES) {
+      const error = new TembraError(
+        Errors.Exhausted.PendingRequests,
+        "Control write reserve is full",
+      );
+      this.close(error);
+      throw error;
+    }
+    this.#controlWrites++;
+    try {
+      beforeDelivery?.();
+      const write = (this.transport.sendControl ?? this.transport.send).call(this.transport, frame);
+      if (write) {
+        return Promise.resolve(write).finally(() => {
+          this.#controlWrites--;
+        });
+      }
+    } catch (error) {
+      this.#controlWrites--;
+      throw error;
+    }
+    this.#controlWrites--;
   }
 
-  /** Encode and size-check before invoking the delivery guard and entering the transport. */
+  /** Recheck a captured frame before writing through ordinary transport capacity. */
+  async sendPrepared(frame: Uint8Array, beforeDelivery?: () => void): Promise<void> {
+    await this.writePrepared(frame, beforeDelivery);
+  }
+
+  /** Encode and size-check before entering ordinary transport capacity. */
   async send(message: Wire, beforeDelivery?: () => void): Promise<void> {
     await this.sendPrepared(this.prepare(message), beforeDelivery);
+  }
+
+  /** Send negotiation and one-way control independently of ordinary writes. */
+  async sendControl(message: Wire): Promise<void> {
+    await this.writePrepared(this.prepare(message), undefined, true);
   }
 
   /** Detach the transport and reject connection work once. */
