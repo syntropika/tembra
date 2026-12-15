@@ -432,11 +432,11 @@ impl Transport {
             let first_byte = FirstByte::new(first_byte_timeout);
             let response = tokio::time::timeout_at(first_byte.at, sender.send_request(request))
                 .await
-                .map_err(|_| Error::ConnectionReadTimeout)?
-                .map_err(Error::from)?;
+                .map_err(|_| Error::ConnectionReadTimeout)?;
             if first_byte.expired() {
                 return Err(Error::ConnectionReadTimeout);
             }
+            let response = response.map_err(Error::from)?;
             Ok::<_, Error>(response.map(|incoming| {
                 Incoming::new(
                     incoming,
@@ -563,7 +563,7 @@ impl FirstByte {
         }
     }
 
-    /// Check elapsed time for a positive budget, even before the first pull.
+    /// Check elapsed time for a positive budget.
     fn expired(&self) -> bool {
         !self.immediate && tokio::time::Instant::now() >= self.at
     }
@@ -637,12 +637,7 @@ impl http_body::Body for Incoming {
         if first {
             self.commands.own(&self.link);
         }
-        if !self.incoming.is_end_stream()
-            && self.first_byte.as_ref().is_some_and(FirstByte::expired)
-        {
-            self.timed_out = true;
-            return Poll::Ready(Some(Err(Error::ConnectionReadTimeout)));
-        }
+        // Hyper may have queued the first frame while the guest was waiting for credit.
         let frame = match Pin::new(&mut self.incoming).poll_frame(context) {
             Poll::Ready(None) => Poll::Ready(None),
             Poll::Ready(Some(Err(error))) => Poll::Ready(Some(Err(if error.is_timeout() {
@@ -660,7 +655,9 @@ impl http_body::Body for Incoming {
             Poll::Pending => {
                 let between = self.between_bytes;
                 let first = self.first_byte.as_ref();
-                if first.map_or(!between.is_zero(), |first| !first.immediate) {
+                if first.map_or(!between.is_zero(), |first| {
+                    !first.immediate && !first.expired()
+                }) {
                     let at = first.map(|first| first.at);
                     let idle =
                         self.idle.get_or_insert_with(|| {
@@ -876,6 +873,26 @@ mod tests {
             next.await,
             Some(Err(Error::ConnectionReadTimeout))
         ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_first_byte_queued_at_nine_milliseconds_survives_a_late_first_pull() {
+        let started = tokio::time::Instant::now();
+        let first = FirstByte::new(Duration::from_millis(10));
+        tokio::time::advance(Duration::from_millis(8)).await;
+        let (mut body, mut wire) = response(Duration::ZERO, DEFAULT_IDLE_TIMEOUT).await;
+        body.first_byte = Some(first);
+        tokio::time::advance(started + Duration::from_millis(9) - tokio::time::Instant::now())
+            .await;
+        wire.write_all(b"a").await.unwrap();
+        tokio::task::yield_now().await;
+        tokio::time::advance(started + Duration::from_millis(40) - tokio::time::Instant::now())
+            .await;
+        let mut read = pin!(body.frame());
+        match futures::poll!(&mut read) {
+            Poll::Ready(Some(Ok(frame))) => assert_eq!(frame.into_data().unwrap(), "a"),
+            other => panic!("expected the queued first byte, got {other:?}"),
+        }
     }
 
     #[tokio::test(start_paused = true)]
