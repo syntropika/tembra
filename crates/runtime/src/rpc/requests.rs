@@ -4,6 +4,10 @@ use crate::portable::{ByteStream, Payload};
 use resources::Profile;
 use std::time::{Duration, Instant};
 
+/// ECMA-262 defines `Number.MAX_SAFE_INTEGER` as 2⁵³ − 1. Limit wire milliseconds to the
+/// consecutive integers a JavaScript peer can represent without rounding.
+const MAX_TIMEOUT_MS: u64 = (1_u64 << f64::MANTISSA_DIGITS) - 1;
+
 /// Retire request IDs for the connection's lifetime. Releases can overtake queued IDs.
 #[derive(Default)]
 pub(super) struct RequestIds(BTreeMap<u64, u64>);
@@ -183,12 +187,10 @@ impl Inner {
             timeout_ms: Option<u64>,
         }
         let input: Call = serde_json::from_value(payload).map_err(invalid)?;
-        // The largest exact integer a JavaScript peer can send has all mantissa bits set.
-        let max_timeout_ms = (1_u64 << f64::MANTISSA_DIGITS) - 1;
         let deadline = input
             .timeout_ms
             .map(|ms| {
-                (ms <= max_timeout_ms)
+                (ms <= MAX_TIMEOUT_MS)
                     .then(|| Instant::now().checked_add(Duration::from_millis(ms)))
                     .flatten()
                     .ok_or_else(|| invalid("invalid call timeout"))
@@ -300,13 +302,13 @@ impl Inner {
                     ctx.check_rpc_entry = true;
                     state.calls.borrow_mut().insert(id, ctx.clone());
                     let _registration = CallRegistration { state: &state, id };
+                    if prepared.stream {
+                        return state.call_stream(id, prepared, &ctx).await;
+                    }
                     let opening = match prepared.deadline {
                         Some(at) => ctx.with_deadline(at)?,
                         None => ctx.clone(),
                     };
-                    if prepared.stream {
-                        return state.call_stream(id, prepared, &ctx, &opening).await;
-                    }
                     match prepared.payload {
                         Some(payload) => state
                             .call_resources(
@@ -339,13 +341,13 @@ impl Inner {
         id: u64,
         prepared: PreparedCall,
         context: &Context,
-        opening: &Context,
     ) -> Result<Reply> {
         let PreparedCall {
             reference,
             profile,
             method,
             payload,
+            deadline,
             ..
         } = prepared;
         let profile = profile.ok_or_else(resources::unsupported)?;
@@ -359,22 +361,24 @@ impl Inner {
         }
         let credit = self.reserve_stream(id)?;
         let head = self.encode(&json!({"id": id, "ok": {"stream": id}}))?;
-        // Give the opening method and its descendants the wire deadline. Transfer uses the
-        // receiving root so the deadline ends at the head and cancellation still reaches the call.
+        // The producer and its opening descendants inherit the wire deadline until publication.
+        let phase = Rc::new(Cell::new(true));
+        let mut opening = context.clone();
+        opening.opening = Some(phase.clone());
+        if let Some(at) = deadline {
+            opening = opening.with_callback_deadline(at)?;
+        }
         let mut issued = None;
         let stream = opening
             .wait(async {
                 let (call, receive) = reference
-                    .issue_portable::<_, ByteStream>(opening, &method, payload)
+                    .issue_portable::<_, ByteStream>(&opening, &method, payload)
                     .await?;
                 issued = Some(call);
                 receive.await
             })
             .await;
-        let stream = match stream.and_then(|body| {
-            body.start_remote()?;
-            Ok(body)
-        }) {
+        let stream = match stream {
             Ok(stream) => stream,
             Err(error) => {
                 if let Some(issued) = issued {
@@ -388,10 +392,13 @@ impl Inner {
             return Err(Error::invalid("stream", "missing stream invocation"));
         };
         let outcome = match self
-            .write_until(FrameKind::Ordinary, head, Some(opening), || {
-                // A stream occupies its own slot once the head enters the transport.
+            .write_until(FrameKind::Ordinary, head, Some(&opening), || {
+                // Change phase before delivery because the reader can grant credit reentrantly.
+                stream.start_remote()?;
+                phase.set(false);
                 self.requests.borrow_mut().remove(&id);
                 credit.open.set(true);
+                Ok(())
             })
             .await
         {

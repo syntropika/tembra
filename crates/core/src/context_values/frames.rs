@@ -2,7 +2,7 @@
 
 use super::{ContextContract, ContextValue, invalid};
 use crate::{Code, Error, Host, Id, Reason, Result};
-use std::time::Instant;
+use std::{cell::Cell, rc::Rc, time::Instant};
 
 /// Allow up to 64 bindings and private frames on a branch to bound ancestry lookup cost.
 /// This is the kernel's original context-frame depth limit.
@@ -23,7 +23,25 @@ pub(crate) struct ContextFrame {
 pub(crate) enum FrameValue {
     Binding(ContextContract, ContextValue),
     Execution(Id),
-    Deadline(Instant),
+    Deadline(ContextDeadline),
+}
+
+/// A monotonic deadline that can be scoped to RPC stream opening.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct ContextDeadline {
+    at: Instant,
+    opening: Option<Rc<Cell<bool>>>,
+}
+
+impl ContextDeadline {
+    /// Read the deadline while its phase still applies.
+    pub fn active(&self) -> Option<Instant> {
+        self.opening
+            .as_ref()
+            .is_none_or(|opening| opening.get())
+            .then_some(self.at)
+    }
 }
 
 impl crate::host::Inner {
@@ -258,12 +276,12 @@ impl Host {
         parent: Id,
         call: Option<Id>,
         deadline: Instant,
-    ) -> Result<Id> {
-        if self
-            .context_deadline(root, parent)?
-            .is_some_and(|at| at <= deadline)
+        opening: Option<Rc<Cell<bool>>>,
+    ) -> Result<(Id, ContextDeadline)> {
+        if let Some(inherited) = self.context_deadline(root, parent)?
+            && inherited.at <= deadline
         {
-            return Ok(parent);
+            return Ok((parent, inherited));
         }
         let mut inner = self.inner.borrow_mut();
         if let Some(call) = call {
@@ -276,17 +294,22 @@ impl Host {
                 return Err(invalid("originating invocation has ended"));
             }
         }
-        inner.push_frame(root, parent, call, FrameValue::Deadline(deadline))
+        let deadline = ContextDeadline {
+            at: deadline,
+            opening,
+        };
+        let frame = inner.push_frame(root, parent, call, FrameValue::Deadline(deadline.clone()))?;
+        Ok((frame, deadline))
     }
 
     /// Read the nearest deadline while its context remains valid.
     #[doc(hidden)]
-    pub fn context_deadline(&self, root: Id, frame: Id) -> Result<Option<Instant>> {
+    pub fn context_deadline(&self, root: Id, frame: Id) -> Result<Option<ContextDeadline>> {
         let inner = self.inner.borrow();
         inner.check_root(root)?;
         inner.check_frame(root, frame)?;
         Ok(inner.find_frame(frame, |value| match value {
-            FrameValue::Deadline(deadline) => Some(*deadline),
+            FrameValue::Deadline(deadline) if deadline.active().is_some() => Some(deadline.clone()),
             _ => None,
         }))
     }

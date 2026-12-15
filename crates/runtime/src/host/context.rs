@@ -24,6 +24,7 @@ impl Host {
             root,
             frame,
             deadline,
+            opening: None,
             call: invocation,
             #[cfg(feature = "rpc")]
             check_rpc_entry: false,
@@ -90,7 +91,8 @@ impl Drop for RootGuard {
 #[derive(Clone)]
 pub struct Context {
     frame: core::Id,
-    deadline: Option<std::time::Instant>,
+    deadline: Option<core::ContextDeadline>,
+    pub(crate) opening: Option<Rc<Cell<bool>>>,
     pub(crate) host: Host,
     pub root: core::Id,
     call: Option<core::Invocation>,
@@ -121,22 +123,47 @@ impl Context {
     /// Set an absolute monotonic deadline for this context and its descendant calls.
     /// An inherited earlier deadline still applies.
     pub fn with_deadline(&self, deadline: std::time::Instant) -> Result<Self> {
+        self.derive_deadline(deadline, None)
+    }
+
+    /// Keep a producer's executor deadline scoped to opening, even without a wire timeout.
+    #[doc(hidden)]
+    pub fn with_callback_deadline(&self, deadline: std::time::Instant) -> Result<Self> {
+        self.derive_deadline(deadline, self.opening.clone())
+    }
+
+    /// Retain the effective deadline without changing the context's authority.
+    fn derive_deadline(
+        &self,
+        deadline: std::time::Instant,
+        opening: Option<Rc<Cell<bool>>>,
+    ) -> Result<Self> {
         self.check()?;
-        let frame =
-            self.host
-                .kernel()
-                .derive_deadline(self.root, self.frame, self.issuer(), deadline)?;
+        let (frame, deadline) = self.host.kernel().derive_deadline(
+            self.root,
+            self.frame,
+            self.issuer(),
+            deadline,
+            opening,
+        )?;
         Ok(Self {
             frame,
-            deadline: Some(self.deadline.map_or(deadline, |at| at.min(deadline))),
+            deadline: Some(deadline),
             ..self.clone()
         })
     }
 
-    /// Read the deadline propagated by the caller, if one was set.
+    /// Read the deadline propagated by the caller, if one was set and still applies.
     pub fn deadline(&self) -> Result<Option<std::time::Instant>> {
         self.check_lifetime()?;
-        Ok(self.deadline)
+        Ok(self.active_deadline())
+    }
+
+    /// Read the deadline independently of cancellation so the first cause can be resolved.
+    fn active_deadline(&self) -> Option<std::time::Instant> {
+        self.deadline
+            .as_ref()
+            .and_then(core::ContextDeadline::active)
     }
 
     /// This context as a resource's opener or closer gets it: attributed to the resource's owner,
@@ -199,12 +226,13 @@ impl Context {
     /// Reject an expired root, or a completed invocation or one its caller cancelled.
     pub fn check(&self) -> Result<()> {
         let lifetime = self.check_lifetime();
-        if self.deadline.is_some()
+        let deadline = self.active_deadline();
+        if deadline.is_some()
             && !lifetime
                 .as_ref()
                 .is_err_and(|error| error.code != core::Code::Cancelled)
         {
-            self.signal.check_deadline(self.deadline)?;
+            self.signal.check_deadline(deadline)?;
         }
         lifetime
     }
@@ -222,12 +250,9 @@ impl Context {
     pub(crate) async fn wait<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
         self.check()?;
         let expired = async {
-            match self.deadline {
+            match self.active_deadline() {
                 Some(at) => {
-                    futures_timer::Delay::new(
-                        at.saturating_duration_since(monotonic_now()),
-                    )
-                    .await
+                    futures_timer::Delay::new(at.saturating_duration_since(monotonic_now())).await
                 }
                 None => std::future::pending().await,
             }
@@ -238,7 +263,7 @@ impl Context {
             result = std::pin::pin!(work.fuse()) => Some(result),
         };
         self.check()?;
-        self.signal.check_deadline(self.deadline)?;
+        self.signal.check_deadline(self.active_deadline())?;
         result.unwrap_or_else(|| {
             Err(Error::new(
                 core::Code::Expired,

@@ -412,7 +412,9 @@ impl Environment {
         };
         let admission = self.session.admit(cancellation.as_ref(), deadline).await?;
         let scope = match scope {
-            Scope::Call(context) => Scope::Call(context.with_deadline(admission.deadline)?),
+            Scope::Call(context) => {
+                Scope::Call(context.with_callback_deadline(admission.deadline)?)
+            }
             scope => scope,
         };
         Self::authorize(&scope)?;

@@ -231,7 +231,11 @@ impl Reference {
         );
         let method_name = method.to_owned();
         let host = self.host.clone();
-        let entered = host.context(call.root, Some(call.clone()))?;
+        let mut entered = host.context(call.root, Some(call.clone()))?;
+        // Only the stream-opening root gives its own invocation an opening phase.
+        if context.issuer().is_none() {
+            entered.opening.clone_from(&context.opening);
+        }
         let signal = entered.signal();
         let deadline = entered.deadline()?;
         #[cfg(feature = "rpc")]
