@@ -64,17 +64,23 @@ pub(crate) async fn within_callback<F: Future>(
     let Some(mut remote) = remote else {
         return within(deadline, work).await;
     };
+    let deadline = tokio::time::Instant::from_std(deadline);
+    if tokio::time::Instant::now() >= deadline && !*remote.borrow() {
+        return None;
+    }
     let mut work = std::pin::pin!(work);
     let outcome = tokio::select! {
         biased;
         true = async { remote.wait_for(|&held| held).await.is_ok() } => return Some(work.await),
-        outcome = within(deadline, work.as_mut()) => outcome,
+        outcome = tokio::time::timeout_at(deadline, work.as_mut()) => outcome,
     };
     // Publication can race the timer on the host thread while this worker polls the guest.
-    if outcome.is_none() && *remote.borrow() {
-        return Some(work.await);
+    let streaming = *remote.borrow();
+    match outcome {
+        Ok(output) if streaming || tokio::time::Instant::now() < deadline => Some(output),
+        Err(_) if streaming => Some(work.await),
+        _ => None,
     }
-    outcome
 }
 
 /// Apply the host's fallback only when a caller did not propagate a deadline.

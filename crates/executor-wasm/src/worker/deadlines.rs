@@ -49,6 +49,26 @@ async fn remote_stream_credit_wait_outlives_the_default_callback_budget() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn remote_publication_racing_the_timer_preserves_a_completed_producer() {
+    let budget = Duration::from_secs(1);
+    let deadline = tokio::time::Instant::now() + budget;
+    let (remote, opening) = tokio::sync::watch::channel(false);
+    let (resume, ready) = oneshot::channel::<()>();
+    let mut producer = std::pin::pin!(within_callback(
+        deadline.into_std(),
+        Some(opening),
+        async move {
+            ready.await.unwrap();
+            RemoteStreamAdmission::hold(remote)
+        },
+    ));
+    assert!(poll!(&mut producer).is_pending());
+    tokio::time::advance(budget + Duration::from_secs(1)).await;
+    resume.send(()).unwrap();
+    assert!(producer.await.is_some());
+}
+
+#[tokio::test(start_paused = true)]
 async fn expired_dispatches_refuse_entry_and_discard_late_results() {
     let at = tokio::time::Instant::now() + Duration::from_secs(1);
     let late = within(at.into_std(), async {
