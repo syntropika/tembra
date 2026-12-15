@@ -29,7 +29,12 @@ export function httpReadBudget(idle: number, guest?: bigint): number {
   return guest === undefined ? idle : Math.min(idle, Number(guest) / 1_000_000);
 }
 
-/** Bound one pending read, including a provider that ignores cancellation or returns late. */
+interface Receipt<T> {
+  value: T;
+  at: number;
+}
+
+/** Record completion of the provider read before scheduling the waiting continuation. */
 export async function httpRead<T>(
   work: Promise<T>,
   signal: AbortSignal | undefined,
@@ -37,6 +42,18 @@ export async function httpRead<T>(
   timeout: ErrorCode = { tag: "connection-read-timeout" },
   schedule = atDeadline,
 ): Promise<T> {
+  const receipt = work.then((value) => ({ value, at: performance.now() }));
+  return (await waitForReceipt(receipt, signal, window, timeout, schedule)).value;
+}
+
+/** Bound a pending read and classify a delivered result by its receipt time. */
+async function waitForReceipt<T>(
+  received: Promise<Receipt<T>>,
+  signal: AbortSignal | undefined,
+  window?: ReadWindow,
+  timeout: ErrorCode = { tag: "connection-read-timeout" },
+  schedule = atDeadline,
+): Promise<Receipt<T>> {
   let stop: (() => void) | undefined;
   let abort = () => {};
   const ended = new Promise<never>((_, fail) => {
@@ -46,16 +63,16 @@ export async function httpRead<T>(
     else {
       signal?.addEventListener("abort", abort, { once: true });
       if (window) {
-        if (window.at <= performance.now()) expire();
+        if (window.at <= performance.now()) queueMicrotask(expire);
         else stop = schedule(window.at, expire);
       }
     }
   });
   try {
-    const result = await Promise.race([work, ended]);
-    if (window && !window.immediate && performance.now() >= window.at)
+    const receipt = await Promise.race([received, ended]);
+    if (window && !window.immediate && receipt.at >= window.at)
       throw new HttpProviderError(timeout);
-    return result;
+    return receipt;
   } finally {
     signal?.removeEventListener("abort", abort);
     stop?.();
@@ -72,37 +89,50 @@ export async function httpSend(
   discard: (response: HttpProviderResponse) => void,
 ) {
   const budget = httpReadBudget(idle, request.timeouts.firstByte);
-  const connected = Promise.withResolvers<void>();
+  const connected = Promise.withResolvers<Receipt<ReadWindow>>();
+  const headers = Promise.withResolvers<Receipt<HttpProviderResponse>>();
+  // Headers may fail before the observer finishes waiting for the connection.
+  void headers.promise.catch(() => {});
+  const reportsSent = provider.reportsRequestSent === true;
   const connect = request.timeouts.connect;
   const connection =
-    connect === undefined ? undefined : httpReadWindow(Number(connect) / 1_000_000);
-  let firstByte: ReadWindow | undefined;
-  const sent = () => {
-    firstByte ??= httpReadWindow(budget);
-    connected.resolve();
+    reportsSent && connect !== undefined ? httpReadWindow(Number(connect) / 1_000_000) : undefined;
+  let sent = false;
+  const markSent = () => {
+    if (sent) return;
+    sent = true;
+    const at = performance.now();
+    connected.resolve({ at, value: { at: at + budget, immediate: budget === 0 } });
+  };
+  const failed = (error: unknown) => {
+    connected.reject(error);
+    headers.reject(error);
   };
   let actual: Promise<HttpProviderResponse> | undefined;
-  const pending = physical(() => {
-    if (signal?.aborted) return Promise.reject(signal.reason);
-    if (!provider.reportsRequestSent) sent();
-    return (actual = provider.send(Object.freeze({ ...request, sent })));
-  });
   try {
-    if (!firstByte) {
-      await httpRead(
-        Promise.race([connected.promise, pending]),
-        signal,
-        provider.reportsRequestSent ? connection : undefined,
-        {
-          tag: "connection-timeout",
-        },
-      );
-    }
-    const head = await httpRead(pending, signal, firstByte);
-    return {
-      head,
-      firstByte: firstByte ? Math.max(0, firstByte.at - performance.now()) : budget,
-    };
+    physical(() => {
+      if (signal?.aborted) return Promise.reject(signal.reason);
+      if (!reportsSent) markSent();
+      actual = provider.send(Object.freeze({ ...request, sent: markSent }));
+      actual.then((value) => {
+        if (!sent) {
+          failed(
+            new HttpProviderError({
+              tag: "internal-error",
+              val: "the HTTP provider returned headers without calling sent()",
+            }),
+          );
+        } else {
+          headers.resolve({ value, at: performance.now() });
+        }
+      }, failed);
+      return actual;
+    }).catch(failed);
+    const { value: firstByte } = await waitForReceipt(connected.promise, signal, connection, {
+      tag: "connection-timeout",
+    });
+    const { value: head, at } = await waitForReceipt(headers.promise, signal, firstByte);
+    return { head, firstByte: Math.max(0, firstByte.at - at) };
   } catch (error) {
     // The host can stop observing before the provider physically settles.
     actual?.then(discard, () => {});

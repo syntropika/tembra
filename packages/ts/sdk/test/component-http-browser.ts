@@ -571,22 +571,39 @@ export async function verifyCompiledHttpConnectionPhase(
   base: object,
   components: PreparedComponent[],
 ): Promise<void> {
+  const connecting = Promise.withResolvers<void>();
+  const connected = Promise.withResolvers<void>();
   const provider: HttpProvider = {
     reportsRequestSent: true,
     async send(request) {
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      if (request.pathWithQuery === "/missing-sent") return response("invalid");
+      connecting.resolve();
+      await connected.promise;
       request.sent();
       return response("connected");
     },
   };
-  await using(base, components, provider, async (_host, client) => {
-    const result = ok(
-      await client.exchange(spec("/connect", { connect: 1_000_000_000n, firstByte: 10_000_000n })),
-      "connection setup outlasts the first-byte budget",
-    ) as Report;
-    equal(decode(result.body), "connected", "first-byte budget starts at send");
-    equal(result.trailers, { tag: "ok", val: [] }, "response completed");
-  });
+  let now = performance.now();
+  Object.defineProperty(performance, "now", { configurable: true, value: () => now });
+  try {
+    await using(base, components, provider, async (_host, client) => {
+      const exchange = client.exchange(
+        spec("/connect", { connect: 1_000_000_000n, firstByte: 10_000_000n }),
+      );
+      await connecting.promise;
+      now += 50;
+      connected.resolve();
+      const result = ok(
+        await exchange,
+        "connection setup outlasts the first-byte budget",
+      ) as Report;
+      equal(decode(result.body), "connected", "first-byte budget starts at send");
+      equal(result.trailers, { tag: "ok", val: [] }, "response completed");
+      error(await client.exchange(spec("/missing-sent")), "InternalError");
+    });
+  } finally {
+    Reflect.deleteProperty(performance, "now");
+  }
 }
 
 /** Retained responses, early drop and revision replacement physically close provider work. */

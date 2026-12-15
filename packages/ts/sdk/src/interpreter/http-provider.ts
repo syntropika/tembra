@@ -79,7 +79,8 @@ export interface HttpProviderResponse {
 
 /** A host HTTP transport. The promise is physical work: the host tracks it until it settles. */
 export interface HttpProvider {
-  /** Call `request.sent()` when connected and ready to send. Otherwise timing starts at entry. */
+  /** If true, call `request.sent()` when connected and before returning headers.
+   * Otherwise timing starts at entry. */
   readonly reportsRequestSent?: boolean;
   send(request: HttpProviderRequest): Promise<HttpProviderResponse>;
 }

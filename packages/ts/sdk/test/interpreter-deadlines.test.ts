@@ -4,7 +4,13 @@ import { createHost } from "../src/node.ts";
 import { TembraError } from "../src/error.ts";
 import { Errors } from "../src/errors.ts";
 import { Gate } from "../src/interpreter/gate.ts";
-import { httpRead, httpReadBudget, httpReadWindow } from "../src/interpreter/http-timeouts.ts";
+import { HttpProviderError, type HttpProviderRequest } from "../src/interpreter/http-provider.ts";
+import {
+  httpRead,
+  httpReadBudget,
+  httpReadWindow,
+  httpSend,
+} from "../src/interpreter/http-timeouts.ts";
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS } from "../src/runtime/deadlines.ts";
 
 test("the factory gate observes Store admission and a cancelled waiter leaves the queue", async () => {
@@ -55,6 +61,62 @@ test("HTTP read timeout uses the configurable idle budget or the shorter guest t
   } finally {
     clock.mockRestore();
   }
+});
+
+test("HTTP read classifies the byte at read completion before the waiting continuation", async () => {
+  let now = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => now);
+  try {
+    for (const received of [5, 11]) {
+      now = 0;
+      const read = Promise.withResolvers<Uint8Array>();
+      const pending = httpRead(read.promise, undefined, httpReadWindow(10));
+      now = received;
+      const byte = Uint8Array.of(42);
+      read.resolve(byte);
+      queueMicrotask(() => {
+        now = 12;
+      });
+      if (received === 5) await expect(pending).resolves.toBe(byte);
+      else
+        await expect(pending).rejects.toMatchObject({
+          code: { tag: "connection-read-timeout" },
+        });
+    }
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test("HTTP rejects headers from a reporting provider that omitted sent", async () => {
+  const request: Omit<HttpProviderRequest, "sent"> = {
+    url: new URL("https://example.test"),
+    pathWithQuery: "/",
+    method: "GET",
+    fields: [],
+    body: null,
+    trailers: Promise.resolve(undefined),
+    timeouts: {},
+    signal: new AbortController().signal,
+  };
+  const head = { status: 200, fields: [], body: null };
+  const discarded = Promise.withResolvers<void>();
+  const pending = httpSend(
+    { reportsRequestSent: true, send: async () => head },
+    request,
+    request.signal,
+    10,
+    (send) => send(),
+    (response) => {
+      expect(response).toBe(head);
+      discarded.resolve();
+    },
+  );
+  expect(await pending.catch((error: unknown) => error)).toBeInstanceOf(HttpProviderError);
+  await expect(pending).rejects.toMatchObject({
+    code: { tag: "internal-error" },
+  });
+  await discarded.promise;
 });
 
 test("a context records cancellation before anyone checks its deadline", async () => {
