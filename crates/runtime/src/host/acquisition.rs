@@ -17,7 +17,7 @@ impl Host {
         principal: &str,
         options: AcquisitionOptions,
     ) -> Result<Reference> {
-        self.acquire(service, key, principal, options, None, None)
+        self.acquire(service, key, principal, options, None)
     }
 
     /// Acquire after the exact previous instance has physically closed, repeating admission.
@@ -66,7 +66,6 @@ impl Host {
         principal: &str,
         options: AcquisitionOptions,
         owner: Option<core::Owner>,
-        caller: Option<&Context>,
     ) -> Result<Reference> {
         if !self.0.external_actions.get() {
             self.tick();
@@ -82,13 +81,6 @@ impl Host {
         )?;
         let mut foreign_ready = None;
         let result = (|| {
-            if let Some(caller) = caller {
-                self.kernel().check_factory_reentry(
-                    caller.root,
-                    caller.frame(),
-                    acquired.object,
-                )?;
-            }
             if let Some(core::Owner::Object(object)) = owner {
                 self.kernel().dependency(object, acquired.reference)?;
             }

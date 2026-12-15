@@ -45,7 +45,7 @@ pub struct Limits {
     /// Defaults to 8 MiB to bound allocations at the worker boundary.
     pub packet_bytes: usize,
     /// Fallback callback deadline in milliseconds when the caller provides none.
-    /// The audit B37 policy allows 30 seconds for ordinary callbacks.
+    /// The default allows 30 seconds for ordinary callbacks that wait on host I/O.
     pub timeout_ms: u64,
 }
 
@@ -190,7 +190,7 @@ impl Engine {
 
     /// Set the maximum idle time for WASI HTTP reads on this engine.
     /// Shorter guest read timeouts still apply. The default is five minutes,
-    /// matching the stream idle policy selected in audit B37.
+    /// matching the five-minute stream idle default used by Codex.
     pub fn http_idle_timeout(mut self, timeout: std::time::Duration) -> Result<Self> {
         if timeout.is_zero() || std::time::Instant::now().checked_add(timeout).is_none() {
             return Err(tembra::Error::invalid(

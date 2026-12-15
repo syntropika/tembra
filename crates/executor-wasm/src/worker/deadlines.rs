@@ -76,9 +76,10 @@ fn factory_readiness_waits_for_the_permit_and_a_caller_can_cancel() {
     );
     pool.run_until(queued).unwrap();
 
-    let waiting = reference.clone();
     pool.run_until(host.root("caller", move |context| {
         async move {
+            let waiting =
+                context.get("readiness::test", vec!["main".into()], Default::default())?;
             let mut ready = std::pin::pin!(waiting.ready_with_context(&context));
             assert!(poll!(&mut ready).is_pending());
             context.cancel()?;
@@ -120,4 +121,109 @@ fn factory_readiness_preserves_the_failure_code() {
     );
     reference.release().unwrap();
     pool.run_until(host.close()).unwrap();
+}
+
+#[test]
+fn cancellation_bypasses_a_full_callback_event_queue_and_settles() {
+    let engine = Engine::new(Limits::default()).unwrap();
+    let io = crate::io::SourceIo::new(
+        &engine.providers,
+        &[],
+        &crate::Grants::default(),
+        &crate::Cli::default(),
+    )
+    .unwrap();
+    let scope = io.scope().clone();
+    let (fill, start) = oneshot::channel();
+    let (full, saturated) = oneshot::channel();
+    let session = Session::spawn(
+        &engine,
+        "saturated".into(),
+        io,
+        |commands, _, _| async move {
+            let command = commands.recv().unwrap();
+            start.await.unwrap();
+            let ended = scope.cancelled();
+            for id in 0..CALLBACK_EVENT_CAPACITY as u64 {
+                let (reply, _) = oneshot::channel();
+                command
+                    .events
+                    .try_send(Event::Host {
+                        id,
+                        packet: "null".into(),
+                        asynchronous: true,
+                        coded: false,
+                        reply,
+                    })
+                    .unwrap();
+            }
+            assert!(command.events.is_full());
+            full.send(()).unwrap();
+            ended.await;
+            command
+                .events
+                .send(Event::Done(Ok("null".into())))
+                .await
+                .unwrap();
+            while commands.recv().is_ok() {}
+            Vec::new()
+        },
+    )
+    .unwrap();
+    let mut pool = LocalPool::new();
+    let host = Host::new(pool.spawner());
+    let called = session.clone();
+    pool.run_until(host.root("caller", move |context| {
+        async move {
+            let signal = context.signal();
+            let permit = called.admit(Some(&signal), None).await?;
+            let mut dispatch = std::pin::pin!(called.dispatch(
+                permit,
+                Operation::Start,
+                Some(&signal),
+                Value::Null,
+                Carrier::None,
+                async |_, _, _| Ok(Reply::from(Value::Null)),
+            ));
+            assert!(poll!(&mut dispatch).is_pending());
+            fill.send(()).unwrap();
+            saturated.await.unwrap();
+            context.cancel()?;
+            let error = dispatch.await.unwrap_err();
+            assert_eq!(
+                (error.code, error.reason.as_str()),
+                (Code::Cancelled, "root")
+            );
+            let permit = called.reserve_factory().await?;
+            assert!(!called.0.busy.get());
+            assert!(!called.scope().active());
+            drop(permit);
+            Ok(())
+        }
+        .boxed_local()
+    }))
+    .unwrap();
+    drop(session);
+    pool.run_until(host.close()).unwrap();
+    assert_eq!(engine.instances(), 0);
+}
+
+#[test]
+fn quarantine_keeps_its_first_cause_after_mutex_poisoning() {
+    let poison = Mutex::new(None);
+    let _ = std::panic::catch_unwind(|| {
+        let _held = poison.lock().unwrap();
+        panic!("poison quarantine state");
+    });
+    quarantine(&poison, "the first worker failure");
+    quarantine(&poison, "a later failure");
+    let error = quarantine_error(&poison).unwrap();
+    assert_eq!(
+        (error.code, error.reason.as_str(), error.message.as_str()),
+        (
+            Code::Unavailable,
+            "wasm_executor_quarantined",
+            "the first worker failure"
+        ),
+    );
 }

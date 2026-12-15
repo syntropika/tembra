@@ -125,3 +125,67 @@ fn closing_the_host_releases_its_observer() {
         "the host kept its observer after it closed"
     );
 }
+
+#[test]
+fn a_native_result_after_the_deadline_keeps_the_first_cause() {
+    use futures::channel::oneshot;
+    use std::{
+        cell::Cell,
+        time::{Duration, Instant},
+    };
+    use tembra::core::Code;
+
+    for cancel in [false, true] {
+        let (entered, started) = oneshot::channel();
+        let entered = Cell::new(Some(entered));
+        let (release, resume) = oneshot::channel();
+        let resume = Cell::new(Some(resume));
+        let mut pool = LocalPool::new();
+        let host = Host::new(pool.spawner());
+        host.install(vec![Orb::new("late", 1).service(
+            Service::new("late::test", |_| Ok(())).method("finish", move |_, _, (): ()| {
+                let resume = resume.take().unwrap();
+                entered.take().unwrap().send(()).unwrap();
+                async move {
+                    resume.await.unwrap();
+                    Ok(42_u32)
+                }
+            }),
+        )])
+        .unwrap();
+        let reference = Rc::new(
+            host.get("late::test", vec!["main".into()], "caller")
+                .unwrap(),
+        );
+        let called = reference.clone();
+        let error = pool
+            .run_until(host.root("caller", move |root| {
+                async move {
+                    let at = Instant::now() + Duration::from_millis(100);
+                    let caller = root.with_deadline(at)?;
+                    let finish = async move {
+                        started.await.unwrap();
+                        if cancel {
+                            root.cancel().unwrap();
+                        }
+                        futures_timer::Delay::new(at.saturating_duration_since(Instant::now()))
+                            .await;
+                        release.send(()).unwrap();
+                    };
+                    let (result, ()) =
+                        futures::join!(called.call::<_, u32>(&caller, "finish", ()), finish);
+                    result
+                }
+                .boxed_local()
+            }))
+            .unwrap_err();
+        let expected = if cancel {
+            (Code::Cancelled, "root")
+        } else {
+            (Code::Expired, "deadline")
+        };
+        assert_eq!((error.code, error.reason.as_str()), expected);
+        reference.release().unwrap();
+        pool.run_until(host.close()).unwrap();
+    }
+}

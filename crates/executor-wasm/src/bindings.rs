@@ -232,7 +232,7 @@ impl Environment {
         )?;
         declaration
             .with_context_async(|context| {
-                let scope = Scope::Declaration(declaration.clone(), Some(context.clone()));
+                let declaration = declaration.clone();
                 let environment = &environment;
                 async move {
                     let signal = context.signal();
@@ -240,6 +240,10 @@ impl Environment {
                         .session
                         .admit(Some(&signal), context.deadline()?)
                         .await?;
+                    let scope = Scope::Declaration(
+                        declaration,
+                        Some(context.with_deadline(admission.deadline)?),
+                    );
                     environment
                         .session
                         .dispatch(
@@ -407,10 +411,11 @@ impl Environment {
             _ => None,
         };
         let admission = self.session.admit(cancellation.as_ref(), deadline).await?;
-        if cancellation.is_some() {
-            // Authority can expire while the callback waits behind another one.
-            Self::authorize(&scope)?;
-        }
+        let scope = match scope {
+            Scope::Call(context) => Scope::Call(context.with_deadline(admission.deadline)?),
+            scope => scope,
+        };
+        Self::authorize(&scope)?;
         let result = self
             .session
             .dispatch(

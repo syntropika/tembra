@@ -501,7 +501,11 @@ fn the_call_timeout_bounds_a_streamed_response() {
         let (_, mut reader, settled, sender) = start(&mut served, "/sse");
         assert_eq!(reader.next(&mut served.pool), data("open"));
         let error = settle(&mut served.pool, settled).unwrap_err();
-        assert!(error.message.contains("timed out"), "{error}");
+        assert_eq!(
+            (error.code, error.reason.as_str()),
+            (tembra::Code::Expired, "deadline"),
+            "{error}"
+        );
         assert!(matches!(reader.next(&mut served.pool), Frame::Error(_)));
         drop(sender);
         let (incoming, _sender) = request("/status");

@@ -651,27 +651,49 @@ async fn live(
     let mut environments = Environments::default();
     while let Ok(mut command) = commands.recv() {
         let ingress = command.ingress.as_ref().map(|call| call.exchange.clone());
+        let packet = match serde_json::from_str::<Packet>(&command.packet) {
+            Ok(packet) => packet,
+            Err(error) => {
+                let _ = command
+                    .events
+                    .send(Event::Done(Err(format!(
+                        "malformed component command: {error}"
+                    )
+                    .into())))
+                    .await;
+                continue;
+            }
+        };
+        let cleanup = matches!(packet, Packet::Release { .. } | Packet::Destroy { .. });
         let deadline = crate::worker::callback_deadline(
             std::time::Duration::from_millis(engine.limits.timeout_ms),
             command.deadline,
         );
-        let served = match deadline {
-            Ok(deadline) => crate::worker::within(
-                deadline,
-                serve(
-                    &engine,
-                    &mut store,
-                    &exports,
-                    &layout,
-                    &mut environments,
-                    &groups,
-                    &mut command,
-                ),
-            )
-            .await
-            .ok_or_else(|| wasmtime::Error::new(crate::worker::callback_expired()))
-            .and_then(|result| result),
-            Err(error) => Err(wasmtime::Error::new(error)),
+        let served = {
+            let serve = serve(
+                Runtime {
+                    engine: &engine,
+                    store: &mut store,
+                    exports: &exports,
+                    groups: &groups,
+                },
+                &layout,
+                &mut environments,
+                &mut command,
+                packet,
+            );
+            if cleanup {
+                // The component gives each guest destructor its own wall bound.
+                serve.await
+            } else {
+                match deadline {
+                    Ok(deadline) => crate::worker::within(deadline, serve)
+                        .await
+                        .ok_or_else(|| wasmtime::Error::new(crate::worker::callback_expired()))
+                        .and_then(|result| result),
+                    Err(error) => Err(wasmtime::Error::new(error)),
+                }
+            }
         };
         match served {
             Ok(result) => {
@@ -694,9 +716,7 @@ async fn live(
                 // Record the cause before the queue closes: a command nobody awaits (a resource
                 // destruction or a release) has no caller to report it, and a call already
                 // queued behind it must see why the revision stopped.
-                if let Ok(mut poison) = poison.lock() {
-                    poison.get_or_insert_with(|| cause.to_string());
-                }
+                crate::worker::quarantine(&poison, &cause);
                 return vec![(command.events, cause)];
             }
         }
@@ -1377,7 +1397,10 @@ struct StreamReply {
 impl Drop for StreamReply {
     fn drop(&mut self) {
         if !self.held {
-            self.pipe.lock().expect("pipe").close();
+            self.pipe
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .close();
         }
     }
 }
@@ -1918,23 +1941,23 @@ async fn declaration(
 
 /// Serve one command. The outer error is terminal; the inner error refuses only this command.
 async fn serve(
-    engine: &Engine,
-    store: &mut Store<State>,
-    exports: &Exports,
+    runtime: Runtime<'_>,
     layout: &Layout,
     environments: &mut Environments,
-    groups: &Arc<Mutex<Groups>>,
     command: &mut Command,
+    packet: Packet,
 ) -> wasmtime::Result<std::result::Result<String, Failed>> {
+    let Runtime {
+        engine,
+        store,
+        exports,
+        groups,
+    } = runtime;
     if !matches!(command.operation, Operation::Declare | Operation::Start) {
         return Ok(Err(
             "compiled components accept only declarations and calls".into(),
         ));
     }
-    let packet: Packet = match serde_json::from_str(&command.packet) {
-        Ok(packet) => packet,
-        Err(error) => return Ok(Err(format!("malformed component command: {error}").into())),
-    };
     let expected = match packet {
         Packet::Create { .. } | Packet::Validate { .. } => Operation::Declare,
         Packet::Invoke { .. }
@@ -2914,7 +2937,7 @@ async fn invoke(
                     commands.cancel();
                     if let Some(pipe) = &stream_pipe {
                         pipe.lock()
-                            .expect("pipe")
+                            .map_err(|_| wasmtime::Error::msg("stream pipe lock was poisoned"))?
                             .fail("the stream's call was cancelled".into());
                     }
                     work.await?

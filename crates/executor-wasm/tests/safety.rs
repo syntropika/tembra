@@ -337,18 +337,20 @@ globalThis.__tembraOrb.services.checks.methods.run=(e,c,mode) => mode === "reent
 fn an_answer_after_the_deadline_is_a_timeout() {
     let component =
         std::fs::read(std::env::var_os("TEMBRA_WASM_ENGINE").expect("TEMBRA_WASM_ENGINE")).unwrap();
-    let engine = Engine::new(Limits {
-        timeout_ms: 500,
-        ..Limits::default()
-    })
-    .unwrap()
-    .interpreter(&component)
-    .unwrap()
-    .on_log(|record| {
-        if record.message == "late" {
-            std::thread::sleep(Duration::from_millis(1_000));
-        }
-    });
+    let (entered, blocked) = futures::channel::oneshot::channel();
+    let entered = std::sync::Mutex::new(Some(entered));
+    let (resume, wait) = std::sync::mpsc::channel();
+    let wait = std::sync::Mutex::new(wait);
+    let engine = Engine::new(Limits::default())
+        .unwrap()
+        .interpreter(&component)
+        .unwrap()
+        .on_log(move |record| {
+            if record.message == "late" {
+                entered.lock().unwrap().take().unwrap().send(()).unwrap();
+                wait.lock().unwrap().recv().unwrap();
+            }
+        });
     let wit = "package example:late; interface answers { answer: func() -> u32; } world test { export answers; }";
     let contract = Contract::from_source("late.wit", wit, None).unwrap();
     let source = r#"globalThis.__tembraOrb = {services:{answers:{methods:{
@@ -377,8 +379,30 @@ fn an_answer_after_the_deadline_is_a_timeout() {
                 .boxed_local()
         }))
     };
-    let error = answer(&mut pool).unwrap_err();
-    assert!(error.message.contains("wall time limit"), "{error}");
+    let started = late.clone();
+    let result = pool.run_until(host.root("alice", move |context| {
+        async move {
+            let at = std::time::Instant::now() + Duration::from_secs(1);
+            let context = context.with_deadline(at)?;
+            let finish = async move {
+                blocked.await.unwrap();
+                futures_timer::Delay::new(at.saturating_duration_since(std::time::Instant::now()))
+                    .await;
+                resume.send(()).unwrap();
+            };
+            let (reply, ()) = futures::join!(
+                started.call::<_, Value>(&context, "answer", json!([])),
+                finish
+            );
+            reply
+        }
+        .boxed_local()
+    }));
+    let error = result.unwrap_err();
+    assert_eq!(
+        (error.code, error.reason.as_str()),
+        (tembra::core::Code::Expired, "deadline")
+    );
     let refused = answer(&mut pool).unwrap_err();
     assert_eq!(refused.reason, "wasm_executor_quarantined", "{refused}");
     late.release().unwrap();

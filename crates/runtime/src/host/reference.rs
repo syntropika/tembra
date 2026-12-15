@@ -93,6 +93,7 @@ impl Reference {
         if !self.host.same(&context.host) {
             return Err(Error::invalid(Reason::Context, "foreign host context"));
         }
+        context.check()?;
         self.check_readiness_wait(context)?;
         context.wait(self.ready()).await
     }
@@ -197,6 +198,7 @@ impl Reference {
         if !self.host.same(&context.host) {
             return Err(Error::invalid(Reason::Context, "foreign host context"));
         }
+        context.check()?;
         self.check_readiness_wait(context)?;
         context.wait(self.activation()).await?;
         let call = self.host.kernel().begin_call_with_context(
@@ -223,6 +225,8 @@ impl Reference {
         let method_name = method.to_owned();
         let host = self.host.clone();
         let entered = host.context(call.root, Some(call.clone()))?;
+        let signal = entered.signal();
+        let deadline = entered.deadline()?;
         let receive = self.host.spawn_managed_settling(call.id, async move {
             let result = match (route, boundary) {
                 (Route::Portable(environment, handle, issuer), Some((encode, decode))) => {
@@ -230,11 +234,11 @@ impl Reference {
                         .and_then(|payload| payload.for_call(&issuer))
                     {
                         Ok(prepared) => prepared,
-                        Err(error) => return (Err(error), None),
+                        Err(error) => return (completion(&signal, deadline, Err(error)), None),
                     };
                     let (head, physical) = match handle(environment, entered, arguments).await {
                         Ok(outcome) => outcome.into_parts(),
-                        Err(error) => return (Err(error), None),
+                        Err(error) => return (completion(&signal, deadline, Err(error)), None),
                     };
                     // The values the head issued become the object version's here, before the
                     // head is bound and decoded, and published. A refused head is dropped,
@@ -243,7 +247,7 @@ impl Reference {
                     // receiver pin below are never lost with it.
                     let head = head.map(|payload| payload.issued_by(&issuer));
                     let head = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        head.and_then(|payload| {
+                        completion(&signal, deadline, head).and_then(|payload| {
                             payload.bind_streams(&origin)?;
                             decode(payload, &origin)
                         })
@@ -293,7 +297,7 @@ impl Reference {
                 )),
                 _ => Err(Error::invalid(Reason::NativeMethod, method_name)),
             };
-            (result, None)
+            (completion(&signal, deadline, result), None)
         })?;
         let result = async move {
             let result = receive.await.map_err(|_| {
@@ -339,6 +343,20 @@ impl Reference {
                 })
         }
     }
+}
+
+/// Enforce an inherited deadline at settlement, including for a native provider.
+fn completion<T>(
+    signal: &Cancellation,
+    deadline: Option<std::time::Instant>,
+    result: Result<T>,
+) -> Result<T> {
+    if deadline.is_some_and(|at| at <= std::time::Instant::now()) {
+        signal.check_deadline(deadline)?;
+    }
+    // A native provider can cooperate with cancellation while its deadline is still open.
+    // The isolated executor classifies its own callback result before returning it here.
+    result
 }
 
 /// A dependency call as its caller issued it: the caller may cancel exactly this invocation,

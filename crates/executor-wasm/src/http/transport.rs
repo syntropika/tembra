@@ -36,7 +36,7 @@ use tokio::{
 };
 use wasmtime_wasi_http::{Error, RequestOptions, WasiBody, io::TokioIo};
 
-/// Five minutes without response data. Audit B37 matches Codex's stream idle default.
+/// Five minutes without response data, matching the Codex stream idle default.
 pub(crate) const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 type Shared<T> = Arc<Mutex<T>>;
@@ -266,6 +266,11 @@ impl Default for Transport {
 }
 
 impl Transport {
+    /// Apply a shorter guest phase timeout to the configured response idle budget.
+    fn read_budget(&self, guest: Option<Duration>) -> Duration {
+        guest.map_or(self.idle_timeout, |guest| guest.min(self.idle_timeout))
+    }
+
     /// Create a Store transport with the host's HTTP idle timeout.
     pub(crate) fn new(idle_timeout: Duration) -> Self {
         let store_work = Ledger::default();
@@ -335,14 +340,16 @@ impl Transport {
             port,
             ..
         } = target;
-        let read_timeout = |pick: fn(&RequestOptions) -> Option<Duration>| {
+        let first_byte_timeout = self.read_budget(
             options
                 .as_ref()
-                .and_then(pick)
-                .map_or(self.idle_timeout, |guest| guest.min(self.idle_timeout))
-        };
-        let first_byte_timeout = read_timeout(|options| options.first_byte_timeout);
-        let between_bytes_timeout = read_timeout(|options| options.between_bytes_timeout);
+                .and_then(|options| options.first_byte_timeout),
+        );
+        let between_bytes_timeout = self.read_budget(
+            options
+                .as_ref()
+                .and_then(|options| options.between_bytes_timeout),
+        );
 
         // `connect_timeout` covers resolution, TCP connect, TLS and the HTTP handshake.
         let connect = async {
@@ -374,19 +381,12 @@ impl Transport {
             .map_err(|_| Error::ConnectionLimitReached)?;
             Joined(task).await?
         };
-        let now = tokio::time::Instant::now();
-        let deadline = tokio::time::Instant::from_std(exchange.deadline);
-        if deadline <= now {
-            return Err(Error::ConnectionTimeout);
-        }
-        let remaining = deadline - now;
-        let budget = options
-            .as_ref()
-            .and_then(|options| options.connect_timeout)
-            .map_or(remaining, |guest| guest.min(remaining));
-        let (mut sender, connection) = crate::worker::within((now + budget).into_std(), connect)
-            .await
-            .ok_or(Error::ConnectionTimeout)??;
+        let (mut sender, connection) = connect_within(
+            exchange.deadline,
+            options.as_ref().and_then(|options| options.connect_timeout),
+            connect,
+        )
+        .await?;
         let driver = self.drivers.hold();
         let link: Shared<Link> = Arc::new(Mutex::new(Link {
             driver: true,
@@ -476,6 +476,24 @@ async fn establish(
         .map_err(Error::from)
 }
 
+/// Bound the whole connection phase by the earlier callback or guest deadline.
+async fn connect_within<T>(
+    callback: std::time::Instant,
+    guest: Option<Duration>,
+    connect: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    let now = tokio::time::Instant::now();
+    let callback = tokio::time::Instant::from_std(callback);
+    if callback <= now {
+        return Err(Error::ConnectionTimeout);
+    }
+    let remaining = callback - now;
+    let budget = guest.map_or(remaining, |guest| guest.min(remaining));
+    crate::worker::within((now + budget).into_std(), connect)
+        .await
+        .ok_or(Error::ConnectionTimeout)?
+}
+
 /// State shared by a response body and its connection driver.
 #[derive(Default)]
 struct Link {
@@ -493,10 +511,11 @@ struct Link {
     waker: Option<Waker>,
 }
 
-/// A response body whose first read assigns ownership and whose bytes reset the idle clock.
+/// A response body whose first read assigns ownership.
+/// Only time spent waiting for a read counts as idle because a consumer that stops reading applies backpressure.
 struct Incoming {
     incoming: hyper::body::Incoming,
-    idle: Pin<Box<tokio::time::Sleep>>,
+    idle: Option<Pin<Box<tokio::time::Sleep>>>,
     idle_timeout: Duration,
     timed_out: bool,
     link: Shared<Link>,
@@ -504,7 +523,7 @@ struct Incoming {
 }
 
 impl Incoming {
-    /// Begin the body idle period at the response head.
+    /// Retain the configured budget until the first read waits for data.
     fn new(
         incoming: hyper::body::Incoming,
         idle_timeout: Duration,
@@ -513,7 +532,7 @@ impl Incoming {
     ) -> Self {
         Self {
             incoming,
-            idle: Box::pin(tokio::time::sleep(idle_timeout)),
+            idle: None,
             idle_timeout,
             timed_out: false,
             link,
@@ -543,9 +562,24 @@ impl http_body::Body for Incoming {
         if self.timed_out {
             return Poll::Ready(None);
         }
-        let first = !std::mem::replace(&mut self.link.lock().expect("link").owned, true);
+        let first = match self.link.lock() {
+            Ok(mut link) => !std::mem::replace(&mut link.owned, true),
+            Err(_) => {
+                return Poll::Ready(Some(Err(Error::InternalError(Some(
+                    "response body lock was poisoned".into(),
+                )))));
+            }
+        };
         if first {
             self.commands.own(&self.link);
+        }
+        if self
+            .idle
+            .as_mut()
+            .is_some_and(|idle| tokio::time::Instant::now() >= idle.deadline())
+        {
+            self.timed_out = true;
+            return Poll::Ready(Some(Err(Error::ConnectionReadTimeout)));
         }
         let frame = match Pin::new(&mut self.incoming).poll_frame(context) {
             Poll::Ready(None) => Poll::Ready(None),
@@ -556,19 +590,29 @@ impl http_body::Body for Incoming {
             }))),
             Poll::Ready(Some(Ok(frame))) => {
                 if frame.data_ref().is_some_and(|data| !data.is_empty()) {
-                    let next = tokio::time::Instant::now() + self.idle_timeout;
-                    self.idle.as_mut().reset(next);
+                    self.idle = None;
                 }
                 Poll::Ready(Some(Ok(frame)))
             }
             Poll::Pending => {
-                ready!(self.idle.as_mut().poll(context));
+                let timeout = self.idle_timeout;
+                let idle = self
+                    .idle
+                    .get_or_insert_with(|| Box::pin(tokio::time::sleep(timeout)));
+                ready!(idle.as_mut().poll(context));
                 self.timed_out = true;
                 Poll::Ready(Some(Err(Error::ConnectionReadTimeout)))
             }
         };
         if matches!(frame, Poll::Ready(None)) || self.incoming.is_end_stream() {
-            self.link.lock().expect("link").finished = true;
+            match self.link.lock() {
+                Ok(mut link) => link.finished = true,
+                Err(_) => {
+                    return Poll::Ready(Some(Err(Error::InternalError(Some(
+                        "response body lock was poisoned".into(),
+                    )))));
+                }
+            }
         }
         frame
     }
@@ -756,6 +800,54 @@ mod tests {
             assert_eq!(frame.as_ref(), &[expected]);
         }
         assert!(body.frame().await.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_wait_uses_the_shorter_configured_or_guest_idle_limit() {
+        let configured = Duration::from_secs(8);
+        let engine = crate::Engine::new(crate::Limits::default())
+            .unwrap()
+            .http_idle_timeout(configured)
+            .unwrap();
+        let transport = Transport::new(engine.http_idle_timeout);
+        for (requested, expected) in [(None, 8), (Some(12), 8), (Some(3), 3)] {
+            let options = RequestOptions {
+                between_bytes_timeout: requested.map(Duration::from_secs),
+                ..Default::default()
+            };
+            let (mut body, _wire) =
+                response(transport.read_budget(options.between_bytes_timeout)).await;
+            // The guest left the body unread for longer than either budget.
+            tokio::time::advance(configured * 2).await;
+            let mut next = std::pin::pin!(body.frame());
+            assert!(futures::poll!(&mut next).is_pending());
+            tokio::time::advance(Duration::from_secs(expected - 1)).await;
+            assert!(futures::poll!(&mut next).is_pending());
+            tokio::time::advance(Duration::from_secs(1)).await;
+            assert!(matches!(
+                next.await,
+                Some(Err(Error::ConnectionReadTimeout))
+            ));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn connection_setup_uses_the_earlier_callback_or_guest_deadline() {
+        for (requested, expected) in [(None, 8), (Some(12), 8), (Some(3), 3)] {
+            let started = tokio::time::Instant::now();
+            let callback = (started + Duration::from_secs(8)).into_std();
+            let mut connect = std::pin::pin!(connect_within(
+                callback,
+                requested.map(Duration::from_secs),
+                std::future::pending::<Result<(), Error>>(),
+            ));
+            assert!(futures::poll!(&mut connect).is_pending());
+            tokio::time::advance(Duration::from_secs(expected - 1)).await;
+            assert!(futures::poll!(&mut connect).is_pending());
+            tokio::time::advance(Duration::from_secs(1)).await;
+            assert!(matches!(connect.await, Err(Error::ConnectionTimeout)));
+            assert!(tokio::time::Instant::now() - started < Duration::from_secs(expected + 1));
+        }
     }
 
     /// Later work (a body first read, dropped, or closed in a later command) is charged to the

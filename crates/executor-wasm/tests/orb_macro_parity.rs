@@ -141,13 +141,10 @@ struct Scenario {
 }
 
 impl Scenario {
-    /// Mark a difference the builds have today: where a step differs, the native build fails with
-    /// the code and reason `native` and the component with `component`, for the reason `why`.
-    /// No scenario differs today; a difference found later marks its row with it.
-    #[allow(dead_code)]
+    /// Mark the native value or error and the component error expected to differ.
     fn differs(
         self,
-        native: (Code, &'static str),
+        native: Option<(Code, &'static str)>,
         component: (Code, &'static str),
         why: &'static str,
     ) -> Self {
@@ -166,17 +163,19 @@ impl Scenario {
 /// each build's error, and why they differ.
 #[derive(Clone, Copy)]
 struct Difference {
-    native: (Code, &'static str),
+    native: Option<(Code, &'static str)>,
     component: (Code, &'static str),
     why: &'static str,
 }
 
 impl Difference {
-    /// Whether the two answers of a step differ as marked: they reached the same objects, and
-    /// failed with the codes and reasons of the mark.
+    /// Require the marked outcomes and the same provider objects in both builds.
     fn explains(&self, native: &Answer, component: &Answer) -> bool {
         native.reached == component.reached
-            && failure(native) == Some(self.native)
+            && self.native.map_or_else(
+                || matches!(native.outcome, Outcome::Value(_)),
+                |expected| failure(native) == Some(expected),
+            )
             && failure(component) == Some(self.component)
     }
 }
@@ -244,6 +243,11 @@ fn scenarios() -> Vec<Scenario> {
             Cancellation,
             "a call its caller cancels cancels the call of the import it awaits",
             vec![Cancel("glancing", "wait", json!([])), Seen, Claims],
+        )
+        .differs(
+            None,
+            (Code::Cancelled, "call"),
+            "the component result keeps its caller's cancellation",
         ),
         row(
             WitState,
@@ -440,6 +444,11 @@ fn scenarios() -> Vec<Scenario> {
                 Seen,
                 State("holder"),
             ],
+        )
+        .differs(
+            None,
+            (Code::Cancelled, "call"),
+            "the component reports cancellation after the guest's state update is refused",
         ),
         row(
             AccessorErrors,

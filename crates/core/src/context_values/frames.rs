@@ -27,12 +27,20 @@ impl crate::host::Inner {
         call: Option<Id>,
         value: FrameValue,
     ) -> Result<Id> {
-        let depth = if parent == 0 {
-            1
+        let parent_depth = if parent == 0 {
+            0
         } else {
-            self.context_frames[&parent].depth + 1
+            self.context_frames
+                .get(&parent)
+                .ok_or_else(|| invalid("context parent has ended"))?
+                .depth
         };
-        if depth > 64 || self.roots[&root].contexts.len() >= 4096 {
+        let depth = parent_depth + 1;
+        let root_record = self
+            .roots
+            .get(&root)
+            .ok_or_else(|| invalid("context root has ended"))?;
+        if depth > 64 || root_record.contexts.len() >= 4096 {
             return Err(Error::new(
                 Code::Exhausted,
                 Reason::Context,
@@ -40,7 +48,12 @@ impl crate::host::Inner {
             ));
         }
         let id = self.id()?;
-        self.retain_frame(parent);
+        if parent != 0 {
+            self.context_frames
+                .get_mut(&parent)
+                .ok_or_else(|| invalid("context parent has ended"))?
+                .references += 1;
+        }
         if let Some(call) = call {
             self.call_contexts.entry(call).or_default().push(id);
         }
@@ -56,7 +69,7 @@ impl crate::host::Inner {
         );
         self.roots
             .get_mut(&root)
-            .expect("checked root")
+            .ok_or_else(|| invalid("context root has ended"))?
             .contexts
             .insert(id);
         self.context_peak = self.context_peak.max(self.context_frames.len());
@@ -281,7 +294,10 @@ impl Host {
         inner.check_root(root)?;
         inner.check_frame(root, frame)?;
         while frame != 0 {
-            let node = &inner.context_frames[&frame];
+            let node = inner
+                .context_frames
+                .get(&frame)
+                .ok_or_else(|| invalid("context frame has ended"))?;
             if let FrameValue::Binding(contract, value) = &node.value
                 && contract.name == key.name
                 && contract.version == key.version

@@ -335,8 +335,13 @@ pub(super) fn request(
 }
 
 /// Forget the refusal of the last synchronous call: another one was made.
-fn forget_synchronous(state: &State) {
-    state.refusals.lock().expect("refusals").last = None;
+fn forget_synchronous(state: &State) -> wasmtime::Result<()> {
+    state
+        .refusals
+        .lock()
+        .map_err(|_| wasmtime::Error::msg("host refusal lock was poisoned"))?
+        .last = None;
+    Ok(())
 }
 
 /// Serve one synchronous request while the guest stack waits; diagnostics need no scope.
@@ -387,12 +392,15 @@ fn linker(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<State>> {
         abi::SYNC_IMPORT,
         |mut caller: Caller<'_, State>, (pointer, length): (u32, u32)| {
             Box::new(async move {
-                let memory = caller.data().memory.expect("memory is defined");
+                let memory = caller
+                    .data()
+                    .memory
+                    .ok_or_else(|| wasmtime::Error::msg("the interpreter memory is missing"))?;
                 if caller.data().reply.is_some() {
                     return Err(wasmtime::Error::msg("synchronous reply was not read"));
                 }
                 let reply = if length as usize > caller.data().packet_bytes {
-                    forget_synchronous(caller.data());
+                    forget_synchronous(caller.data())?;
                     Err("host packet limit exceeded".to_owned())
                 } else if length > 0
                     && memory.data(&caller).get(pointer as usize).copied()
@@ -405,7 +413,7 @@ fn linker(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<State>> {
                         .get(start..start + length as usize)
                         .ok_or_else(|| wasmtime::Error::msg("host packet is outside guest memory"))?
                         .to_vec();
-                    forget_synchronous(caller.data());
+                    forget_synchronous(caller.data())?;
                     if caller.data().events.is_none() {
                         Err("no active invocation".to_owned())
                     } else {
@@ -445,7 +453,10 @@ fn linker(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<State>> {
         abi::IMPORT_MODULE,
         abi::SYNC_READ_IMPORT,
         |mut caller: Caller<'_, State>, destination: u32, length: u32| -> wasmtime::Result<()> {
-            let memory = caller.data().memory.expect("memory is defined");
+            let memory = caller
+                .data()
+                .memory
+                .ok_or_else(|| wasmtime::Error::msg("the interpreter memory is missing"))?;
             let reply = caller
                 .data_mut()
                 .reply
@@ -561,7 +572,12 @@ pub(super) async fn run(
             }
             store.data_mut().stream = command.stream.take();
             store.data_mut().events = Some(command.events.clone());
-            *store.data().refusals.lock().expect("refusals") = Refusals::default();
+            *store
+                .data()
+                .refusals
+                .lock()
+                .map_err(|_| wasmtime::Error::msg("host refusal lock was poisoned"))? =
+                Refusals::default();
             store.set_fuel(engine.limits.fuel)?;
             let result =
                 super::within(deadline, driver.call(command.operation, packet, &mut store))
@@ -621,9 +637,7 @@ pub(super) async fn run(
                 let error = result
                     .err()
                     .unwrap_or_else(|| "interpreter interrupted; Store quarantined".into());
-                if let Ok(mut poison) = poison.lock() {
-                    poison.get_or_insert_with(|| error.clone());
-                }
+                super::quarantine(&poison, &error);
                 drop(store);
                 let cause = match deadline_error {
                     Some(error) => super::Failed::Coded(error),
@@ -632,7 +646,12 @@ pub(super) async fn run(
                 return Ok(vec![(command.events, cause)]);
             }
             // A guest that failed with the host's refusal unchanged answers it.
-            let named = store.data().refusals.lock().expect("refusals").named();
+            let named = store
+                .data()
+                .refusals
+                .lock()
+                .map_err(|_| wasmtime::Error::msg("host refusal lock was poisoned"))?
+                .named();
             let result = result.map_err(|text| match named {
                 Some(request) => super::Failed::Host { request, text },
                 None => super::Failed::Text(text),

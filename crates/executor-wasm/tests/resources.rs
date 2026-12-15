@@ -1654,7 +1654,11 @@ fn a_failed_importer_reply_closes_the_late_capability(interpreted: bool) {
         called.call::<_, Value>(&context, "keep", json!([1])).await
     })
     .unwrap_err();
-    assert!(timed_out.message.contains("timed out"), "{timed_out}");
+    assert_eq!(
+        (timed_out.code, timed_out.reason.as_str()),
+        (tembra::Code::Expired, "deadline"),
+        "{timed_out}"
+    );
     assert_eq!(store.closed.get(), 0);
     // The provider answers after the importer is gone.
     open.send(()).unwrap();

@@ -21,6 +21,8 @@ interface probe {
   /// Cancel the current call, then read its principal, cancel it again and store the given
   /// JSON as the state; the principal and the value the kernel retained.
   late: func(value: string) -> tuple<string, string>;
+  /// The result the cancelled execution left in the Store.
+  late-result: func() -> tuple<string, string>;
   /// The JSON text the kernel retains for this object.
   read: func() -> string;
 }
@@ -72,6 +74,7 @@ const MODULE: &str = r#"(module
     i32.const 512 call $cancel
     local.get $value local.get $len i32.const 24 call $update
     i32.const 16)
+  (func (export "example:polite/probe@1.0.0#late-result") (result i32) i32.const 16)
   (func (export "example:polite/probe@1.0.0#read") (result i32)
     i32.const 40 call $read i32.const 40))"#;
 
@@ -109,8 +112,13 @@ fn a_cancelled_call_reads_its_principal_cancels_again_and_keeps_the_state() {
     pool.run_until(probe.ready()).unwrap();
     // After its own cancellation the call still learns who called it, and its write is not
     // applied: the update answers with the value the kernel kept.
+    let error = call(&mut pool, &host, &probe, "alice", "late", json!(["7"])).unwrap_err();
     assert_eq!(
-        call(&mut pool, &host, &probe, "alice", "late", json!(["7"])).unwrap(),
+        (error.code, error.reason.as_str()),
+        (tembra::core::Code::Cancelled, "root")
+    );
+    assert_eq!(
+        call(&mut pool, &host, &probe, "alice", "late-result", json!([])).unwrap(),
         json!(["alice", "0"])
     );
     // No trap retired the Store: the revision serves the next call, and the state is unchanged.

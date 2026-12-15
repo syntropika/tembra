@@ -345,8 +345,9 @@ fn an_idle_producer_ends_only_at_the_terminal_timeout() {
             Ok(Err(error)) => (error, true),
             Ok(Ok(())) => panic!("{interpreted}: a timed-out producer closed cleanly"),
         };
-        assert!(
-            error.message.contains("timed out"),
+        assert_eq!(
+            (error.code, error.reason.as_str()),
+            (core::Code::Expired, "deadline"),
             "{interpreted}: {error:?}"
         );
         fixture.wait(|fixture| fixture.calls() == 0);

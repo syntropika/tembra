@@ -10,9 +10,10 @@ use serde_json::Value;
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
+    time::Instant,
 };
 use tembra::Result;
 
@@ -192,6 +193,21 @@ impl Engine {
     }
 }
 
+/// Decode a host-only envelope without re-encoding the guest's exact argument bytes.
+fn platform_callback(packet: String) -> Result<(String, Option<std::time::Instant>)> {
+    if !packet.starts_with("[\"tembra-callback\",") {
+        return Ok((packet, None));
+    }
+    let (_, milliseconds, packet): (String, f64, String) =
+        serde_json::from_str(&packet).map_err(failure)?;
+    let duration =
+        std::time::Duration::try_from_secs_f64(milliseconds / 1000.0).map_err(|error| {
+            tembra::Error::invalid(tembra::core::Reason::Deadline, error.to_string())
+        })?;
+    let deadline = crate::worker::callback_deadline(duration, None)?;
+    Ok((packet, Some(deadline)))
+}
+
 impl InterpreterPort {
     /// Queue pure guest-map cleanup after the kernel releases the environment's physical owners.
     pub fn release(&self, environment: u64) {
@@ -211,6 +227,18 @@ impl InterpreterPort {
     ) -> Result<Value> {
         self.session
             .blocking(Operation::Declare, packet.to_string(), host)
+    }
+
+    /// Execute a synchronous declaration received over the platform transport.
+    #[doc(hidden)]
+    pub fn declare_packet(
+        &self,
+        packet: String,
+        host: impl FnMut(&str, bool) -> Result<Value>,
+    ) -> Result<Value> {
+        let (packet, deadline) = platform_callback(packet)?;
+        self.session
+            .blocking_with_deadline(Operation::Declare, packet, deadline, host)
     }
 
     /// Split a platform exchange into a local owner ticket and a Send event receiver.
@@ -240,6 +268,7 @@ impl InterpreterPort {
         if self.ingress.is_none() {
             return Err(failure("this revision serves no incoming HTTP handler"));
         }
+        let (packet, deadline) = platform_callback(packet)?;
         #[derive(serde::Deserialize)]
         #[serde(tag = "kind", rename_all = "lowercase")]
         enum Control {
@@ -247,7 +276,7 @@ impl InterpreterPort {
         }
         serde_json::from_str::<Control>(&packet)
             .map_err(|_| failure("an incoming HTTP exchange needs an ingress control packet"))?;
-        let (events, port) = self.session.begin_ingress(packet, head)?;
+        let (events, port) = self.session.begin_ingress(packet, head, deadline)?;
         let (ticket, events) = self.exchange(events);
         Ok((ticket, events, port))
     }
@@ -258,23 +287,30 @@ impl InterpreterPort {
         packet: String,
         operation: Operation,
     ) -> Result<(PortTicket, PortEvents)> {
-        let events = self.session.begin(operation, packet)?;
+        let (packet, deadline) = platform_callback(packet)?;
+        let events =
+            self.session
+                .begin_with(operation, packet, crate::worker::Carrier::None, deadline)?;
         Ok(self.exchange(events))
     }
 
     /// Split one submitted exchange into its owner ticket and its event receiver.
     fn exchange(&self, events: async_channel::Receiver<Event>) -> (PortTicket, PortEvents) {
         let done = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::new(OnceLock::new());
         (
             PortTicket {
                 session: self.session.clone(),
                 events: events.clone(),
                 done: done.clone(),
+                cancelled: cancelled.clone(),
                 finished: false,
             },
             PortEvents {
                 events,
                 done,
+                cancelled,
+                deadline: self.session.scope().deadline(),
                 packet_bytes: self.packet_bytes,
                 scope: self.session.scope(),
                 refused: Arc::default(),
@@ -288,6 +324,7 @@ pub struct PortTicket {
     session: Session,
     events: async_channel::Receiver<Event>,
     done: Arc<AtomicBool>,
+    cancelled: Arc<OnceLock<Instant>>,
     finished: bool,
 }
 impl PortTicket {
@@ -299,6 +336,7 @@ impl PortTicket {
     /// callback.
     pub fn cancel(&self) {
         if !self.finished && !self.done.load(Ordering::Acquire) {
+            let _ = self.cancelled.set(Instant::now());
             self.session.scope().end_callback();
         }
     }
@@ -326,6 +364,8 @@ impl Drop for PortTicket {
 pub struct PortEvents {
     events: async_channel::Receiver<Event>,
     done: Arc<AtomicBool>,
+    cancelled: Arc<OnceLock<Instant>>,
+    deadline: Option<Instant>,
     packet_bytes: usize,
     /// The callback's epoch ends here, before the embedding awaits pending host requests.
     scope: crate::io::CallbackScope,
@@ -344,7 +384,11 @@ impl PortEvents {
     /// Forward an actual host request or physical completion to the embedding event loop.
     pub fn receive(&self) -> Result<PortEvent> {
         loop {
-            if let Some(event) = self.event(self.events.recv_blocking().map_err(failure)?) {
+            if let Some(event) = self.event(
+                self.events
+                    .recv_blocking()
+                    .map_err(|error| self.interruption().err().unwrap_or_else(|| failure(error)))?,
+            ) {
                 return Ok(event);
             }
         }
@@ -353,10 +397,34 @@ impl PortEvents {
     /// Await the next event without blocking an embedding runtime thread.
     pub async fn receive_async(&self) -> Result<PortEvent> {
         loop {
-            if let Some(event) = self.event(self.events.recv().await.map_err(failure)?) {
+            if let Some(event) = self.event(
+                self.events
+                    .recv()
+                    .await
+                    .map_err(|error| self.interruption().err().unwrap_or_else(|| failure(error)))?,
+            ) {
                 return Ok(event);
             }
         }
+    }
+
+    /// Classify cancellation and expiry by which occurred first.
+    fn interruption(&self) -> Result<()> {
+        let cancelled = self.cancelled.get();
+        if self
+            .deadline
+            .is_some_and(|at| Instant::now() >= at && cancelled.is_none_or(|&when| at <= when))
+        {
+            return Err(worker::callback_expired());
+        }
+        if cancelled.is_some() {
+            return Err(tembra::Error::new(
+                tembra::core::Code::Cancelled,
+                tembra::core::Reason::Call,
+                "the platform caller cancelled the callback",
+            ));
+        }
+        Ok(())
     }
 
     /// Mark physical completion before allowing the embedding owner to finish.
@@ -384,8 +452,10 @@ impl PortEvents {
                 self.done.store(true, Ordering::Release);
                 // A refusal the worker made keeps its code, and a callback that failed with the
                 // embedding's refusal answers it, as the native facade does.
-                let named = self.refused.lock().expect("refusals").answer(&result);
-                let result = result.map_err(|failed| named.unwrap_or_else(|| failed.error()));
+                let result = self.interruption().and_then(|()| {
+                    let named = self.refused.lock().map_err(failure)?.answer(&result);
+                    result.map_err(|failed| named.unwrap_or_else(|| failed.error()))
+                });
                 Some(PortEvent::Complete(result))
             }
             Event::Ingress(event) => Some(PortEvent::Ingress(event)),
@@ -426,13 +496,13 @@ pub struct PortReply {
 }
 impl PortReply {
     /// Publish to the original observer. A rejected delivery leaves ownership with the host.
-    pub fn complete(self, result: Result<String>) -> bool {
+    pub fn complete(self, mut result: Result<String>) -> bool {
         if let Err(error) = &result {
             let (request, refused) = &self.refused;
-            refused
-                .lock()
-                .expect("refusals")
-                .insert(*request, error.clone());
+            match refused.lock() {
+                Ok(mut refused) => refused.insert(*request, error.clone()),
+                Err(error) => result = Err(failure(error)),
+            }
         }
         self.reply
             .send(worker::encode_reply(result, self.limit, self.coded))

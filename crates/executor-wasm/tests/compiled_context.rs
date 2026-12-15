@@ -28,7 +28,9 @@ interface probe {
   whereami: func() -> tuple<list<string>, string>;
   cancelled: func() -> bool;
   /// Cancel the current call, then ask whether it is cancelled.
-  abort: func() -> bool;
+  abort: func();
+  /// Whether the guest observed cancellation before the cancelled call settled.
+  observed-cancel: func() -> bool;
   /// Log the message at level info.
   note: func(message: string);
 }
@@ -47,6 +49,7 @@ const MODULE: &str = r#"(module
   (import "tembra:guest/context@1.0.0" "log" (func $log (param i32 i32 i32 i32)))
   (memory (export "memory") 1)
   (global $outside (mut i32) (i32.const 0))
+  (global $observed (mut i32) (i32.const 0))
   (func $start call $available i32.eqz global.set $outside)
   (start $start)
   (global $heap (mut i32) (i32.const 1024))
@@ -68,8 +71,10 @@ const MODULE: &str = r#"(module
     i32.const 32 call $object i32.const 36)
   (func (export "example:aware/probe@1.0.0#cancelled") (result i32)
     i32.const 512 call $cancelled i32.const 513 i32.load8_u)
-  (func (export "example:aware/probe@1.0.0#abort") (result i32)
-    i32.const 512 call $cancel i32.const 512 call $cancelled i32.const 513 i32.load8_u)
+  (func (export "example:aware/probe@1.0.0#abort")
+    i32.const 512 call $cancel i32.const 512 call $cancelled i32.const 513 i32.load8_u global.set $observed)
+  (func (export "example:aware/probe@1.0.0#observed-cancel") (result i32)
+    global.get $observed)
   ;; Level 2 is `info`, the third case of the enum.
   (func (export "example:aware/probe@1.0.0#note") (param i32 i32)
     i32.const 2 local.get 0 local.get 1 i32.const 512 call $log))"#;
@@ -180,8 +185,23 @@ fn a_compiled_orb_reads_its_call_and_its_object_and_logs_through_the_kernel() {
         );
     }
     // The guest cancels its own call and observes the cancellation at once.
-    let aborted = call(&mut pool, &host, &probe, "alice", "abort", json!([]));
-    assert_eq!(aborted.unwrap(), true);
+    let aborted = call(&mut pool, &host, &probe, "alice", "abort", json!([])).unwrap_err();
+    assert_eq!(
+        (aborted.code, aborted.reason.as_str()),
+        (tembra::Code::Cancelled, "root")
+    );
+    assert_eq!(
+        call(
+            &mut pool,
+            &host,
+            &probe,
+            "alice",
+            "observed-cancel",
+            json!([])
+        )
+        .unwrap(),
+        true
+    );
     probe.release().unwrap();
     pool.run_until(host.close()).unwrap();
     assert!(host.errors().is_empty(), "{:?}", host.errors());

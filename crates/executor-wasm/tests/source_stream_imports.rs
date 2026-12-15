@@ -1392,7 +1392,11 @@ fn cancellation_and_timeout_close_the_producer() {
         let started = Instant::now();
         let error = fixture.read(4, 1024, QUIET, u64::MAX, CHUNKS).unwrap_err();
         assert!(started.elapsed() >= Duration::from_millis(1_400), "{mode}");
-        assert!(error.message.contains("wall time"), "{mode}: {error:?}");
+        assert_eq!(
+            (error.code, error.reason.as_str()),
+            (tembra::Code::Expired, "deadline"),
+            "{mode}: {error:?}"
+        );
         fixture.wait(|fixture| {
             fixture.native.closes.get() == 1
                 && fixture.native.ended.get() == 1

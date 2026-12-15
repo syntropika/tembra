@@ -435,9 +435,12 @@ fn compiled_clock_wait_cancellation_releases_the_callback() {
             let next = orb.call::<_, String>("ping", EMPTY);
             let errors = orb.host.errors();
             orb.close(&engine);
-            // A standard clock wait has a unit result; cooperative cancellation ends the wait,
-            // while authority revocation remains visible through the managed context above.
-            assert!(result.is_ok(), "{strategy}/{method}: {result:?}");
+            let error = result.unwrap_err();
+            assert_eq!(
+                (error.code, error.reason.as_str()),
+                (tembra::Code::Cancelled, "root"),
+                "{strategy}/{method}: {error}"
+            );
             assert!(
                 elapsed < Duration::from_secs(2),
                 "{strategy}/{method}: cancellation physically settled after {elapsed:?}; next callback: {next:?}"

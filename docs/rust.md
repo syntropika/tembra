@@ -472,14 +472,6 @@ The executor reports clean EOF only after the producing call succeeds; a trap af
 the last byte is still an error. `Host::close` waits for physical settlement even if the
 consumer abandons its result.
 
-Use `Context::with_deadline` to propagate an absolute monotonic deadline to a WASM call
-and its descendant calls. The executor uses `Limits::timeout_ms` when the context has
-no deadline. The default is 30 seconds. Use `Reference::ready_with_context` to wait for
-factory completion under the same deadline and cancellation. The native WASI HTTP
-transport uses the callback deadline for connection setup and a five-minute read idle
-limit by default. Configure the idle limit with `Engine::http_idle_timeout`. Shorter
-guest request options take precedence.
-
 Source methods return `writeChunks(chunks)` from `@syntropika/tembra-sdk`, an
 `AsyncIterable<number>`, or a `Uint8Array`. They use the existing bounded stream writer;
 bytes cross as binary chunks. Through the native Rust facade, source Orbs can also import
@@ -631,6 +623,21 @@ admission rules. This allows cleanup to account for every admitted observation c
 cancellation and host shutdown. Its `is_cancelled`, `check` and `cancelled().await`
 operations use the same signal mechanism as `ResourceSignal`. Checking a context still
 rejects expired invocation authority independently of cancellation observation.
+
+Use `Context::with_deadline` to derive an absolute monotonic deadline. A descendant
+inherits the earlier deadline, including an isolated callback's default deadline.
+`Context::deadline` reads it. When a callback has no deadline at Store admission, the
+executor applies `Limits::timeout_ms` (30 seconds by default). A deadline overrun
+answers `expired/deadline`. Explicit cancellation answers `cancelled` with its cause.
+The first of the two determines the result, even if the callback settles later.
+
+`Reference::ready_with_context` waits for shared factory completion under the same
+deadline and cancellation. The wait can end while the factory remains active.
+`Context::get` can acquire a reference while its factory is still loading.
+
+The native WASI HTTP transport connects within the callback deadline and defaults to
+a five-minute limit while awaiting response data. Configure the idle limit with
+`Engine::http_idle_timeout`. Shorter guest connection and read timeouts take precedence.
 
 `Declaration::task` starts a callback after scope activation. `TaskScope::signal`
 observes task cancellation; `TaskScope::root` issues a managed owner operation under

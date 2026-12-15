@@ -12,12 +12,21 @@ impl Host {
                 "invocation belongs to another root",
             ));
         }
+        let frame = invocation.as_ref().map_or(0, |call| call.context);
+        let deadline = self.kernel().context_deadline(root, frame)?;
+        let root_signal = self.context_signal(root);
+        let signal = invocation.as_ref().map_or_else(
+            || root_signal.clone(),
+            |call| self.call_signal(root, &root_signal, call.id),
+        );
         Ok(Context {
             host: self.clone(),
             root,
-            frame: invocation.as_ref().map_or(0, |call| call.context),
+            frame,
+            deadline,
             call: invocation,
-            signal: self.context_signal(root),
+            signal,
+            _root_signal: root_signal,
             owner: None,
         })
     }
@@ -79,13 +88,14 @@ impl Drop for RootGuard {
 #[derive(Clone)]
 pub struct Context {
     frame: core::Id,
+    deadline: Option<std::time::Instant>,
     pub(crate) host: Host,
     pub root: core::Id,
     call: Option<core::Invocation>,
-    /// The root's signal, which every context of the root holds: a signal of the root or of its
-    /// calls, first read once the kernel has forgotten the root, still finds whether it was
-    /// cancelled.
+    /// Keep the invocation or root cancellation and its first cause alive.
     signal: Cancellation,
+    /// Retain the root mirror while an entered call can outlive its caller.
+    _root_signal: Cancellation,
     /// The owner of the resource whose opener or closer runs with this context, which has no
     /// invocation: the Orb the record of a `log` is attributed to, and the object whose address
     /// `address` answers, for a resource of an object.
@@ -113,16 +123,15 @@ impl Context {
                 .derive_deadline(self.root, self.frame, self.issuer(), deadline)?;
         Ok(Self {
             frame,
+            deadline: Some(self.deadline.map_or(deadline, |at| at.min(deadline))),
             ..self.clone()
         })
     }
 
     /// Read the deadline propagated by the caller, if one was set.
     pub fn deadline(&self) -> Result<Option<std::time::Instant>> {
-        if let Some(call) = &self.call {
-            self.host.kernel().check_call(call.id)?;
-        }
-        self.host.kernel().context_deadline(self.root, self.frame)
+        self.check_lifetime()?;
+        Ok(self.deadline)
     }
 
     /// This context as a resource's opener or closer gets it: attributed to the resource's owner,
@@ -153,26 +162,19 @@ impl Context {
             value.into_value(),
         )?;
         Ok(Self {
-            host: self.host.clone(),
-            root: self.root,
-            call: self.call.clone(),
             frame,
-            signal: self.signal.clone(),
-            owner: self.owner.clone(),
+            ..self.clone()
         })
     }
 
     /// Retain the admitted isolated revision in this invocation's private execution ancestry.
     pub fn enter_execution(&self) -> Result<Self> {
+        self.check()?;
         let call = self.invocation()?;
         let frame = self.host.kernel().enter_execution(call.id, self.frame)?;
         Ok(Self {
-            host: self.host.clone(),
-            root: self.root,
-            call: self.call.clone(),
             frame,
-            signal: self.signal.clone(),
-            owner: self.owner.clone(),
+            ..self.clone()
         })
     }
 
@@ -191,22 +193,22 @@ impl Context {
 
     /// Reject an expired root, or a completed invocation or one its caller cancelled.
     pub fn check(&self) -> Result<()> {
-        if self.frame == 0 {
-            self.host.kernel().check_root(self.root)?;
-            if let Some(call) = &self.call {
-                self.host.kernel().check_call(call.id)?;
-            }
-            return Ok(());
-        }
-        if self
-            .deadline()?
-            .is_some_and(|at| at <= std::time::Instant::now())
+        let lifetime = self.check_lifetime();
+        if self.deadline.is_some()
+            && !lifetime
+                .as_ref()
+                .is_err_and(|error| error.code != core::Code::Cancelled)
         {
-            return Err(Error::new(
-                core::Code::Expired,
-                Reason::Deadline,
-                "the call deadline elapsed",
-            ));
+            self.signal.check_deadline(self.deadline)?;
+        }
+        lifetime
+    }
+
+    /// Check that the kernel still recognizes this context.
+    fn check_lifetime(&self) -> Result<()> {
+        self.host.kernel().check_root(self.root)?;
+        if let Some(call) = &self.call {
+            self.host.kernel().check_call(call.id)?;
         }
         Ok(())
     }
@@ -214,10 +216,8 @@ impl Context {
     /// End a logical wait when this context expires or is cancelled.
     pub(super) async fn wait<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
         self.check()?;
-        let signal = self.signal();
-        let deadline = self.deadline()?;
-        let expired = async move {
-            match deadline {
+        let expired = async {
+            match self.deadline {
                 Some(at) => {
                     futures_timer::Delay::new(
                         at.saturating_duration_since(std::time::Instant::now()),
@@ -228,15 +228,19 @@ impl Context {
             }
         };
         let result = futures::select_biased! {
-            () = signal.cancelled().fuse() => {
-                signal.check()?;
-                Err(Error::new(core::Code::Cancelled, Reason::Context, "the context ended"))
-            },
-            () = expired.fuse() => Err(Error::new(core::Code::Expired, Reason::Deadline, "the call deadline elapsed")),
-            result = std::pin::pin!(work.fuse()) => result,
+            () = self.signal.cancelled().fuse() => None,
+            () = expired.fuse() => None,
+            result = std::pin::pin!(work.fuse()) => Some(result),
         };
         self.check()?;
-        result
+        self.signal.check_deadline(self.deadline)?;
+        result.unwrap_or_else(|| {
+            Err(Error::new(
+                core::Code::Expired,
+                Reason::Deadline,
+                "the call deadline elapsed",
+            ))
+        })
     }
 
     /// Signal root cancellation without releasing physical ownership.
@@ -342,10 +346,7 @@ impl Context {
     /// invocation's signal also fires when its caller cancels that invocation (or one it
     /// descends from); that never cancels the root or sibling calls.
     pub fn signal(&self) -> Cancellation {
-        match &self.call {
-            Some(call) => self.host.call_signal(self.root, &self.signal, call.id),
-            None => self.signal.clone(),
-        }
+        self.signal.clone()
     }
 }
 
@@ -486,14 +487,11 @@ impl Context {
         options: crate::AcquisitionOptions,
     ) -> Result<Rc<Reference>> {
         self.check()?;
-        let reference = Rc::new(self.host.acquire(
-            service,
-            key,
-            &self.principal()?,
-            options,
-            None,
-            Some(self),
-        )?);
+        let reference =
+            Rc::new(
+                self.host
+                    .get_with_options(service, key, &self.principal()?, options)?,
+            );
         self.host
             .0
             .root_references
