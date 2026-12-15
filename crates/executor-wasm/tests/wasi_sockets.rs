@@ -393,19 +393,19 @@ fn saturated() -> (TcpListener, Vec<TcpStream>, SocketAddr) {
     (listener, fillers, address)
 }
 
-/// Cancel a call while its guest waits on a pending socket operation: the call settles at once
-/// with the caller's typed cancellation, and the Store serves the next call.
-fn cancel_pending(orb: &mut Orb, method: &'static str, args: Value) {
-    cancel_after(orb, method, args);
+/// Cancel a pending socket operation and verify the Store serves the next call.
+fn cancel_pending(orb: &mut Orb, method: &'static str, args: Value) -> tembra::Result<Value> {
+    let result = cancel_after(orb, method, args);
     assert_eq!(
         ok(orb.call("resolve", json!(["127.0.0.1"]))),
         json!(["127.0.0.1"]),
         "the Store keeps serving"
     );
+    result
 }
 
-/// Start a pending operation and verify that it physically settles with the caller's cause.
-fn cancel_after(orb: &mut Orb, method: &'static str, args: Value) {
+/// Start a pending operation and return its guest result after prompt physical settlement.
+fn cancel_after(orb: &mut Orb, method: &'static str, args: Value) -> tembra::Result<Value> {
     let (context, finish) = orb.start(method, args);
     orb.pool
         .run_until(futures_timer::Delay::new(Duration::from_millis(300)));
@@ -417,12 +417,7 @@ fn cancel_after(orb: &mut Orb, method: &'static str, args: Value) {
         settled < Duration::from_secs(2),
         "{method}: settled {settled:?}"
     );
-    let error = result.unwrap_err();
-    assert_eq!(
-        (error.code, error.reason.as_str()),
-        (tembra::Code::Cancelled, "root"),
-        "{method}"
-    );
+    result
 }
 
 /// A caller's cancellation releases a compiled call waiting on a pending TCP connect or UDP
@@ -448,11 +443,17 @@ fn compiled_socket_waits_end_with_their_cancelled_call() {
                 ..Default::default()
             },
         );
-        cancel_pending(&mut orb, "connect", json!([address.port()]));
-        cancel_pending(
-            &mut orb,
-            "udp-echo",
-            json!([silent.local_addr().unwrap().port(), "silence"]),
+        assert_eq!(
+            err(cancel_pending(&mut orb, "connect", json!([address.port()]))),
+            r#"connect: ErrorCode::Other(Some("call cancelled"))"#
+        );
+        assert_eq!(
+            err(cancel_pending(
+                &mut orb,
+                "udp-echo",
+                json!([silent.local_addr().unwrap().port(), "silence"]),
+            )),
+            r#"receive: ErrorCode::Other(Some("call cancelled"))"#
         );
         // A socket still retrying its SYN would connect once the queue drains.
         listener.set_nonblocking(true).unwrap();
@@ -525,7 +526,14 @@ fn compiled_socket_stream_reads_end_with_their_cancelled_call() {
                 ..Default::default()
             },
         );
-        cancel_after(&mut orb, "read-pending", json!([address.port()]));
+        assert_eq!(
+            ok(cancel_after(
+                &mut orb,
+                "read-pending",
+                json!([address.port()])
+            )),
+            "end"
+        );
         assert!(peer.join().unwrap(), "{name}: the read direction closed");
         assert_eq!(
             ok(orb.call("resolve", json!(["127.0.0.1"]))),
@@ -534,7 +542,10 @@ fn compiled_socket_stream_reads_end_with_their_cancelled_call() {
         );
 
         // Pending accept: the listener closes, so a later client is refused.
-        cancel_after(&mut orb, "accept-pending", json!([port]));
+        assert_eq!(
+            ok(cancel_after(&mut orb, "accept-pending", json!([port]))),
+            "end"
+        );
         assert!(
             TcpStream::connect_timeout(
                 &SocketAddr::from(([127, 0, 0, 1], port)),
@@ -580,7 +591,10 @@ fn compiled_retained_streams_survive_cancellation_and_close_physically() {
         ok(orb.call("retain-receive", json!([kept_address.port()])));
         let (mut kept_peer, _) = kept.accept().unwrap();
         // Another call is cancelled while the retained stream is untouched.
-        cancel_after(&mut orb, "read-pending", json!([idle.port()]));
+        assert_eq!(
+            ok(cancel_after(&mut orb, "read-pending", json!([idle.port()]))),
+            "end"
+        );
         assert!(peer.join().unwrap());
         kept_peer.write_all(b"kept").unwrap();
         assert_eq!(
@@ -666,11 +680,10 @@ fn compiled_blocked_sends_end_with_their_cancelled_call() {
             settled < Duration::from_secs(2),
             "{name}: settled {settled:?}"
         );
-        let error = result.unwrap_err();
-        assert_eq!(
-            (error.code, error.reason.as_str()),
-            (tembra::Code::Cancelled, "root"),
-            "{name}"
+        let value = ok(result);
+        assert!(
+            value.as_str().unwrap().starts_with("unsent "),
+            "{name}: {value}"
         );
         peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let mut drained = 0usize;
@@ -722,7 +735,10 @@ fn compiled_cancelled_reads_report_the_cancellation() {
         ok(orb.call("retain-receive", json!([address.port()])));
         let (mut peer, _) = listener.accept().unwrap();
         peer.write_all(b"abc").unwrap();
-        cancel_after(&mut orb, "read-retained", json!([100]));
+        assert_eq!(
+            ok(cancel_after(&mut orb, "read-retained", json!([100]))),
+            "abc"
+        );
         let completion = ok(orb.call("retained-completion", json!([false])));
         assert!(
             completion

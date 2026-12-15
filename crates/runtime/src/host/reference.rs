@@ -257,11 +257,11 @@ impl Reference {
                         .and_then(|payload| payload.for_call(&issuer))
                     {
                         Ok(prepared) => prepared,
-                        Err(error) => return (completion(&signal, deadline, rpc_request, Err(error)), None),
+                        Err(error) => return (completion(&signal, deadline, Err(error)), None),
                     };
                     let (head, physical) = match handle(environment, entered, arguments).await {
                         Ok(outcome) => outcome.into_parts(),
-                        Err(error) => return (completion(&signal, deadline, rpc_request, Err(error)), None),
+                        Err(error) => return (completion(&signal, deadline, Err(error)), None),
                     };
                     // The values the head issued become the object version's here, before the
                     // head is bound and decoded, and published. A refused head is dropped,
@@ -270,7 +270,7 @@ impl Reference {
                     // receiver pin below are never lost with it.
                     let head = head.map(|payload| payload.issued_by(&issuer));
                     let head = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        completion(&signal, deadline, rpc_request, head).and_then(|payload| {
+                        completion(&signal, deadline, head).and_then(|payload| {
                             payload.bind_streams(&origin)?;
                             decode(payload, &origin)
                         })
@@ -320,7 +320,7 @@ impl Reference {
                 )),
                 _ => Err(Error::invalid(Reason::NativeMethod, method_name)),
             };
-            (completion(&signal, deadline, rpc_request, result), None)
+            (completion(&signal, deadline, result), None)
         })?;
         let result = async move {
             let result = receive.await.map_err(|_| {
@@ -368,19 +368,19 @@ impl Reference {
     }
 }
 
-/// Enforce the deadline and preserve cancellation of a remote request at settlement.
+/// Preserve a confirmed value and classify an interrupted callback by its first cause.
 fn completion<T>(
     signal: &Cancellation,
     deadline: Option<std::time::Instant>,
-    rpc_request: bool,
     result: Result<T>,
 ) -> Result<T> {
-    if rpc_request || deadline.is_some_and(|at| at <= monotonic_now()) {
-        signal.check_deadline(deadline)?;
-    }
-    // A native provider can cooperate with cancellation while its deadline is still open.
-    // The isolated executor classifies its own callback result before returning it here.
-    result
+    result.or_else(|error| {
+        // The executor owns its default deadline and already classified that expiry.
+        if deadline.is_some() || error.code != core::Code::Expired {
+            signal.check_deadline(deadline)?;
+        }
+        Err(error)
+    })
 }
 
 /// A dependency call as its caller issued it: the caller may cancel exactly this invocation,
@@ -500,7 +500,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_native_callback_settling_after_cancellation_and_deadline_reports_the_first_cause() {
+    fn a_native_callback_preserves_returned_values_and_orders_interruptions() {
         use crate::{Code, Service};
         use futures::channel::oneshot;
         use futures::executor::LocalPool;
@@ -518,7 +518,9 @@ mod tests {
         let _reset = ResetClock;
         let start = Instant::now();
 
-        for cancel_first in [true, false] {
+        for (cancel_first, completed) in
+            [(true, false), (false, false), (true, true), (false, true)]
+        {
             TEST_CLOCK.set(Some(start));
             let (entered, started) = oneshot::channel();
             let (finish, settling) = oneshot::channel();
@@ -531,7 +533,11 @@ mod tests {
                     entered.take().unwrap().send(()).unwrap();
                     async move {
                         settling.await.unwrap();
-                        Ok(42_u32)
+                        if completed {
+                            Ok(42_u32)
+                        } else {
+                            Err(Error::invalid("callback", "callback stopped"))
+                        }
                     }
                 }),
             )])
@@ -558,6 +564,10 @@ mod tests {
                     };
                     let (result, ()) =
                         futures::join!(reference.call::<_, u32>(&context, "finish", ()), settle);
+                    if completed {
+                        assert_eq!(result?, 42);
+                        return reference.release();
+                    }
                     let error = result.unwrap_err();
                     let expected = if cancel_first {
                         (Code::Cancelled, "root")

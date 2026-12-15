@@ -224,7 +224,7 @@ fn cancellation_bypasses_a_full_callback_event_queue_and_settles() {
             ended.await;
             command
                 .events
-                .send(Event::Done(Ok("null".into())))
+                .send(Event::Done(Err("callback stopped".into())))
                 .await
                 .unwrap();
             while commands.recv().is_ok() {}
@@ -268,6 +268,71 @@ fn cancellation_bypasses_a_full_callback_event_queue_and_settles() {
     drop(session);
     pool.run_until(host.close()).unwrap();
     assert_eq!(engine.instances(), 0);
+}
+
+#[test]
+fn dispatch_preserves_a_confirmed_value_after_cancellation() {
+    let engine = Engine::new(Limits::default()).unwrap();
+    let io = crate::io::SourceIo::new(
+        &engine.providers,
+        &[],
+        &crate::Grants::default(),
+        &crate::Cli::default(),
+    )
+    .unwrap();
+    let session = Session::spawn(
+        &engine,
+        "confirmed".into(),
+        io,
+        |commands, _, _| async move {
+            let command = commands.recv().unwrap();
+            let (reply, received) = oneshot::channel();
+            command
+                .events
+                .send(Event::Host {
+                    id: request_id(),
+                    packet: String::new(),
+                    asynchronous: false,
+                    coded: false,
+                    reply,
+                })
+                .await
+                .unwrap();
+            let value = received.await.unwrap().unwrap();
+            command.events.send(Event::Done(Ok(value))).await.unwrap();
+            while commands.recv().is_ok() {}
+            Vec::new()
+        },
+    )
+    .unwrap();
+    let mut pool = LocalPool::new();
+    let host = Host::new(pool.spawner());
+    let called = session.clone();
+    let result = pool
+        .run_until(host.root("caller", move |context| {
+            async move {
+                let signal = context.signal();
+                let permit = called.admit(Some(&signal), None).await?;
+                called
+                    .dispatch(
+                        permit,
+                        Operation::Start,
+                        Some(&signal),
+                        Value::Null,
+                        Carrier::None,
+                        async |_, _, _| {
+                            context.cancel()?;
+                            Ok(Reply::from(Value::Bool(signal.is_cancelled())))
+                        },
+                    )
+                    .await
+            }
+            .boxed_local()
+        }))
+        .unwrap();
+    assert_eq!(result, Value::Bool(true));
+    drop(session);
+    pool.run_until(host.close()).unwrap();
 }
 
 #[test]

@@ -112,10 +112,9 @@ fn a_cancelled_call_reads_its_principal_cancels_again_and_keeps_the_state() {
     pool.run_until(probe.ready()).unwrap();
     // After its own cancellation the call still learns who called it, and its write is not
     // applied: the update answers with the value the kernel kept.
-    let error = call(&mut pool, &host, &probe, "alice", "late", json!(["7"])).unwrap_err();
     assert_eq!(
-        (error.code, error.reason.as_str()),
-        (tembra::core::Code::Cancelled, "root")
+        call(&mut pool, &host, &probe, "alice", "late", json!(["7"])).unwrap(),
+        json!(["alice", "0"])
     );
     assert_eq!(
         call(&mut pool, &host, &probe, "alice", "late-result", json!([])).unwrap(),

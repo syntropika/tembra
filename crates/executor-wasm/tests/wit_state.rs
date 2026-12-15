@@ -132,24 +132,16 @@ fn native_and_compiled_wit_state_keep_exact_values_for_the_same_operations() {
                 other_expected
             );
         }
-        let compiled_answer = call_result(&mut pool, &host, &compiled, method, arguments);
+        let compiled_answer = call_result(&mut pool, &host, &compiled, method, arguments)
+            .unwrap_or_else(|error| panic!("{method}: {error}"));
+        assert_eq!(compiled_answer, native_answer, "{method}");
         if matches!(method, "cancel" | "cancel-refused") {
             assert_eq!(
-                native_answer,
+                compiled_answer,
                 json!({"tag":"err", "val":"the call was cancelled"})
             );
-            let error = compiled_answer.unwrap_err();
-            assert_eq!(
-                (error.code, error.reason.as_str()),
-                (tembra::Code::Cancelled, "root")
-            );
-        } else {
-            let compiled_answer =
-                compiled_answer.unwrap_or_else(|error| panic!("{method}: {error}"));
-            assert_eq!(compiled_answer, native_answer, "{method}");
-            if method == "cancel-calls" {
-                assert_eq!(compiled_answer, json!(0));
-            }
+        } else if method == "cancel-calls" {
+            assert_eq!(compiled_answer, json!(0));
         }
         assert_eq!(
             compiled_state.value().unwrap().0,

@@ -504,10 +504,17 @@ impl PortEvents {
                 self.done.store(true, Ordering::Release);
                 // A refusal the worker made keeps its code, and a callback that failed with the
                 // embedding's refusal answers it, as the native facade does.
-                let result = self.interruption().and_then(|()| {
-                    let named = self.refused.lock().map_err(failure)?.answer(&result);
-                    result.map_err(|failed| named.unwrap_or_else(|| failed.error()))
-                });
+                let result = match result {
+                    Ok(value) => Ok(value),
+                    failure_result => self.interruption().and_then(|()| {
+                        let named = self
+                            .refused
+                            .lock()
+                            .map_err(failure)?
+                            .answer(&failure_result);
+                        failure_result.map_err(|failed| named.unwrap_or_else(|| failed.error()))
+                    }),
+                };
                 Some(PortEvent::Complete(result))
             }
             Event::Ingress(event) => Some(PortEvent::Ingress(event)),

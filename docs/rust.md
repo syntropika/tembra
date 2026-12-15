@@ -627,9 +627,10 @@ rejects expired invocation authority independently of cancellation observation.
 Use `Context::with_deadline` to derive an absolute monotonic deadline. A descendant
 inherits the earlier deadline, including an isolated callback's default deadline.
 `Context::deadline` reads it. When a callback has no deadline at Store admission, the
-executor applies `Limits::timeout_ms` (30 seconds by default). A deadline overrun
-answers `expired/deadline`. Explicit cancellation answers `cancelled` with its cause.
-The first of the two determines the result, even if the callback settles later.
+executor applies `Limits::timeout_ms` (30 seconds by default). The runtime preserves
+a confirmed callback value through settlement. When an interrupted callback ends
+without a value, the first interruption determines its error. Expiry reports
+`expired/deadline`. Explicit cancellation reports `cancelled` with its cause.
 
 `Reference::ready_with_context` waits for shared factory completion under the same
 deadline and cancellation. The wait can end while the factory remains active.

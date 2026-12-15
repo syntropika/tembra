@@ -307,14 +307,6 @@ impl Inner {
         if self.closed.get() {
             return Err(Error::new(Code::Cancelled, "request", "delivery cancelled"));
         }
-        if let Some(error) = self
-            .requests
-            .borrow()
-            .get(&id)
-            .and_then(|request| request.stopped())
-        {
-            return Err(error);
-        }
         self.deliver(id, &profile, slot, delivered)
     }
 }

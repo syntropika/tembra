@@ -118,7 +118,7 @@ fn queued_and_entered_requests_preserve_the_first_cause() {
                     observed.set(true);
                     async move {
                         settling.await.unwrap();
-                        Ok(42)
+                        Err::<u32, _>(Error::invalid("callback", "callback stopped"))
                     }
                 }),
             )])

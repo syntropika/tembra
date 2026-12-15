@@ -18,10 +18,10 @@ the `performance.now()` clock. Read the effective deadline with `deadline()`.
 Descendants inherit it and can shorten it. An isolated callback without an inherited
 deadline receives its host's configured fallback at admission (30 seconds by default).
 
-The first of cancellation and expiry determines the call's typed result.
-Expiry reports `expired/deadline`. A native provider that finishes after the deadline
-reports expiry at settlement. Native providers can handle cancellation cooperatively
-and settle normally before their deadline. Physical work remains owned by the runtime after a caller stops waiting.
+The Rust runtime preserves a confirmed callback value. When an interrupted callback
+ends without a value, the first of cancellation and expiry determines its error.
+Expiry reports `expired/deadline`. The runtime owns physical work after a caller stops
+waiting.
 
 Use `reference.ready_with_context(&ctx)` in Rust or `readyWithContext(reference, ctx)`
 in TypeScript to observe shared activation under the caller's authority. Each wait

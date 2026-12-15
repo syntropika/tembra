@@ -185,10 +185,9 @@ fn a_compiled_orb_reads_its_call_and_its_object_and_logs_through_the_kernel() {
         );
     }
     // The guest cancels its own call and observes the cancellation at once.
-    let aborted = call(&mut pool, &host, &probe, "alice", "abort", json!([])).unwrap_err();
     assert_eq!(
-        (aborted.code, aborted.reason.as_str()),
-        (tembra::Code::Cancelled, "root")
+        call(&mut pool, &host, &probe, "alice", "abort", json!([])).unwrap(),
+        Value::Null
     );
     assert_eq!(
         call(

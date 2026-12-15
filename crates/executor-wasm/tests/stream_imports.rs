@@ -346,12 +346,7 @@ fn cancelling_the_root_ends_the_import_and_both_orbs_settle() {
         }));
         // The root's cancellation cancels the delivered end and revokes the consumer callback's
         // epoch; either ends its pump, so the guest's read sees the writer dropped without data.
-        let error = outcome.unwrap().unwrap_err();
-        assert_eq!(
-            (error.code, error.reason.as_str()),
-            (core::Code::Cancelled, "root"),
-            "{interpreted}"
-        );
+        assert_eq!(outcome.unwrap().unwrap(), (0, 0), "{interpreted}");
 
         assert!(started.elapsed() < Duration::from_secs(5), "{interpreted}");
         pair.settled();

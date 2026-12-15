@@ -118,7 +118,7 @@ fn callback_cause(
     }
 }
 
-/// Report a revoked callback even when its worker returns a successful result.
+/// Report cancellation during callback admission.
 fn callback_cancelled() -> tembra::Error {
     tembra::Error::new(
         tembra::core::Code::Cancelled,
@@ -1054,6 +1054,11 @@ impl Session {
                 // events exist only on platform ingress exchanges.
                 Event::Ingress(_) => {}
                 Event::Done(result) => {
+                    let interruption = if result.is_err() {
+                        cause.or_else(|| callback_cause(cancellation, deadline()))
+                    } else {
+                        None
+                    };
                     // End this callback's epoch before waiting, so abandoned requests settle now;
                     // their completion is still awaited. A stopped Store only signals them.
                     self.0.io.scope().end_callback();
@@ -1063,8 +1068,7 @@ impl Session {
                     while pending.next().await.is_some() {}
                     let cleanup = self.finish_cleanups(&host).await;
                     guard.completed = true;
-                    if let Some(error) = cause.or_else(|| callback_cause(cancellation, deadline()))
-                    {
+                    if let Some(error) = interruption {
                         return Err(error);
                     }
                     if let Some(error) = refused.borrow_mut().answer(&result) {

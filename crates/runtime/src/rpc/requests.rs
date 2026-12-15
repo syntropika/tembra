@@ -73,11 +73,6 @@ impl Stopped {
 }
 
 impl RequestState {
-    /// Report a recorded interruption at delivery without rechecking the deadline.
-    pub(super) fn stopped(&self) -> Option<Error> {
-        self.stopped.map(Stopped::error)
-    }
-
     /// Find a recorded interruption or an elapsed wire deadline.
     fn cause(&self) -> Option<Stopped> {
         self.stopped.or_else(|| {
