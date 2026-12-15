@@ -1,7 +1,7 @@
 // The typed `HttpProvider` transport behind browser `wasi:http`: a raw provider receives the
 // exact guest upload as a pull stream and returns raw fields, a body stream and trailers. These
 // tests drive it with raw guest packets and local deterministic providers only.
-import { expect, spyOn, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { WRITE_CLOSED } from "../src/interpreter/standard-codec.ts";
 import {
   type HttpField,
@@ -10,7 +10,6 @@ import {
   type HttpProviderRequest,
   type HttpProviderResponse,
 } from "../src/interpreter/http-provider.ts";
-import { holdHttpPhaseTimer } from "./http-phase-timer.ts";
 import {
   decoder,
   deferred,
@@ -25,14 +24,14 @@ import {
 } from "./standard-guest.ts";
 
 /** A provider whose requests the test observes and answers by hand. */
-function manual(sent = (request: HttpProviderRequest) => request.sent()) {
+function manual() {
   const requests: HttpProviderRequest[] = [];
   const answers: ((response: HttpProviderResponse | Promise<never>) => void)[] = [];
   const provider: HttpProvider = {
     reportsRequestSent: true,
     send(request) {
       requests.push(request);
-      sent(request);
+      request.sent();
       return new Promise((resolve) => answers.push(resolve));
     },
   };
@@ -56,60 +55,6 @@ function source(ack: Promise<void> = Promise.resolve()) {
 }
 
 const field = (name: string, ...bytes: number[]): HttpField => [name, Uint8Array.from(bytes)];
-
-test.each([9, 41])("first byte at %i ms with a late first pull", async (at) => {
-  let expire!: () => void;
-  const { provider, answers } = manual((request) => {
-    expire = holdHttpPhaseTimer(request);
-  });
-  const { host, guest } = standard(provider);
-  const signal = new AbortController().signal;
-  const body = source();
-  let now = 0;
-  const clock = spyOn(performance, "now").mockImplementation(() => now);
-  try {
-    const options = guest.sync("request-options", "constructor");
-    guest.sync("request-options", "setFirstByteTimeout", options, 10_000_000n);
-    const sending = guest.send(guest.request("/", { options }).request, signal);
-    await tick();
-    now = 8;
-    answers[0]!({ status: 200, fields: [], body: body.body });
-    const response = await sending;
-    expect(response.tag).toBe("ok");
-    const [stream, trailers] = guest.sync(
-      "response",
-      "consumeBody",
-      response.val,
-      guest.futureNew(RES),
-    );
-    if (at === 9) {
-      now = at;
-      body.controller.enqueue(Uint8Array.of(42));
-      body.controller.close();
-      await tick();
-    }
-    now = 40;
-    if (at === 41) {
-      expire();
-      now = at;
-      body.controller.enqueue(Uint8Array.of(42));
-      expect(await guest.streamRead(stream, signal)).toBeUndefined();
-      expect(await guest.futureRead(trailers, OUT_TRAILERS)).toEqual({
-        tag: "err",
-        val: { tag: "connection-read-timeout" },
-      });
-    } else {
-      expect(await guest.streamRead(stream, signal)).toEqual(Uint8Array.of(42));
-      expect(await guest.streamRead(stream, signal)).toBeUndefined();
-      expect(await guest.futureRead(trailers, OUT_TRAILERS)).toEqual({
-        tag: "ok",
-      });
-    }
-  } finally {
-    clock.mockRestore();
-    await retire(host);
-  }
-});
 
 test("duplex: the provider pulls request chunks and the guest reads the response before upload EOF", async () => {
   const { provider, requests, answers } = manual();

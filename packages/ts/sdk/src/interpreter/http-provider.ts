@@ -67,8 +67,7 @@ export interface HttpProviderResponse {
   readonly status: number;
   readonly fields: readonly HttpField[];
   /**
-   * The response contents, or `null` for none. Empty chunks are allowed. The host can buffer
-   * the first frame for the guest. It reads subsequent chunks
+   * The response contents, or `null` for none. Empty chunks are allowed. The host pulls chunks
    * as the guest reads, enforces a declared `Content-Length` (except for `HEAD`, 1xx, 204 and
    * 304), and cancels it once when it releases the response early. The cancel promise acknowledges
    * physical settlement.

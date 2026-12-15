@@ -432,34 +432,24 @@ fn compiled_sends_are_cancelled_with_their_call() {
     }
 }
 
-/// A kept response's first-byte phase expires while the worker is between commands.
+/// A pending body read reports its timeout through the WASI trailers.
 #[test]
 #[ignore = "requires TEMBRA_WASM_HTTP_CLIENT"]
-fn compiled_retained_response_expires_between_calls() {
+fn compiled_stalled_body_reports_read_timeout_in_trailers() {
     if component().is_none() {
         return;
     }
     for engine in engines() {
-        let engine = engine
-            .http_idle_timeout(Duration::from_millis(200))
-            .unwrap();
-        let (sent, observed) = mpsc::channel();
-        let (address, closed) = peer(move |socket| {
+        let engine = engine.http_idle_timeout(Duration::from_secs(1)).unwrap();
+        let (address, closed) = peer(|socket| {
             request(socket);
-            let started = Instant::now();
             socket
                 .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
                 .unwrap();
-            thread::sleep(Duration::from_millis(404).saturating_sub(started.elapsed()));
-            // The host may have closed the connection by the time the peer writes.
-            let _ = socket.write_all(b"4\r\nlate\r\n0\r\n\r\n");
-            sent.send(started).unwrap();
         });
         with_fetcher(&engine, install(&[format!("http://{address}")]), |call| {
-            let kept = call("keep", json!(["http", address.to_string(), "/late"]));
+            let kept = call("keep", json!(["http", address.to_string(), "/stalled"]));
             assert_eq!(kept, json!({"tag": "ok", "val": 200}));
-            let started = observed.recv_timeout(Duration::from_secs(5)).unwrap();
-            thread::sleep(Duration::from_millis(454).saturating_sub(started.elapsed()));
             assert_eq!(
                 call("close-kept", json!([])),
                 json!({"tag": "err", "val": "connection-read-timeout"})

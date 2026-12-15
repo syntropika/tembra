@@ -6,12 +6,7 @@ import { Errors } from "../src/errors.ts";
 import { Gate } from "../src/interpreter/gate.ts";
 import { fetchHttpProvider } from "../src/interpreter/fetch-http-provider.ts";
 import { HttpProviderError, type HttpProviderRequest } from "../src/interpreter/http-provider.ts";
-import {
-  HttpBodyReader,
-  httpReadBudget,
-  ReadDeadline,
-  httpSend,
-} from "../src/interpreter/http-timeouts.ts";
+import { HttpBodyReader, httpReadBudget, httpSend } from "../src/interpreter/http-timeouts.ts";
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS } from "../src/runtime/deadlines.ts";
 
 const httpRequest: Omit<HttpProviderRequest, "sent"> = {
@@ -92,7 +87,7 @@ test("Fetch refuses a first-byte budget and can prepare an upload for 40 ms with
         expect(pulls).toBe(0);
         expect(fetches).toBe(0);
       } else {
-        expect((await pending).head.status).toBe(200);
+        expect((await pending).status).toBe(200);
       }
     }
     expect(pulls).toBe(1);
@@ -183,7 +178,7 @@ test("HTTP read timeout uses the configurable idle budget or the shorter guest t
   const budget = httpReadBudget(15, 2_000_000n);
   expect(budget).toBe(2);
   const timing = controlHttpTimer(budget);
-  const reader = new HttpBodyReader(new ReadableStream({}), httpRequest.signal, undefined, budget);
+  const reader = new HttpBodyReader(new ReadableStream({}), httpRequest.signal, budget, 15);
   try {
     const pending = reader.read();
     const expire = await timing.timer;
@@ -198,53 +193,30 @@ test("HTTP read timeout uses the configurable idle budget or the shorter guest t
   }
 });
 
-test("HTTP holds the first observed byte or expiry until the guest pulls", async () => {
-  for (const expiresFirst of [false, true]) {
-    const timing = controlHttpTimer(10);
-    let source!: ReadableStreamDefaultController<Uint8Array>;
-    let pulls = 0;
-    const body = new ReadableStream<Uint8Array>(
-      {
-        start(controller) {
-          source = controller;
-        },
-        pull() {
-          pulls++;
-        },
+test("HTTP pulls the first response byte only on guest demand", async () => {
+  let pulls = 0;
+  const byte = Uint8Array.of(42);
+  const body = new ReadableStream<Uint8Array>(
+    {
+      pull(source) {
+        pulls++;
+        source.enqueue(byte);
       },
-      { highWaterMark: 0 },
-    );
-    const deadline = new ReadDeadline(10);
-    timing.clock.mockReturnValue(8);
-    const reader = new HttpBodyReader(body, httpRequest.signal, deadline, 10);
-    try {
-      const expire = await timing.timer;
-      expect(pulls).toBe(1);
-      const byte = Uint8Array.of(42);
-      if (expiresFirst) {
-        timing.clock.mockReturnValue(10);
-        expire();
-      }
-      source.enqueue(byte);
-      // The clock passes the deadline before the read continuation gets a turn.
-      timing.clock.mockReturnValue(40);
-      await Promise.resolve();
-      if (expiresFirst) {
-        await expect(reader.read()).rejects.toMatchObject({
-          code: { tag: "connection-read-timeout" },
-        });
-      } else {
-        expect(pulls).toBe(1);
-        await expect(reader.read()).resolves.toEqual({ done: false, value: byte });
-      }
-    } finally {
-      await reader.cancel();
-      timing.restore();
-    }
+    },
+    { highWaterMark: 0 },
+  );
+  const reader = new HttpBodyReader(body, httpRequest.signal, 0, 0);
+  try {
+    await Promise.resolve();
+    expect(pulls).toBe(0);
+    await expect(reader.read()).resolves.toEqual({ done: false, value: byte });
+    expect(pulls).toBe(1);
+  } finally {
+    await reader.cancel();
   }
 });
 
-test("empty HTTP read-ahead yields to cancellation before making another provider read", async () => {
+test("an empty pending HTTP read yields to cancellation before making another provider read", async () => {
   const controller = new AbortController();
   const stopped = new Error("cancelled");
   let reads = 0;
@@ -263,17 +235,13 @@ test("empty HTTP read-ahead yields to cancellation before making another provide
       { highWaterMark: 0 },
     ),
     controller.signal,
-    new ReadDeadline(100),
+    100,
     100,
   );
   try {
-    await new Promise<void>((resolve) =>
-      setTimeout(() => {
-        controller.abort(stopped);
-        resolve();
-      }, 0),
-    );
-    await expect(reader.read()).rejects.toBe(stopped);
+    const read = reader.read();
+    setTimeout(() => controller.abort(stopped), 0);
+    await expect(read).rejects.toBe(stopped);
     expect(reads).toBe(1);
   } finally {
     await reader.cancel();

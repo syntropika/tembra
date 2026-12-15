@@ -10,7 +10,7 @@
  * requests and responses use the same resources through the private `ingress` bridge.
  */
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS } from "../../runtime/deadlines.ts";
-import { HttpBodyReader, httpReadBudget, type ReadDeadline, httpSend } from "../http-timeouts.ts";
+import { HttpBodyReader, httpReadBudget, httpSend } from "../http-timeouts.ts";
 import type { HttpClient } from "../standard-http.ts";
 export type { HttpClient } from "../standard-http.ts";
 import type { ErrorCode } from "wasi:http/types@0.3.0";
@@ -526,16 +526,15 @@ export function httpImports(
     const signal = host.signal();
     if (signal.aborted) return fail(internal("request was cancelled"));
     let response: HttpProviderResponse;
-    let firstByte: ReadDeadline | undefined;
     try {
-      ({ head: response, firstByte } = await httpSend(
+      response = await httpSend(
         provider,
         outgoing,
         signal,
         idle,
         (send) => host.physical(send),
         discard,
-      ));
+      );
     } catch (error) {
       if (signal.aborted) {
         // The caller observes cancellation separately. Let the guest finish this standard
@@ -563,12 +562,13 @@ export function httpImports(
         reader = new HttpBodyReader(
           response.body,
           exchange.signal,
-          firstByte,
+          httpReadBudget(
+            idle,
+            provider.reportsRequestSent ? timeouts.firstByte : timeouts.betweenBytes,
+          ),
           httpReadBudget(idle, timeouts.betweenBytes),
         );
-      else firstByte?.stop();
     } catch (error) {
-      firstByte?.stop();
       discard(response);
       return fail(errorCode(error));
     }

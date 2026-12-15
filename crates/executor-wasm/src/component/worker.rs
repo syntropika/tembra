@@ -61,7 +61,7 @@ use std::{
     sync::{Arc, Mutex, mpsc},
 };
 use tembra_contracts::guest;
-use tokio::sync::{mpsc::UnboundedReceiver, oneshot};
+use tokio::sync::oneshot;
 use wasmtime::{
     Store, StoreLimits, StoreLimitsBuilder,
     component::{
@@ -585,7 +585,7 @@ pub(crate) async fn run(
     // The session's callback epochs, quarantine cause and diagnostics travel with its command
     // queue.
     (commands, scope, poison, diagnostics): (
-        UnboundedReceiver<Command>,
+        mpsc::Receiver<Command>,
         crate::io::CallbackScope,
         Arc<Mutex<Option<String>>>,
         crate::worker::diagnostics::Diagnostics,
@@ -617,8 +617,8 @@ async fn live(
         Layout,
     ),
     ready: mpsc::Sender<std::result::Result<(), String>>,
-    (mut commands, scope, poison): (
-        UnboundedReceiver<Command>,
+    (commands, scope, poison): (
+        mpsc::Receiver<Command>,
         crate::io::CallbackScope,
         Arc<Mutex<Option<String>>>,
     ),
@@ -650,7 +650,7 @@ async fn live(
     };
     let _ = ready.send(Ok(()));
     let mut environments = Environments::default();
-    while let Some(mut command) = commands.recv().await {
+    while let Ok(mut command) = commands.recv() {
         let ingress = command.ingress.as_ref().map(|call| call.exchange.clone());
         let packet = match serde_json::from_str::<Packet>(&command.packet) {
             Ok(packet) => packet,

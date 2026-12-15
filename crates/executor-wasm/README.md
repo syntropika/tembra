@@ -464,29 +464,25 @@ other platform rules. The Fetch adapter buffers uploads up to 8 MiB, combines du
 response fields, and normalizes the URL path. It exposes no response trailers.
 Every browser provider rejects an explicit `connect-timeout` with WASI
 `configuration-error` before sending. A provider with `reportsRequestSent` calls
-`request.sent()` after handing the upload to the transport. This starts the first-byte
-window. Providers without this capability, including Fetch, reject an explicit
-`first-byte-timeout` before sending. Their initial body-read window starts with
-the guest's first pending read. A custom provider also receives the validated raw
-`pathWithQuery`. Fetch redirects are refused. Raw TCP has a separate optional
+`request.sent()` after handing the upload to the transport. This starts the budget
+for waiting on the response head. Providers without this capability, including Fetch,
+reject an explicit `first-byte-timeout` before sending. A custom provider also receives
+the validated raw `pathWithQuery`. Fetch redirects are refused. Raw TCP has a separate optional
 socket-provider interface and no ambient browser implementation.
 
 Native HTTP connects within its callback's deadline or a shorter guest
 `connect-timeout`. After the RPC header is published, a producer's requests follow
 the stream lifetime and their own request options. The Rust host sets the maximum
 response idle time with `Engine::http_idle_timeout`. It defaults to five minutes.
-Shorter guest `first-byte-timeout` and `between-bytes-timeout` options take precedence
-for their phases. The first-byte window covers the response head and first body frame
-from send on routes that observe it.
-
-During the first-byte window, the transport reads one frame ahead of guest demand.
-The first observed frame, EOF, transport error or expiry wins. An accepted frame
-stays available for a later guest pull. Empty chunks do not complete a read
-or renew its deadline. The transport yields between empty reads so cancellation
-can run. After the first frame, each pending guest read gets its own between-bytes
-window. A stalled read returns `connection-read-timeout`. A steady SSE stream remains
-subject to its enclosing callback or stream lifetime. WASI HTTP bodies use the
-standard bindings.
+Read deadlines measure how long the guest waits for data. The response head and
+the first pending body read each use the shorter of the host idle limit and the
+guest's `first-byte-timeout`, where supported. Later pending reads use the shorter
+of the idle limit and `between-bytes-timeout`. Providers without a send
+notification use that budget starting with the first body read. A read accepts
+data already buffered when the guest asks for it. Empty chunks leave a read pending
+under its original budget. A stalled body read reports `connection-read-timeout`
+through the WASI trailers. A steady SSE stream remains subject to its enclosing
+callback or stream lifetime.
 
 A blocked JavaScript event loop delays both provider continuations and timers.
 The SDK classifies the outcome by observation order, including provider rejections.

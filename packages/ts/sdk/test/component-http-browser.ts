@@ -11,7 +11,6 @@ import type {
   HttpProvider,
   HttpProviderRequest,
 } from "../src/interpreter/http-provider.ts";
-import { holdHttpPhaseTimer } from "./http-phase-timer.ts";
 
 const ORIGIN = "https://compiled.example.test";
 const FETCHER = "http-client::example:fetch/fetcher@1.0.0";
@@ -584,15 +583,13 @@ export async function verifyCompiledHttpFirstByte(
   let now = performance.now();
   let sends = 0;
   let firstChunk!: ReadableStreamDefaultController<Uint8Array>;
-  let expire!: () => void;
   const provider: HttpProvider = {
     reportsRequestSent: true,
     async send(request) {
       sends++;
       if (request.pathWithQuery === "/missing-sent") return response("invalid");
-      if (request.pathWithQuery.endsWith("-first-byte")) {
-        expire = holdHttpPhaseTimer(request);
-        now += 8;
+      if (request.pathWithQuery === "/retained") {
+        request.sent();
         return {
           status: 200,
           fields: [],
@@ -629,33 +626,14 @@ export async function verifyCompiledHttpFirstByte(
       equal(result.trailers, { tag: "ok", val: [] }, "response completed");
       error(await client.exchange(spec("/missing-sent")), "InternalError");
       equal(
-        ok(
-          await client.keep("https", "compiled.example.test", "/queued-first-byte"),
-          "timely head",
-        ),
+        ok(await client.keep("https", "compiled.example.test", "/retained"), "timely head"),
         200,
-        "headers received at 8 ms",
+        "headers received",
       );
-      now += 1;
+      now += 40;
       firstChunk.enqueue(encode("queued"));
       firstChunk.close();
-      await Promise.resolve();
-      now += 31;
-      equal(
-        ok(await client["close-kept"](), "first pull at 40 ms"),
-        "queued",
-        "timely byte accepted",
-      );
-      equal(
-        ok(await client.keep("https", "compiled.example.test", "/late-first-byte"), "timely head"),
-        200,
-        "headers received at 8 ms",
-      );
-      now += 32;
-      expire();
-      firstChunk.enqueue(encode("late"));
-      firstChunk.close();
-      equal(ok(await client["close-kept"](), "late first pull"), "", "observed expiry wins");
+      equal(ok(await client["close-kept"](), "first pull"), "queued", "buffered byte accepted");
     });
   } finally {
     Reflect.deleteProperty(performance, "now");

@@ -15,11 +15,11 @@ use std::time::{Duration, Instant};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    sync::Mutex,
+    sync::{Mutex, mpsc},
     thread,
 };
 use tembra::Result;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 
 pub(crate) mod arguments;
 pub(crate) mod diagnostics;
@@ -420,7 +420,7 @@ pub(crate) struct Admitted {
 }
 
 struct Owner {
-    commands: Option<mpsc::UnboundedSender<Command>>,
+    commands: Option<mpsc::Sender<Command>>,
     thread: Option<thread::JoinHandle<()>>,
     busy: Cell<bool>,
     /// Cleanups queued during a callback stay with that driver's physical settlement.
@@ -527,7 +527,7 @@ impl Session {
     ) -> Result<Self>
     where
         F: FnOnce(
-                mpsc::UnboundedReceiver<Command>,
+                mpsc::Receiver<Command>,
                 Arc<Mutex<Option<String>>>,
                 diagnostics::Diagnostics,
             ) -> Run
@@ -535,9 +535,7 @@ impl Session {
             + 'static,
         Run: std::future::Future<Output = Terminal>,
     {
-        // Keep the Store runtime turning between commands so retained HTTP responses can
-        // observe incoming frames and phase expiry while the guest is idle.
-        let (send, receive) = mpsc::unbounded_channel();
+        let (send, receive) = mpsc::channel();
         let packet_bytes = engine.limits.packet_bytes;
         let heap_bytes = engine.limits.memory_bytes / 2;
         let diagnostics = diagnostics::Diagnostics {
@@ -1405,7 +1403,6 @@ pub(crate) fn encode_reply(
 mod tests {
     use super::*;
     use crate::{Contract, Limits};
-    use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
     /// A callback answers one of its most recent refusals by request, once; an older one, or a

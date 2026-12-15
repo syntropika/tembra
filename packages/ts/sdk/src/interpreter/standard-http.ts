@@ -15,7 +15,7 @@
  * call; a refusal is `error-code.HTTP-request-denied`, never a trap.
  */
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS } from "../runtime/deadlines.ts";
-import { HttpBodyReader, httpReadBudget, type ReadDeadline, httpSend } from "./http-timeouts.ts";
+import { HttpBodyReader, httpReadBudget, httpSend } from "./http-timeouts.ts";
 import type { ErrorCode, Result } from "wasi:http/types@0.3.0";
 import {
   type HttpField,
@@ -452,16 +452,15 @@ async function send(
     return err(code);
   };
   let response: HttpProviderResponse;
-  let firstByte: ReadDeadline | undefined;
   try {
-    ({ head: response, firstByte } = await httpSend(
+    response = await httpSend(
       provider,
       outgoing,
       call.signal,
       idle,
       (send) => call.host.physical(call.signal, send),
       (late) => discard(call.host, late),
-    ));
+    );
   } catch (error) {
     if (!call.signal?.aborted) return fail(errorCode(error));
     fail(internal("request was cancelled"));
@@ -482,12 +481,13 @@ async function send(
       reader = new HttpBodyReader(
         response.body,
         signal.signal,
-        firstByte,
+        httpReadBudget(
+          idle,
+          provider.reportsRequestSent ? timeouts.firstByte : timeouts.betweenBytes,
+        ),
         httpReadBudget(idle, timeouts.betweenBytes),
       );
-    else firstByte?.stop();
   } catch (error) {
-    firstByte?.stop();
     discard(call.host, response);
     return fail(errorCode(error));
   }
