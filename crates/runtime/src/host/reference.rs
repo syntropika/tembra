@@ -374,12 +374,18 @@ fn completion<T>(
     deadline: Option<std::time::Instant>,
     result: Result<T>,
 ) -> Result<T> {
-    result.or_else(|error| {
+    result.map_err(|error| {
         // The executor owns its default deadline and already classified that expiry.
-        if deadline.is_some() || error.code != core::Code::Expired {
-            signal.check_deadline(deadline)?;
+        if deadline.is_none() && error.code == core::Code::Expired {
+            return error;
         }
-        Err(error)
+        // Keep the callback's reason when it already reported the same interruption.
+        if let Err(interruption) = signal.check_deadline(deadline)
+            && interruption.code != error.code
+        {
+            return interruption;
+        }
+        error
     })
 }
 
