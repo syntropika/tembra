@@ -242,11 +242,14 @@ impl Declaration {
             self.address()?.principal
         };
         // Register the dependency edge before activating the provider so cycles fail synchronously.
-        let reference =
-            Rc::new(
-                self.host
-                    .acquire(service, key, &principal, options, Some(self.owner))?,
-            );
+        let reference = Rc::new(self.host.acquire(
+            service,
+            key,
+            &principal,
+            options,
+            Some(self.owner),
+            None,
+        )?);
         self.draft.dependencies.borrow_mut().push(reference.clone());
         Ok(reference)
     }

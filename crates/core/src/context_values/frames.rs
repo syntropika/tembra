@@ -2,6 +2,7 @@
 
 use super::{ContextContract, ContextValue, invalid};
 use crate::{Code, Error, Host, Id, Reason, Result};
+use std::time::Instant;
 
 pub(crate) struct ContextFrame {
     pub root: Id,
@@ -15,6 +16,7 @@ pub(crate) struct ContextFrame {
 pub(crate) enum FrameValue {
     Binding(ContextContract, ContextValue),
     Execution(Id),
+    Deadline(Instant),
 }
 
 impl crate::host::Inner {
@@ -110,6 +112,33 @@ impl crate::host::Inner {
         }
         Ok(())
     }
+
+    /// Find a private value in the validated frame's ancestry.
+    fn find_frame<T>(&self, mut frame: Id, find: impl Fn(&FrameValue) -> Option<T>) -> Option<T> {
+        while let Some(node) = self.context_frames.get(&frame) {
+            if let Some(value) = find(&node.value) {
+                return Some(value);
+            }
+            frame = node.parent;
+        }
+        None
+    }
+
+    /// Refuse a wait or call into a revision already on this execution chain.
+    fn check_reentry(&self, frame: Id, orb: Id) -> Result<()> {
+        if self
+            .find_frame(frame, |value| match value {
+                FrameValue::Execution(id) if *id == orb => Some(()),
+                _ => None,
+            })
+            .is_some()
+        {
+            return Err(invalid(
+                "causal reentry into the same interpreter is unsupported",
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl Host {
@@ -182,17 +211,63 @@ impl Host {
         {
             return Err(invalid("execution requires an isolated revision"));
         }
-        let mut current = parent;
-        while current != 0 {
-            let frame = &inner.context_frames[&current];
-            if matches!(frame.value, FrameValue::Execution(id) if id == realm) {
-                return Err(invalid(
-                    "causal reentry into the same interpreter is unsupported",
-                ));
-            }
-            current = frame.parent;
-        }
+        inner.check_reentry(parent, realm)?;
         inner.push_frame(root, parent, Some(call), FrameValue::Execution(realm))
+    }
+
+    /// Refuse a factory readiness wait on a revision in the caller's execution ancestry.
+    #[doc(hidden)]
+    pub fn check_factory_reentry(&self, root: Id, frame: Id, object: Id) -> Result<()> {
+        let inner = self.inner.borrow();
+        inner.check_root(root)?;
+        inner.check_frame(root, frame)?;
+        if let Some(record) = inner.objects.get(&object)
+            && record.phase == crate::Status::Loading
+        {
+            inner.check_reentry(frame, record.orb)?;
+        }
+        Ok(())
+    }
+
+    /// Retain the earlier monotonic deadline for this context and its descendants.
+    #[doc(hidden)]
+    pub fn derive_deadline(
+        &self,
+        root: Id,
+        parent: Id,
+        call: Option<Id>,
+        deadline: Instant,
+    ) -> Result<Id> {
+        if self
+            .context_deadline(root, parent)?
+            .is_some_and(|at| at <= deadline)
+        {
+            return Ok(parent);
+        }
+        let mut inner = self.inner.borrow_mut();
+        if let Some(call) = call {
+            inner.check_uncancelled(call)?;
+            if inner
+                .calls
+                .get(&call)
+                .is_none_or(|value| value.root != root)
+            {
+                return Err(invalid("originating invocation has ended"));
+            }
+        }
+        inner.push_frame(root, parent, call, FrameValue::Deadline(deadline))
+    }
+
+    /// Read the nearest deadline while its context remains valid.
+    #[doc(hidden)]
+    pub fn context_deadline(&self, root: Id, frame: Id) -> Result<Option<Instant>> {
+        let inner = self.inner.borrow();
+        inner.check_root(root)?;
+        inner.check_frame(root, frame)?;
+        Ok(inner.find_frame(frame, |value| match value {
+            FrameValue::Deadline(deadline) => Some(*deadline),
+            _ => None,
+        }))
     }
 
     /// Read the nearest binding and refuse a mismatched contract.

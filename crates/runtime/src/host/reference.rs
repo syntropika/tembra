@@ -16,9 +16,13 @@ pub struct Reference {
     pub(super) host: Host,
     pub(super) id: core::Id,
     pub(super) object: core::Id,
+    /// Keep a factory's result available even after its failed object is disposed.
+    pub(super) native_ready: Option<Readiness>,
     pub(super) foreign_ready: Option<Shared<LocalBoxFuture<'static, Result<()>>>>,
     pub(super) released: Rc<crate::readable::ReadLifetime>,
 }
+
+pub(super) type Readiness = Shared<LocalBoxFuture<'static, Result<()>>>;
 
 impl Reference {
     /// Encode the provider's current state through its portable boundary while this claim is live.
@@ -83,17 +87,27 @@ impl Reference {
         }
     }
 
+    /// Wait for readiness under the caller's deadline and cancellation.
+    /// Other references continue to share the same activation.
+    pub async fn ready_with_context(&self, context: &Context) -> Result<()> {
+        if !self.host.same(&context.host) {
+            return Err(Error::invalid(Reason::Context, "foreign host context"));
+        }
+        self.check_readiness_wait(context)?;
+        context.wait(self.ready()).await
+    }
+
+    /// Refuse a readiness wait that would enter a Store already on the call chain.
+    fn check_readiness_wait(&self, context: &Context) -> Result<()> {
+        self.host
+            .kernel()
+            .check_factory_reentry(context.root, context.frame(), self.object)
+    }
+
+    /// Await the activation result retained by this claim.
     async fn activation(&self) -> Result<()> {
-        let ready = self
-            .host
-            .0
-            .objects
-            .borrow()
-            .get(&self.object)
-            .and_then(|object| object.activation.clone());
-        let ready = ready.or_else(|| self.foreign_ready.clone());
-        if let Some(ready) = ready {
-            ready.await?;
+        if let Some(ready) = self.native_ready.as_ref().or(self.foreign_ready.as_ref()) {
+            ready.clone().await?;
         }
         Ok(())
     }
@@ -183,9 +197,8 @@ impl Reference {
         if !self.host.same(&context.host) {
             return Err(Error::invalid(Reason::Context, "foreign host context"));
         }
-        context.check()?;
-        self.activation().await?;
-        context.check()?;
+        self.check_readiness_wait(context)?;
+        context.wait(self.activation()).await?;
         let call = self.host.kernel().begin_call_with_context(
             self.id,
             context.root,
@@ -379,6 +392,11 @@ enum Route {
 }
 
 impl Host {
+    /// Share the object's pending readiness or its terminal activation result.
+    pub(super) fn object_readiness(&self, object: core::Id) -> Option<Readiness> {
+        self.0.objects.borrow().get(&object)?.activation.clone()
+    }
+
     /// A second claim with exactly the same admission as `reference`, owned by the caller.
     pub(crate) fn duplicate_reference(
         &self,
@@ -390,6 +408,7 @@ impl Host {
             host: self.clone(),
             id,
             object,
+            native_ready: self.object_readiness(object),
             foreign_ready: None,
             released: Rc::new(crate::readable::ReadLifetime::default()),
         })

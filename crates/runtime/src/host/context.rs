@@ -103,6 +103,28 @@ pub(super) struct Owner {
 }
 
 impl Context {
+    /// Set an absolute monotonic deadline for this context and its descendant calls.
+    /// An inherited earlier deadline still applies.
+    pub fn with_deadline(&self, deadline: std::time::Instant) -> Result<Self> {
+        self.check()?;
+        let frame =
+            self.host
+                .kernel()
+                .derive_deadline(self.root, self.frame, self.issuer(), deadline)?;
+        Ok(Self {
+            frame,
+            ..self.clone()
+        })
+    }
+
+    /// Read the deadline propagated by the caller, if one was set.
+    pub fn deadline(&self) -> Result<Option<std::time::Instant>> {
+        if let Some(call) = &self.call {
+            self.host.kernel().check_call(call.id)?;
+        }
+        self.host.kernel().context_deadline(self.root, self.frame)
+    }
+
     /// This context as a resource's opener or closer gets it: attributed to the resource's owner,
     /// and, for an opener, cancelled with the resource's own signal.
     pub(super) fn owned(mut self, owner: Owner, signal: Option<Cancellation>) -> Self {
@@ -169,11 +191,52 @@ impl Context {
 
     /// Reject an expired root, or a completed invocation or one its caller cancelled.
     pub fn check(&self) -> Result<()> {
-        self.host.kernel().check_root(self.root)?;
-        if let Some(call) = &self.call {
-            self.host.kernel().check_call(call.id)?;
+        if self.frame == 0 {
+            self.host.kernel().check_root(self.root)?;
+            if let Some(call) = &self.call {
+                self.host.kernel().check_call(call.id)?;
+            }
+            return Ok(());
+        }
+        if self
+            .deadline()?
+            .is_some_and(|at| at <= std::time::Instant::now())
+        {
+            return Err(Error::new(
+                core::Code::Expired,
+                Reason::Deadline,
+                "the call deadline elapsed",
+            ));
         }
         Ok(())
+    }
+
+    /// End a logical wait when this context expires or is cancelled.
+    pub(super) async fn wait<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
+        self.check()?;
+        let signal = self.signal();
+        let deadline = self.deadline()?;
+        let expired = async move {
+            match deadline {
+                Some(at) => {
+                    futures_timer::Delay::new(
+                        at.saturating_duration_since(std::time::Instant::now()),
+                    )
+                    .await
+                }
+                None => std::future::pending().await,
+            }
+        };
+        let result = futures::select_biased! {
+            () = signal.cancelled().fuse() => {
+                signal.check()?;
+                Err(Error::new(core::Code::Cancelled, Reason::Context, "the context ended"))
+            },
+            () = expired.fuse() => Err(Error::new(core::Code::Expired, Reason::Deadline, "the call deadline elapsed")),
+            result = std::pin::pin!(work.fuse()) => result,
+        };
+        self.check()?;
+        result
     }
 
     /// Signal root cancellation without releasing physical ownership.
@@ -423,11 +486,14 @@ impl Context {
         options: crate::AcquisitionOptions,
     ) -> Result<Rc<Reference>> {
         self.check()?;
-        let reference =
-            Rc::new(
-                self.host
-                    .get_with_options(service, key, &self.principal()?, options)?,
-            );
+        let reference = Rc::new(self.host.acquire(
+            service,
+            key,
+            &self.principal()?,
+            options,
+            None,
+            Some(self),
+        )?);
         self.host
             .0
             .root_references
@@ -451,7 +517,6 @@ impl Context {
         key: Vec<String>,
         options: crate::AcquisitionOptions,
     ) -> Result<Rc<Reference>> {
-        let signal = self.signal();
         loop {
             match self.get(service, key.clone(), options.clone()) {
                 Ok(reference) => return Ok(reference),
@@ -460,19 +525,18 @@ impl Context {
                         .host
                         .closing(service, &key, &self.principal()?, error)?;
                     let root_signal = self.host.root_end_signal(self.root);
-                    let cancelled = std::pin::pin!(async {
-                        let call = std::pin::pin!(signal.cancelled());
-                        let root = std::pin::pin!(root_signal.cancelled());
-                        futures::future::select(call, root).await;
-                    });
-                    let wait = std::pin::pin!(wait);
-                    if let futures::future::Either::Left(_) =
-                        futures::future::select(cancelled, wait).await
-                    {
-                        self.check()?;
-                        signal.check()?;
-                        root_signal.check()?;
-                    }
+                    self.wait(async {
+                        match futures::future::select(
+                            std::pin::pin!(root_signal.cancelled()),
+                            std::pin::pin!(wait),
+                        )
+                        .await
+                        {
+                            futures::future::Either::Left(_) => root_signal.check(),
+                            futures::future::Either::Right(_) => Ok(()),
+                        }
+                    })
+                    .await?;
                 }
             }
         }

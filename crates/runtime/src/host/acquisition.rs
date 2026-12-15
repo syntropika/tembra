@@ -17,7 +17,7 @@ impl Host {
         principal: &str,
         options: AcquisitionOptions,
     ) -> Result<Reference> {
-        self.acquire(service, key, principal, options, None)
+        self.acquire(service, key, principal, options, None, None)
     }
 
     /// Acquire after the exact previous instance has physically closed, repeating admission.
@@ -58,6 +58,7 @@ impl Host {
         Err(error)
     }
 
+    /// Reserve a reference and start activation when the kernel admits a new object.
     pub(super) fn acquire(
         &self,
         service: &str,
@@ -65,6 +66,7 @@ impl Host {
         principal: &str,
         options: AcquisitionOptions,
         owner: Option<core::Owner>,
+        caller: Option<&Context>,
     ) -> Result<Reference> {
         if !self.0.external_actions.get() {
             self.tick();
@@ -80,6 +82,13 @@ impl Host {
         )?;
         let mut foreign_ready = None;
         let result = (|| {
+            if let Some(caller) = caller {
+                self.kernel().check_factory_reentry(
+                    caller.root,
+                    caller.frame(),
+                    acquired.object,
+                )?;
+            }
             if let Some(core::Owner::Object(object)) = owner {
                 self.kernel().dependency(object, acquired.reference)?;
             }
@@ -171,6 +180,7 @@ impl Host {
             host: self.clone(),
             id: acquired.reference,
             object: acquired.object,
+            native_ready: self.object_readiness(acquired.object),
             foreign_ready,
             released: Rc::new(crate::readable::ReadLifetime::default()),
         })
