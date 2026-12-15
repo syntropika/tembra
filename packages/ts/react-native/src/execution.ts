@@ -94,7 +94,7 @@ const INGRESS = [
 function carrier(native: Spec, host: string, id: string, logs: () => void): MobileIngressCarrier {
   const empty = new ArrayBuffer(0);
   return {
-    beginIngress(packet, head) {
+    beginIngress(packet, head, deadline) {
       const fields = packFields(head.fields);
       const metadata = JSON.stringify({
         method: head.method,
@@ -103,7 +103,7 @@ function carrier(native: Spec, host: string, id: string, logs: () => void): Mobi
         pathWithQuery: head.pathWithQuery,
         fields: fields.fields,
       });
-      native.portBeginIngress(host, id, packet, metadata, fields.bytes);
+      native.portBeginIngress(host, id, packet, metadata, fields.bytes, deadline);
     },
     async receiveIngress(): Promise<MobileIngressEvent> {
       let text: string;
@@ -252,8 +252,8 @@ export class MobileExecution implements MobileBackend {
       ingress: wired ? carrier(native, host, id, () => this.logs(host, id)) : undefined,
       clock: () => native.portClock(host, id),
       description: () => native.portDescription(host, id),
-      begin: (packet: string, declaration: boolean) =>
-        native.portBegin(host, id, packet, declaration),
+      begin: (packet: string, declaration: boolean, deadline?: string) =>
+        native.portBegin(host, id, packet, declaration, deadline),
       receive: () => native.portReceive(host, id).finally(() => this.logs(host, id)),
       reply: (reply: number, packet: string) => native.portReply(host, id, reply, packet),
       finish: () => native.portFinish(host, id),

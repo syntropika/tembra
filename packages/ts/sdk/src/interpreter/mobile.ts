@@ -15,7 +15,7 @@ import {
   query,
   type ContractPort,
   type DirectoryFilesystem,
-  platformCallback,
+  platformDeadline,
   type ExecutionScope,
   type IngressDispatch,
   type InstallationPlan,
@@ -65,7 +65,7 @@ export type MobileIngressEvent =
 /** The whole carrier, or nothing: a port either serves incoming HTTP or does not. */
 export interface MobileIngressCarrier {
   /** Start the exchange; its events then come only from `receiveIngress`. */
-  beginIngress(packet: string, head: MobileRequestHead): void;
+  beginIngress(packet: string, head: MobileRequestHead, deadline?: string): void;
   /** The single receive loop of the active exchange. */
   receiveIngress(): Promise<MobileIngressEvent>;
   /** `false` when the answer is no longer wanted. */
@@ -77,8 +77,8 @@ export interface MobilePort {
   /** Sample the native monotonic clock in microseconds. */
   clock(): string;
   description(): string;
-  /** Begin with the JSON pair containing the native deadline and the guest packet. */
-  begin(packet: string, declaration: boolean): void;
+  /** Begin with the original packet and optional native deadline. */
+  begin(packet: string, declaration: boolean, deadline?: string): void;
   receive(): Promise<string>;
   reply(id: number, packet: string): boolean;
   finish(): void;
@@ -185,7 +185,7 @@ export class MobileDriver implements InterpreterPort {
     const { method, scheme, authority, pathWithQuery, fields } = exchange.request;
     try {
       carrier.beginIngress(
-        platformCallback(ingressPacket(dispatch), scope, () => this.port.clock()),
+        ingressPacket(dispatch),
         {
           method,
           ...(scheme === undefined ? {} : { scheme }),
@@ -193,6 +193,7 @@ export class MobileDriver implements InterpreterPort {
           ...(pathWithQuery === undefined ? {} : { pathWithQuery }),
           fields: fields.map(mobileField),
         },
+        platformDeadline(scope, port),
       );
     } catch (error) {
       // Refused before admission: nothing native began.
@@ -230,10 +231,7 @@ export class MobileDriver implements InterpreterPort {
     scope: ExecutionScope,
     declaration: boolean,
   ): Promise<string> {
-    this.port.begin(
-      platformCallback(packet, scope, () => this.port.clock()),
-      declaration,
-    );
+    this.port.begin(packet, declaration, platformDeadline(scope, this.port));
     const pending = new Set<Promise<void>>();
     let failure: unknown;
     let finished = false;

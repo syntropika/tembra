@@ -12,13 +12,36 @@ pub(super) struct CancellationState {
     reason: Cell<&'static str>,
     send: RefCell<Option<oneshot::Sender<()>>>,
     wait: Shared<LocalBoxFuture<'static, ()>>,
+    call: Option<(std::rc::Weak<Inner>, core::Id)>,
 }
 
 /// Resource openers use the same cooperative signal as contexts and declared tasks.
 pub type ResourceSignal = Cancellation;
 
+impl Drop for CancellationState {
+    /// Remove the weak registry entry when the last signal handle goes away.
+    fn drop(&mut self) {
+        if let Some((host, call)) = &self.call
+            && let Some(host) = host.upgrade()
+        {
+            host.call_signals.borrow_mut().remove(call);
+        }
+    }
+}
+
 impl Cancellation {
+    /// Create a signal for an operation without a call registry entry.
     pub(super) fn new(reason: &'static str) -> Self {
+        Self::with_call(reason, None)
+    }
+
+    /// Create a signal that removes its own call registry entry on drop.
+    pub(super) fn for_call(host: &Host, call: core::Id) -> Self {
+        Self::with_call("root", Some((Rc::downgrade(&host.0), call)))
+    }
+
+    /// Initialize a cancellation signal with its optional registry identity.
+    fn with_call(reason: &'static str, call: Option<(std::rc::Weak<Inner>, core::Id)>) -> Self {
         let (send, receive) = oneshot::channel();
         Self(Rc::new(CancellationState {
             cancelled: Cell::new(None),
@@ -29,6 +52,7 @@ impl Cancellation {
             }
             .boxed_local()
             .shared(),
+            call,
         }))
     }
 

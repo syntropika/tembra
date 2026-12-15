@@ -114,7 +114,7 @@ class TembraModule(private val context: ReactApplicationContext) : NativeTembraS
     /** Transfer host-attributed guest diagnostics. */
     override fun portLogs(handle: String, port: String): String = nativeCall { execution(handle).logs(port) }
     /** Start an issued declaration or callback. */
-    override fun portBegin(handle: String, port: String, packet: String, declaration: Boolean): Boolean = nativeCall { execution(handle).port(port).begin(packet, declaration); true }
+    override fun portBegin(handle: String, port: String, packet: String, declaration: Boolean, deadline: String?): Boolean = nativeCall { execution(handle).port(port).begin(packet, declaration, deadline); true }
     /** Await physical requests without a waiting platform thread. */
     override fun portReceive(handle: String, port: String, promise: Promise) = promise(promise) { execution(handle).port(port).receive() }
     /** Resolve the exact request issued by this revision. */
@@ -128,8 +128,8 @@ class TembraModule(private val context: ReactApplicationContext) : NativeTembraS
     /** Cancel standard WASI work owned by the active callback. */
     override fun portCancel(handle: String, port: String): Boolean = nativeCall { execution(handle).port(port).cancel(); true }
     /** Start an incoming HTTP exchange; the head's field values arrive as one typed buffer. */
-    override fun portBeginIngress(handle: String, port: String, packet: String, head: String, fields: ArrayBuffer): Boolean =
-        nativeCall { execution(handle).port(port).beginIngress(packet, IngressCodec.head(head, IngressCodec.copy(fields))); true }
+    override fun portBeginIngress(handle: String, port: String, packet: String, head: String, fields: ArrayBuffer, deadline: String?): Boolean =
+        nativeCall { execution(handle).port(port).beginIngress(packet, IngressCodec.head(head, IngressCodec.copy(fields)), deadline); true }
     /** Await the next ingress event; byte events park their buffer for the synchronous take. */
     override fun portReceiveIngress(handle: String, port: String, promise: Promise) = promise(promise) { execution(handle).receiveIngress(port) }
     /** Move the received event's owning buffer to JavaScript. */

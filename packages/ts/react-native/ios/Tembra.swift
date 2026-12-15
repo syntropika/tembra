@@ -148,7 +148,7 @@ extension Tembra {
     /** Transfer bounded, host-attributed guest diagnostics. */
     @objc public func portLogs(_ handle: String, port: String) throws -> String { try checked { try execution(handle).logs(port) } }
     /** Start a factory or an admitted callback. */
-    @objc public func portBegin(_ handle: String, port: String, packet: String, declaration: Bool) throws -> NSNumber { try checked { try execution(handle).port(port).begin(packet: packet, declaration: declaration); return NSNumber(value: true) } }
+    @objc public func portBegin(_ handle: String, port: String, packet: String, declaration: Bool, deadline: String?) throws -> NSNumber { try checked { try execution(handle).port(port).begin(packet: packet, declaration: declaration, deadline: deadline); return NSNumber(value: true) } }
     /** Await native events without blocking a platform worker. */
     @objc public func portReceive(_ handle: String, port: String, resolve: @escaping (String) -> Void, reject: @escaping (String) -> Void) {
         Task { do { resolve(try await execution(handle).port(port).receive()) } catch { reject(diagnostic(error)) } }
@@ -169,10 +169,10 @@ extension Tembra {
     /** Cancel standard WASI work owned by the active callback. */
     @objc public func portCancel(_ handle: String, port: String) throws -> NSNumber { try checked { try execution(handle).port(port).cancel(); return NSNumber(value: true) } }
     /** Start an incoming HTTP exchange; the head's field values arrive as one typed buffer. */
-    @objc public func portBeginIngress(_ handle: String, port: String, packet: String, head: String, fields: NSMutableData) throws -> NSNumber {
+    @objc public func portBeginIngress(_ handle: String, port: String, packet: String, head: String, fields: NSMutableData, deadline: String?) throws -> NSNumber {
         try checked {
             let head = try IngressCodec.head(head, Data(referencing: fields))
-            try execution(handle).port(port).beginIngress(packet: packet, head: head)
+            try execution(handle).port(port).beginIngress(packet: packet, head: head, deadline: deadline)
             return NSNumber(value: true)
         }
     }

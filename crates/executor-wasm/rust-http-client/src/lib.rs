@@ -498,9 +498,16 @@ impl exports::example::fetch::fetcher::Guest for Fetcher {
     async fn close_kept() -> Result<String, String> {
         let response = KEPT.0.borrow_mut().take().ok_or("no kept response")?;
         let (handled, consumed) = wit_future::new::<Result<(), ErrorCode>>(|| Ok(()));
-        let (mut body, _trailers) = Response::consume_body(response, consumed);
+        let (mut body, trailers) = Response::consume_body(response, consumed);
         let (_, chunk) = body.read(Vec::with_capacity(4096)).await;
         drop(body);
+        // A body that ends before delivering data reports its outcome through the trailers.
+        if chunk.is_empty() {
+            trailers.await.map_err(|error| match error {
+                ErrorCode::ConnectionReadTimeout => "connection-read-timeout".into(),
+                error => format!("{error:?}"),
+            })?;
+        }
         // Close the response: the host learns it through the response-handling future.
         let _ = handled
             .write(Err(ErrorCode::InternalError(Some(

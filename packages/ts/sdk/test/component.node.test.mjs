@@ -299,23 +299,17 @@ test(
         JSON.stringify(plan.bindings),
         JSON.stringify(grants),
       );
-      const created = port.declare(
-        JSON.stringify([
-          null,
-          JSON.stringify({ kind: "create", environment: 1, service: "probe" }),
-        ]),
-        () => '{"ok":null}',
-      );
+      const declaration = JSON.stringify({ kind: "create", environment: 1, service: "probe" });
+      const expired = port.declare(declaration, () => '{"ok":null}', port.clock());
+      assert.equal(JSON.parse(expired).error.reason, "deadline");
+      const created = port.declare(declaration, () => '{"ok":null}');
       assert.ok("ok" in JSON.parse(created), created);
       /** Dispatch one call; resolves with its completion once the port finished it. */
       const call = (method, args) =>
         new Promise((resolve) => {
           const fn = artifact.bind(service, method, true);
           port.dispatch(
-            JSON.stringify([
-              null,
-              JSON.stringify({ kind: "invoke", environment: 1, function: fn, args }),
-            ]),
+            JSON.stringify({ kind: "invoke", environment: 1, function: fn, args }),
             (raw) => {
               const event = JSON.parse(raw);
               if (event.event !== "complete") return;

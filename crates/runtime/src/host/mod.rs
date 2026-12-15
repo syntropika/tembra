@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     future::Future,
     rc::Rc,
 };
@@ -118,7 +118,7 @@ struct Inner {
     root_end_signals: RefCell<BTreeMap<core::Id, std::rc::Weak<resources::CancellationState>>>,
     /// Signals of entered invocations, by call, with their root; created when first observed.
     call_signals:
-        RefCell<BTreeMap<core::Id, (core::Id, std::rc::Weak<resources::CancellationState>)>>,
+        RefCell<HashMap<core::Id, (core::Id, std::rc::Weak<resources::CancellationState>)>>,
     errors: RefCell<Vec<Error>>,
     external_actions: Cell<bool>,
     driver_wake: RefCell<Option<Rc<dyn Fn()>>>,
@@ -185,7 +185,7 @@ impl Host {
             cancellations: RefCell::new(BTreeMap::new()),
             context_signals: RefCell::new(BTreeMap::new()),
             root_end_signals: RefCell::new(BTreeMap::new()),
-            call_signals: RefCell::new(BTreeMap::new()),
+            call_signals: RefCell::new(HashMap::new()),
             errors: RefCell::new(Vec::new()),
             external_actions: Cell::new(false),
             driver_wake: RefCell::new(None),

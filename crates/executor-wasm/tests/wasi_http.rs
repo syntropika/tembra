@@ -462,7 +462,7 @@ fn compiled_retained_response_expires_between_calls() {
             thread::sleep(Duration::from_millis(454).saturating_sub(started.elapsed()));
             assert_eq!(
                 call("close-kept", json!([])),
-                json!({"tag": "ok", "val": ""})
+                json!({"tag": "err", "val": "connection-read-timeout"})
             );
         });
         closed.recv_timeout(Duration::from_secs(5)).unwrap();

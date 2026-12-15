@@ -430,11 +430,10 @@ impl Host {
         call: core::Id,
     ) -> Cancellation {
         let mut signals = self.0.call_signals.borrow_mut();
-        signals.retain(|_, (_, signal)| signal.strong_count() != 0);
         if let Some(signal) = signals.get(&call).and_then(|(_, signal)| signal.upgrade()) {
             return Cancellation(signal);
         }
-        let signal = Cancellation::new("root");
+        let signal = Cancellation::for_call(self, call);
         if root_signal.is_cancelled() {
             signal.cancel();
         } else if self.kernel().call_cancelled(call) {

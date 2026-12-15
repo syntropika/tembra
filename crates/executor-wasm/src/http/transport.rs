@@ -32,7 +32,7 @@ use std::{
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::TcpStream,
-    sync::watch,
+    sync::{mpsc, watch},
 };
 use wasmtime_wasi_http::{Error, RequestOptions, WasiBody, io::TokioIo};
 
@@ -429,7 +429,7 @@ impl Transport {
                 .map_err(|_| Error::HttpRequestUriInvalid)?,
         );
         let send = async move {
-            let first_byte = ReadWindow::new(first_byte_timeout);
+            let mut first_byte = ReadWindow::new(first_byte_timeout);
             let response = first_byte
                 .read(sender.send_request(request))
                 .await?
@@ -545,9 +545,9 @@ struct Link {
     waker: Option<Waker>,
 }
 
-/// Race a transport read against its phase deadline.
+/// Race transport reads against one timer reused across the response phases.
 struct ReadWindow {
-    at: tokio::time::Instant,
+    timer: Pin<Box<tokio::time::Sleep>>,
     immediate: bool,
 }
 
@@ -555,18 +555,26 @@ impl ReadWindow {
     /// Start a phase. A zero budget still allows an immediate result.
     fn new(budget: Duration) -> Self {
         Self {
-            at: tokio::time::sleep(budget).deadline(),
+            timer: Box::pin(tokio::time::sleep(budget)),
             immediate: budget.is_zero(),
         }
     }
 
+    /// Start the next phase at the time the guest pulled.
+    fn reset(&mut self, start: tokio::time::Instant, budget: Duration) {
+        self.immediate = budget.is_zero();
+        let at = start.checked_add(budget).unwrap_or_else(|| {
+            // Tokio uses 30 years as the fallback for an unrepresentable sleep deadline.
+            start + Duration::from_secs(30 * 365 * 24 * 60 * 60)
+        });
+        self.timer.as_mut().reset(at);
+    }
+
     /// Keep the first observed result. Expiry wins when both branches are ready.
-    async fn read<T>(&self, read: impl Future<Output = T>) -> Result<T, Error> {
+    async fn read<T>(&mut self, read: impl Future<Output = T>) -> Result<T, Error> {
         tokio::select! {
             biased;
-            () = tokio::time::sleep_until(self.at), if !self.immediate => {
-                Err(Error::ConnectionReadTimeout)
-            }
+            () = &mut self.timer, if !self.immediate => Err(Error::ConnectionReadTimeout),
             result = read => Ok(result),
             () = std::future::ready(()), if self.immediate => Err(Error::ConnectionReadTimeout),
         }
@@ -574,20 +582,32 @@ impl ReadWindow {
 }
 
 type Frame = Option<Result<http_body::Frame<Bytes>, Error>>;
-type ReadResult = Result<(Frame, hyper::body::Incoming), Error>;
+
+struct BodyFrame {
+    frame: Frame,
+    size: http_body::SizeHint,
+    finished: bool,
+}
 
 enum BodyRead {
-    Waiting(Joined<ReadResult>),
-    Idle(hyper::body::Incoming),
+    Waiting,
+    Idle,
     End,
 }
 
-/// Start reading in the transport without waiting for the guest to poll.
-fn read_frame(mut incoming: hyper::body::Incoming, window: ReadWindow) -> Joined<ReadResult> {
+/// Read ahead once, then read one frame per guest pull using the same timer.
+async fn read_body(
+    mut incoming: hyper::body::Incoming,
+    mut window: ReadWindow,
+    between_bytes: Duration,
+    mut demand: mpsc::Receiver<tokio::time::Instant>,
+    frames: mpsc::Sender<BodyFrame>,
+) {
+    use http_body::Body as _;
     use http_body_util::BodyExt as _;
 
-    Joined(tokio::spawn(async move {
-        let frame = window
+    loop {
+        let read = window
             .read(async {
                 loop {
                     let frame = incoming.frame().await;
@@ -602,16 +622,38 @@ fn read_frame(mut incoming: hyper::body::Incoming, window: ReadWindow) -> Joined
                     }
                 }
             })
-            .await?;
-        Ok((frame, incoming))
-    }))
+            .await;
+        let (frame, finished) = match read {
+            Ok(frame) => {
+                let finished = incoming.is_end_stream() || frame.is_none();
+                (frame, finished)
+            }
+            Err(error) => (Some(Err(error)), false),
+        };
+        let end = finished || matches!(frame, Some(Err(_)));
+        let item = BodyFrame {
+            frame,
+            size: incoming.size_hint(),
+            finished,
+        };
+        // One demand is outstanding, so the frame slot is empty.
+        if frames.try_send(item).is_err() || end {
+            return;
+        }
+        let Some(start) = demand.recv().await else {
+            return;
+        };
+        window.reset(start, between_bytes);
+    }
 }
 
 /// A response body with one first frame read ahead. Only a guest pull assigns ownership.
 struct Incoming {
     read: BodyRead,
+    demand: mpsc::Sender<tokio::time::Instant>,
+    frames: mpsc::Receiver<BodyFrame>,
+    reader: tokio::task::JoinHandle<()>,
     size: http_body::SizeHint,
-    between_bytes: Duration,
     link: Shared<Link>,
     commands: Commands,
 }
@@ -625,10 +667,22 @@ impl Incoming {
         link: Shared<Link>,
         commands: Commands,
     ) -> Self {
-        Self {
-            size: http_body::Body::size_hint(&incoming),
-            read: BodyRead::Waiting(read_frame(incoming, first_byte)),
+        let size = http_body::Body::size_hint(&incoming);
+        let (demand, pulls) = mpsc::channel(1);
+        let (output, frames) = mpsc::channel(1);
+        let reader = tokio::spawn(read_body(
+            incoming,
+            first_byte,
             between_bytes,
+            pulls,
+            output,
+        ));
+        Self {
+            read: BodyRead::Waiting,
+            demand,
+            frames,
+            reader,
+            size,
             link,
             commands,
         }
@@ -637,6 +691,7 @@ impl Incoming {
 
 impl Drop for Incoming {
     fn drop(&mut self) {
+        self.reader.abort();
         let mut link = self
             .link
             .lock()
@@ -665,30 +720,34 @@ impl http_body::Body for Incoming {
             self.commands.own(&self.link);
         }
 
-        let mut read = match std::mem::replace(&mut self.read, BodyRead::End) {
-            BodyRead::Idle(incoming) => read_frame(incoming, ReadWindow::new(self.between_bytes)),
-            BodyRead::Waiting(read) => read,
-            BodyRead::End => return Poll::Ready(None),
-        };
-        let result = match Pin::new(&mut read).poll(context) {
-            Poll::Ready(result) => result.and_then(|result| result),
-            Poll::Pending => {
-                self.read = BodyRead::Waiting(read);
-                return Poll::Pending;
+        match self.read {
+            BodyRead::Idle => {
+                let _ = self.demand.try_send(tokio::time::Instant::now());
+                self.read = BodyRead::Waiting;
             }
+            BodyRead::Waiting => {}
+            BodyRead::End => return Poll::Ready(None),
+        }
+        let item = ready!(self.frames.poll_recv(context));
+        self.read = BodyRead::End;
+        let Some(BodyFrame {
+            frame,
+            size,
+            finished,
+        }) = item
+        else {
+            return Poll::Ready(Some(Err(Error::InternalError(Some(
+                "response reader stopped before handing over its frame".into(),
+            )))));
         };
-        let (frame, incoming) = match result {
-            Ok(result) => result,
-            Err(error) => return Poll::Ready(Some(Err(error))),
-        };
-        self.size = incoming.size_hint();
-        if incoming.is_end_stream() || frame.is_none() {
+        self.size = size;
+        if finished {
             self.link
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .finished = true;
         } else if matches!(frame, Some(Ok(_))) {
-            self.read = BodyRead::Idle(incoming);
+            self.read = BodyRead::Idle;
         }
         Poll::Ready(frame)
     }
@@ -897,10 +956,7 @@ mod tests {
                 written.unwrap();
             }
             tokio::time::sleep_until(started + Duration::from_millis(40)).await;
-            let BodyRead::Waiting(read) = &body.read else {
-                panic!("expected an unconsumed first frame");
-            };
-            assert!(read.0.is_finished());
+            assert!(!body.frames.is_empty());
             let frame = body.frame().await.unwrap();
             if arrival == 9 {
                 assert_eq!(frame.unwrap().into_data().unwrap(), "a");

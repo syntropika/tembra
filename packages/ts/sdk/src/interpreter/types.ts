@@ -118,18 +118,17 @@ export interface ExecutionScope {
   ): void;
 }
 /** Stamp the callback on the native monotonic clock so bridge delay spends its original budget. */
-export function platformCallback(
-  packet: string,
+export function platformDeadline(
   scope: ExecutionScope,
-  clock: () => string,
-): string {
+  native: { clock(): string },
+): string | undefined {
   const deadline = scope.deadline;
-  if (deadline === undefined) return JSON.stringify([null, packet]);
-  const nativeNow = BigInt(clock());
+  if (deadline === undefined) return;
+  const nativeNow = BigInt(native.clock());
   // Sampling JS after native makes bridge sampling latency count against the deadline.
   // JS milliseconds convert to the native epoch's microseconds before crossing the bridge.
   const remaining = Math.max(0, Math.floor((deadline - performance.now()) * 1_000));
-  return JSON.stringify([(nativeNow + BigInt(remaining)).toString(), packet]);
+  return (nativeNow + BigInt(remaining)).toString();
 }
 
 /**

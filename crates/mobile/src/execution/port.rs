@@ -234,7 +234,12 @@ impl NativePort {
     }
 
     /// Start a synchronous guest declaration or an admitted callback through the same event path.
-    pub fn begin(&self, packet: String, declaration: bool) -> Result<(), MobileError> {
+    pub fn begin(
+        &self,
+        packet: String,
+        declaration: bool,
+        deadline: Option<String>,
+    ) -> Result<(), MobileError> {
         let mut active = self.exchange.lock().map_err(error)?;
         if active.is_some() {
             return Err(error("An interpreter exchange is already active"));
@@ -242,7 +247,7 @@ impl NativePort {
         let begun = self.command(move |state| {
             Ok(state
                 .port
-                .begin_packet(&packet, declaration)
+                .begin_packet(packet, declaration, deadline.as_deref())
                 .map(|(ticket, events)| {
                     state.ticket = Some(ticket);
                     events
@@ -324,6 +329,7 @@ impl NativePort {
         &self,
         packet: String,
         head: MobileRequestHead,
+        deadline: Option<String>,
     ) -> Result<(), MobileError> {
         let mut active = self.exchange.lock().map_err(error)?;
         if active.is_some() {
@@ -339,7 +345,7 @@ impl NativePort {
         let begun = self.command(move |state| {
             Ok(state
                 .port
-                .begin_ingress_packet(&packet, head)
+                .begin_ingress_packet(packet, head, deadline.as_deref())
                 .map(|(ticket, events, carrier)| {
                     state.ticket = Some(ticket);
                     (events, carrier)

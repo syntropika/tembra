@@ -111,9 +111,9 @@ RCT_EXPORT_MODULE(NativeTembra)
 }
 
 /** Forward one host-owned execution operation to the Swift storage. */
-- (NSNumber *)portBegin:(NSString *)handle port:(NSString *)port packet:(NSString *)packet declaration:(BOOL)declaration {
+- (NSNumber *)portBegin:(NSString *)handle port:(NSString *)port packet:(NSString *)packet declaration:(BOOL)declaration deadline:(NSString * _Nullable)deadline {
   NSError *error = nil;
-  NSNumber *result = [_storage portBegin:handle port:port packet:packet declaration:declaration error:&error];
+  NSNumber *result = [_storage portBegin:handle port:port packet:packet declaration:declaration deadline:deadline error:&error];
   if (error) { @throw [NSException exceptionWithName:@"TembraError" reason:error.localizedDescription userInfo:nil]; }
   return result;
 }
@@ -174,9 +174,9 @@ RCT_EXPORT_MODULE(NativeTembra)
 }
 
 /** Start an incoming HTTP exchange with its head field values as one typed buffer. */
-- (NSNumber *)portBeginIngress:(NSString *)handle port:(NSString *)port packet:(NSString *)packet head:(NSString *)head fields:(NSMutableData *)fields {
+- (NSNumber *)portBeginIngress:(NSString *)handle port:(NSString *)port packet:(NSString *)packet head:(NSString *)head fields:(NSMutableData *)fields deadline:(NSString * _Nullable)deadline {
   NSError *error = nil;
-  NSNumber *result = [_storage portBeginIngress:handle port:port packet:packet head:head fields:fields error:&error];
+  NSNumber *result = [_storage portBeginIngress:handle port:port packet:packet head:head fields:fields deadline:deadline error:&error];
   if (error) { @throw [NSException exceptionWithName:@"TembraError" reason:error.localizedDescription userInfo:nil]; }
   return result;
 }

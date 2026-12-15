@@ -14,8 +14,7 @@ type Scope<'a> = &'a mut dyn FnMut(&Value, bool) -> String;
 
 /// Drive one exchange to completion, answering every host request through `scope`.
 fn exchange(port: &Arc<NativePort>, command: Value, declaration: bool, scope: Scope<'_>) -> Value {
-    port.begin(json!([null, command.to_string()]).to_string(), declaration)
-        .unwrap();
+    port.begin(command.to_string(), declaration, None).unwrap();
     loop {
         let event: Value = serde_json::from_str(&block_on(port.receive()).unwrap()).unwrap();
         if event["event"] == "complete" {

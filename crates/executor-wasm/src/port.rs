@@ -199,11 +199,9 @@ fn platform_epoch() -> Instant {
     *EPOCH.get_or_init(Instant::now)
 }
 
-/// Decode the platform envelope without re-encoding the guest's exact argument bytes.
-fn platform_callback(envelope: &str) -> Result<(String, Option<Instant>)> {
-    let (deadline, packet): (Option<String>, String) =
-        serde_json::from_str(envelope).map_err(failure)?;
-    let deadline = deadline
+/// Convert a foreign deadline sampled against the native monotonic epoch.
+fn platform_deadline(deadline: Option<&str>) -> Result<Option<Instant>> {
+    deadline
         .map(|deadline| {
             let at = deadline.parse().map(std::time::Duration::from_micros).ok();
             at.and_then(|at| platform_epoch().checked_add(at))
@@ -214,8 +212,7 @@ fn platform_callback(envelope: &str) -> Result<(String, Option<Instant>)> {
                     )
                 })
         })
-        .transpose()?;
-    Ok((packet, deadline))
+        .transpose()
 }
 
 impl InterpreterPort {
@@ -250,9 +247,10 @@ impl InterpreterPort {
     pub fn declare_packet(
         &self,
         packet: String,
+        deadline: Option<&str>,
         host: impl FnMut(&str, bool) -> Result<Value>,
     ) -> Result<Value> {
-        let (packet, deadline) = platform_callback(&packet)?;
+        let deadline = platform_deadline(deadline)?;
         self.session
             .blocking_with_deadline(Operation::Declare, packet, deadline, host)
     }
@@ -267,14 +265,15 @@ impl InterpreterPort {
         self.begin_operation(packet, Operation::Declare, None)
     }
 
-    /// Start one foreign callback using the platform envelope.
+    /// Start one foreign callback with the original packet and optional deadline.
     #[doc(hidden)]
     pub fn begin_packet(
         &self,
-        envelope: &str,
+        packet: String,
         declaration: bool,
+        deadline: Option<&str>,
     ) -> Result<(PortTicket, PortEvents)> {
-        let (packet, deadline) = platform_callback(envelope)?;
+        let deadline = platform_deadline(deadline)?;
         let operation = if declaration {
             Operation::Declare
         } else {
@@ -300,14 +299,15 @@ impl InterpreterPort {
         self.begin_ingress_with(packet, head, None)
     }
 
-    /// Start one foreign HTTP callback using the same platform envelope as other callbacks.
+    /// Start one foreign HTTP callback with an optional native deadline.
     #[doc(hidden)]
     pub fn begin_ingress_packet(
         &self,
-        envelope: &str,
+        packet: String,
         head: crate::ingress::IngressRequestHead,
+        deadline: Option<&str>,
     ) -> Result<(PortTicket, PortEvents, crate::ingress::IngressPort)> {
-        let (packet, deadline) = platform_callback(envelope)?;
+        let deadline = platform_deadline(deadline)?;
         self.begin_ingress_with(packet, head, deadline)
     }
 

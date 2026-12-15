@@ -33,10 +33,9 @@ function fixture(options: { ingress?: boolean } = {}) {
   const waiting: ((event: MobileIngressEvent) => void)[] = [];
   let failReceive: ((error: unknown) => void) | undefined;
   const carrier: MobileIngressCarrier = {
-    beginIngress(packet, head) {
-      const [deadline, guest] = JSON.parse(packet);
-      expect(deadline).toBeNull();
-      journal.push(["begin", JSON.parse(guest), head]);
+    beginIngress(packet, head, deadline) {
+      expect(deadline).toBeUndefined();
+      journal.push(["begin", JSON.parse(packet), head]);
     },
     receiveIngress: () =>
       new Promise<MobileIngressEvent>((resolve, reject) => {

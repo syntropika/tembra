@@ -13,7 +13,7 @@ import type { HttpField } from "./http-provider.ts";
 import { ingressPacket, NativeIngress, type CarrierEvent } from "./native-ingress.ts";
 import {
   answer,
-  platformCallback,
+  platformDeadline,
   type ExecutionScope,
   type IngressDispatch,
   type InterpreterPort,
@@ -37,8 +37,9 @@ export class NodePort implements InterpreterPort {
   /** Keep factory calls synchronous while decoding each host request once. */
   declare(packet: string, scope: ExecutionScope): unknown {
     const result = this.transport.declare(
-      platformCallback(packet, scope, () => this.transport.clock()),
+      packet,
       (request) => respond(() => scope.sync(decodeHostRequest(request))),
+      platformDeadline(scope, this.transport),
     );
     const cause = interruption(scope.signal, scope.deadline);
     if (cause !== undefined) throw cause;
@@ -58,7 +59,7 @@ export class NodePort implements InterpreterPort {
         this.transport.cancel();
       };
       this.transport.dispatch(
-        platformCallback(packet, scope, () => this.transport.clock()),
+        packet,
         (raw) => {
           try {
             const event = JSON.parse(raw);
@@ -121,6 +122,7 @@ export class NodePort implements InterpreterPort {
             failure = error;
           }
         },
+        platformDeadline(scope, this.transport),
       );
       if (signal?.aborted) cancel();
       else signal?.addEventListener("abort", cancel, { once: true });
@@ -158,7 +160,7 @@ export class NodePort implements InterpreterPort {
     const { method, scheme, authority, pathWithQuery, fields } = exchange.request;
     try {
       transport.ingress(
-        platformCallback(ingressPacket(dispatch), scope, () => this.transport.clock()),
+        ingressPacket(dispatch),
         {
           method,
           ...(scheme === undefined ? {} : { scheme }),
@@ -174,6 +176,7 @@ export class NodePort implements InterpreterPort {
             carrier.fail(error);
           }
         },
+        platformDeadline(scope, transport),
       );
     } catch (error) {
       // Refused before admission (an invalid head, a closed port): nothing native began.

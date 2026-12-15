@@ -228,28 +228,36 @@ impl NodeInterpreterPort {
         &self,
         packet: String,
         callback: Function<'_, String, String>,
+        deadline: Option<String>,
     ) -> napi::Result<String> {
         if self.active() {
             return Err(js_error("interpreter exchange is already active"));
         }
-        let result = self.port()?.declare_packet(packet, |packet, asynchronous| {
-            if asynchronous {
-                return Err(tembra::Error::invalid(
-                    "factory",
-                    "factories must be synchronous",
-                ));
-            }
-            let answer = callback
-                .call(packet.to_owned())
-                .map_err(|error| tembra::Error::invalid("platform_callback", error.to_string()))?;
-            decode(&answer)
-        });
+        let result =
+            self.port()?
+                .declare_packet(packet, deadline.as_deref(), |packet, asynchronous| {
+                    if asynchronous {
+                        return Err(tembra::Error::invalid(
+                            "factory",
+                            "factories must be synchronous",
+                        ));
+                    }
+                    let answer = callback.call(packet.to_owned()).map_err(|error| {
+                        tembra::Error::invalid("platform_callback", error.to_string())
+                    })?;
+                    decode(&answer)
+                });
         Ok(envelope(result).to_string())
     }
 
     /// Dispatch callbacks without blocking Node's event loop or moving a local kernel to another thread.
     #[napi]
-    pub fn dispatch(&self, packet: String, callback: EventCallback) -> napi::Result<()> {
+    pub fn dispatch(
+        &self,
+        packet: String,
+        callback: EventCallback,
+        deadline: Option<String>,
+    ) -> napi::Result<()> {
         let port = self.port()?;
         if self.active() {
             return Err(js_error("interpreter exchange is already active"));
@@ -262,7 +270,7 @@ impl NodeInterpreterPort {
         let replies = self.replies.clone();
         let sequence = self.sequence.clone();
         let bridge = events::spawn(callback, receive, replies, sequence).map_err(js_error)?;
-        let (ticket, events) = match port.begin_packet(&packet, false) {
+        let (ticket, events) = match port.begin_packet(packet, false, deadline.as_deref()) {
             Ok(exchange) => exchange,
             // A refused entry, such as one into a quarantined revision, completes the exchange
             // with its code and reason; `finish` then joins the bridge that delivered it.
@@ -297,6 +305,7 @@ impl NodeInterpreterPort {
         packet: String,
         head: NodeIngressHead,
         callback: IngressCallback,
+        deadline: Option<String>,
     ) -> napi::Result<()> {
         let port = self.port()?;
         if self.active() {
@@ -312,18 +321,20 @@ impl NodeInterpreterPort {
             path_with_query: head.path_with_query,
             fields: ingress_fields(head.fields),
         };
-        let (ticket, events, carrier) = match port.begin_ingress_packet(&packet, head) {
-            Ok(exchange) => exchange,
-            // A refused entry completes the exchange with its code and reason, as in `dispatch`.
-            Err(refused) => {
-                let refusal = events::ingress_complete(Err::<String, _>(refused));
-                if callback.call(refusal, ThreadsafeFunctionCallMode::NonBlocking) != Status::Ok {
-                    return Err(js_error("the Node callback is closing"));
+        let (ticket, events, carrier) =
+            match port.begin_ingress_packet(packet, head, deadline.as_deref()) {
+                Ok(exchange) => exchange,
+                // A refused entry completes the exchange with its code and reason, as in `dispatch`.
+                Err(refused) => {
+                    let refusal = events::ingress_complete(Err::<String, _>(refused));
+                    if callback.call(refusal, ThreadsafeFunctionCallMode::NonBlocking) != Status::Ok
+                    {
+                        return Err(js_error("the Node callback is closing"));
+                    }
+                    self.refused.set(true);
+                    return Ok(());
                 }
-                self.refused.set(true);
-                return Ok(());
-            }
-        };
+            };
         let carrier = Arc::new(carrier);
         let bridge = events::spawn_ingress(
             callback,
