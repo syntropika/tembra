@@ -1,5 +1,6 @@
 //! Reserve connection claims in frame order, then use ordinary managed native admission.
 use super::*;
+use crate::host::{StreamOpening, monotonic_now};
 use crate::portable::{ByteStream, Payload};
 use resources::Profile;
 use std::time::{Duration, Instant};
@@ -49,6 +50,31 @@ pub(super) struct PreparedCall {
     deadline: Option<Instant>,
 }
 
+/// Keep the first cause while a received request waits for dispatch.
+pub(super) struct RequestState {
+    deadline: Option<Instant>,
+    pub(super) stopped: Option<Error>,
+}
+
+impl RequestState {
+    /// Report recorded cancellation or an elapsed wire deadline.
+    fn cause(&self) -> Option<Error> {
+        self.stopped.clone().or_else(|| {
+            self.deadline
+                .filter(|&at| monotonic_now() >= at)
+                .map(|_| Error::new(Code::Expired, "deadline", "the call deadline elapsed"))
+        })
+    }
+
+    /// Record cancellation at receipt, preserving an earlier expiration.
+    pub(super) fn cancel(&mut self) {
+        self.stopped = Some(
+            self.cause()
+                .unwrap_or_else(|| Error::new(Code::Cancelled, "request", "request cancelled")),
+        );
+    }
+}
+
 struct CallRegistration<'a> {
     state: &'a Inner,
     id: u64,
@@ -69,6 +95,32 @@ impl Drop for CallRegistration<'_> {
 }
 
 impl Inner {
+    /// Check the first interruption before entering a request or its root.
+    pub(super) fn check_request(&self, id: u64) -> Result<()> {
+        if self.closed.get() {
+            return Err(Error::new(Code::Cancelled, "request", "request cancelled"));
+        }
+        self.requests
+            .borrow()
+            .get(&id)
+            .and_then(RequestState::cause)
+            .map_or(Ok(()), Err)
+    }
+
+    /// Track the request before buffered admission or task dispatch can suspend it.
+    pub(super) fn register_request(&self, id: u64, prepared: Option<&Result<PreparedCall>>) {
+        let deadline = prepared
+            .and_then(|call| call.as_ref().ok())
+            .and_then(|call| call.deadline);
+        self.requests.borrow_mut().insert(
+            id,
+            RequestState {
+                deadline,
+                stopped: None,
+            },
+        );
+    }
+
     /// Admit ordinary requests in receipt order when the carrier can begin a write.
     pub(super) fn admit_buffered(
         self: &Rc<Self>,
@@ -191,7 +243,7 @@ impl Inner {
             .timeout_ms
             .map(|ms| {
                 (ms <= MAX_TIMEOUT_MS)
-                    .then(|| Instant::now().checked_add(Duration::from_millis(ms)))
+                    .then(|| monotonic_now().checked_add(Duration::from_millis(ms)))
                     .flatten()
                     .ok_or_else(|| invalid("invalid call timeout"))
             })
@@ -296,10 +348,8 @@ impl Inner {
         self.host
             .root(&self.options.principal, move |mut ctx| {
                 async move {
-                    if state.closed.get() || state.requests.borrow().get(&id) == Some(&true) {
-                        return Err(Error::new(Code::Cancelled, "request", "request cancelled"));
-                    }
-                    ctx.check_rpc_entry = true;
+                    state.check_request(id)?;
+                    ctx.rpc_request = true;
                     state.calls.borrow_mut().insert(id, ctx.clone());
                     let _registration = CallRegistration { state: &state, id };
                     if prepared.stream {
@@ -362,7 +412,7 @@ impl Inner {
         let credit = self.reserve_stream(id)?;
         let head = self.encode(&json!({"id": id, "ok": {"stream": id}}))?;
         // The producer and its opening descendants inherit the wire deadline until publication.
-        let phase = Rc::new(Cell::new(true));
+        let phase = Rc::new(StreamOpening::new());
         let mut opening = context.clone();
         opening.opening = Some(phase.clone());
         if let Some(at) = deadline {
@@ -395,7 +445,7 @@ impl Inner {
             .write_until(FrameKind::Ordinary, head, Some(&opening), || {
                 // Change phase before delivery because the reader can grant credit reentrantly.
                 stream.start_remote()?;
-                phase.set(false);
+                phase.publish();
                 self.requests.borrow_mut().remove(&id);
                 credit.open.set(true);
                 Ok(())
@@ -420,27 +470,4 @@ impl Inner {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn out_of_order_ids_compact_the_bounded_history() {
-        let mut ids = RequestIds::default();
-        let limit = RequestIds::MAX_RANGES as u64;
-        for id in (1..=limit).map(|id| id * 2) {
-            ids.insert(id).unwrap();
-        }
-        let next_sparse = (limit + 1) * 2;
-        let error = ids.insert(next_sparse).unwrap_err();
-        assert_eq!(
-            (error.code, error.reason.as_str()),
-            (Code::Exhausted, "request_ids")
-        );
-        for id in (1..=limit).map(|id| id * 2 - 1) {
-            ids.insert(id).unwrap();
-        }
-        assert_eq!(ids.0, BTreeMap::from([(1, limit * 2)]));
-        assert_eq!(ids.insert(limit).unwrap_err().code, Code::Invalid);
-        ids.insert(next_sparse).unwrap();
-    }
-}
+mod tests;

@@ -398,8 +398,60 @@ test("an expired caller uses reserved control to cancel a just received request"
   }
 });
 
+test.each([
+  [9, { code: "cancelled", reason: "request" }],
+  [11, { code: "expired", reason: "deadline" }],
+] as const)(
+  "a queued RPC call keeps the first cause when cancelled at %i ms",
+  async (cancelAt, expected) => {
+    const wire = carrier();
+    const host = createHost({ now: () => 0 });
+    let entered = 0;
+    await host.install(
+      orb({
+        name: "queued",
+        apiVersion: 1,
+        services: { queued: { methods: { run: () => ++entered } } },
+      }),
+    );
+    const server = serve(host, wire.server, { principal: "reader", maxPending: 2 });
+    const remote = new RemoteHost(wire.client);
+    let now = 0;
+    const clock = spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      const acquiring = remote.get("queued", "main");
+      await wire.read();
+      await acquiring;
+      const describe = remote.request("describe", {});
+      await wire.waitForReply();
+      const result = remote.request("call", {
+        reference: 1,
+        method: "run",
+        arguments: [],
+        timeoutMs: 10,
+      });
+      void result.catch(() => {});
+      await wire.blocked;
+      const { id } = wire.requests.at(-1) as { id: number };
+      now = cancelAt;
+      wire.client.sendControl!(jsonCodec.serialize({ op: "cancel", payload: { id } }));
+      now = 12;
+      await wire.read();
+      await describe;
+      expect(jsonCodec.deserialize(await wire.read())).toMatchObject({ error: expected });
+      await expect(result).rejects.toMatchObject(expected);
+      expect(entered).toBe(0);
+    } finally {
+      clock.mockRestore();
+      remote.close();
+      server.close();
+      await host.close();
+    }
+  },
+);
+
 /** Verify the server reply as well as the client outcome at the method-entry boundary. */
-async function checkEntryAfterAdmission(expired: boolean) {
+async function checkEntryAfterAdmission(expired: boolean, cancel = !expired) {
   const wire = carrier();
   const host = createHost({ now: () => 0 });
   let entered = 0;
@@ -426,7 +478,8 @@ async function checkEntryAfterAdmission(expired: boolean) {
       if (args[0] === KernelOp.AdmitCall)
         queueMicrotask(() => {
           if (expired) now = 11;
-          else wire.client.sendControl!(jsonCodec.serialize({ op: "cancel", payload: { id: 2 } }));
+          if (cancel)
+            wire.client.sendControl!(jsonCodec.serialize({ op: "cancel", payload: { id: 2 } }));
           admitted.resolve();
         });
       return result;
@@ -464,6 +517,66 @@ test("a call cancelled after kernel admission settles without entering the metho
   checkEntryAfterAdmission(false));
 test("a call expired after kernel admission settles without entering the method", () =>
   checkEntryAfterAdmission(true));
+test("a late cancel after kernel admission preserves expiration", () =>
+  checkEntryAfterAdmission(true, true));
+
+test.each([
+  [9, { code: "cancelled", reason: "root" }],
+  [11, { code: "expired", reason: "deadline" }],
+] as const)(
+  "an entered RPC call keeps the first cause when cancelled at %i ms",
+  async (cancelAt, expected) => {
+    const wire = carrier();
+    const host = createHost({ now: () => 0 });
+    const entered = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<number>();
+    await host.install(
+      orb({
+        name: "entered",
+        apiVersion: 1,
+        services: {
+          entered: {
+            methods: {
+              run: () => {
+                entered.resolve();
+                return finish.promise;
+              },
+            },
+          },
+        },
+      }),
+    );
+    const server = serve(host, wire.server, { principal: "reader" });
+    const remote = new RemoteHost(wire.client);
+    let now = 0;
+    const clock = spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      const acquiring = remote.get("entered", "main");
+      await wire.read();
+      await acquiring;
+      const result = remote.request("call", {
+        reference: 1,
+        method: "run",
+        arguments: [],
+        timeoutMs: 10,
+      });
+      void result.catch(() => {});
+      await entered.promise;
+      const { id } = wire.requests.at(-1) as { id: number };
+      now = cancelAt;
+      wire.client.sendControl!(jsonCodec.serialize({ op: "cancel", payload: { id } }));
+      finish.resolve(42);
+      expect(jsonCodec.deserialize(await wire.read())).toMatchObject({ error: expected });
+      await expect(result).rejects.toMatchObject(expected);
+    } finally {
+      finish.resolve(42);
+      clock.mockRestore();
+      remote.close();
+      server.close();
+      await host.close();
+    }
+  },
+);
 
 test("a call uses the exact negotiated limit with its actual timeout field", async () => {
   const wire = carrier();

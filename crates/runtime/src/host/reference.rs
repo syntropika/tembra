@@ -239,10 +239,11 @@ impl Reference {
         let signal = entered.signal();
         let deadline = entered.deadline()?;
         #[cfg(feature = "rpc")]
-        let check_rpc_entry = context.check_rpc_entry;
+        let rpc_request = context.rpc_request;
+        #[cfg(not(feature = "rpc"))]
+        let rpc_request = false;
         let receive = self.host.spawn_managed_settling(call.id, async move {
-            #[cfg(feature = "rpc")]
-            if check_rpc_entry && let Err(error) = signal.check_deadline(deadline) {
+            if rpc_request && let Err(error) = signal.check_deadline(deadline) {
                 return (Err(error), None);
             }
             let result = match (route, boundary) {
@@ -251,11 +252,11 @@ impl Reference {
                         .and_then(|payload| payload.for_call(&issuer))
                     {
                         Ok(prepared) => prepared,
-                        Err(error) => return (completion(&signal, deadline, Err(error)), None),
+                        Err(error) => return (completion(&signal, deadline, rpc_request, Err(error)), None),
                     };
                     let (head, physical) = match handle(environment, entered, arguments).await {
                         Ok(outcome) => outcome.into_parts(),
-                        Err(error) => return (completion(&signal, deadline, Err(error)), None),
+                        Err(error) => return (completion(&signal, deadline, rpc_request, Err(error)), None),
                     };
                     // The values the head issued become the object version's here, before the
                     // head is bound and decoded, and published. A refused head is dropped,
@@ -264,7 +265,7 @@ impl Reference {
                     // receiver pin below are never lost with it.
                     let head = head.map(|payload| payload.issued_by(&issuer));
                     let head = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        completion(&signal, deadline, head).and_then(|payload| {
+                        completion(&signal, deadline, rpc_request, head).and_then(|payload| {
                             payload.bind_streams(&origin)?;
                             decode(payload, &origin)
                         })
@@ -314,7 +315,7 @@ impl Reference {
                 )),
                 _ => Err(Error::invalid(Reason::NativeMethod, method_name)),
             };
-            (completion(&signal, deadline, result), None)
+            (completion(&signal, deadline, rpc_request, result), None)
         })?;
         let result = async move {
             let result = receive.await.map_err(|_| {
@@ -362,13 +363,14 @@ impl Reference {
     }
 }
 
-/// Enforce an inherited deadline at settlement, including for a native provider.
+/// Enforce the deadline and preserve cancellation of a remote request at settlement.
 fn completion<T>(
     signal: &Cancellation,
     deadline: Option<std::time::Instant>,
+    rpc_request: bool,
     result: Result<T>,
 ) -> Result<T> {
-    if deadline.is_some_and(|at| at <= monotonic_now()) {
+    if rpc_request || deadline.is_some_and(|at| at <= monotonic_now()) {
         signal.check_deadline(deadline)?;
     }
     // A native provider can cooperate with cancellation while its deadline is still open.

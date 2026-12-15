@@ -27,7 +27,7 @@ impl Host {
             opening: None,
             call: invocation,
             #[cfg(feature = "rpc")]
-            check_rpc_entry: false,
+            rpc_request: false,
             signal,
             _root_signal: root_signal,
             owner: None,
@@ -92,13 +92,13 @@ impl Drop for RootGuard {
 pub struct Context {
     frame: core::Id,
     deadline: Option<core::ContextDeadline>,
-    pub(crate) opening: Option<Rc<Cell<bool>>>,
+    pub(crate) opening: Option<Rc<StreamOpening>>,
     pub(crate) host: Host,
     pub root: core::Id,
     call: Option<core::Invocation>,
-    /// A remote request can be cancelled between admission and the method's first poll.
+    /// Remote results preserve interruption at method entry and settlement.
     #[cfg(feature = "rpc")]
-    pub(crate) check_rpc_entry: bool,
+    pub(crate) rpc_request: bool,
     /// Keep the invocation or root cancellation and its first cause alive.
     signal: Cancellation,
     /// Retain the root mirror while an entered call can outlive its caller.
@@ -107,6 +107,29 @@ pub struct Context {
     /// invocation: the Orb the record of a `log` is attributed to, and the object whose address
     /// `address` answers, for a resource of an object.
     owner: Option<Owner>,
+}
+
+/// Share the producer's effective opening deadline with the RPC publisher.
+pub(crate) struct StreamOpening {
+    active: Rc<Cell<bool>>,
+    deadline: Cell<Option<std::time::Instant>>,
+}
+
+impl StreamOpening {
+    /// Begin opening before the producer has been admitted.
+    #[cfg(feature = "rpc")]
+    pub(crate) fn new() -> Self {
+        Self {
+            active: Rc::new(Cell::new(true)),
+            deadline: Cell::new(None),
+        }
+    }
+
+    /// End opening before the header reaches the peer.
+    #[cfg(feature = "rpc")]
+    pub(crate) fn publish(&self) {
+        self.active.set(false);
+    }
 }
 
 /// The owner of a resource, as the context of its opener or closer knows it: the name of the Orb,
@@ -129,7 +152,14 @@ impl Context {
     /// Keep a producer's executor deadline scoped to opening, even without a wire timeout.
     #[doc(hidden)]
     pub fn with_callback_deadline(&self, deadline: std::time::Instant) -> Result<Self> {
-        self.derive_deadline(deadline, self.opening.clone())
+        let context = self.derive_deadline(
+            deadline,
+            self.opening.as_ref().map(|opening| opening.active.clone()),
+        )?;
+        if let Some(opening) = &self.opening {
+            opening.deadline.set(context.active_deadline());
+        }
+        Ok(context)
     }
 
     /// Retain the effective deadline without changing the context's authority.
@@ -161,9 +191,18 @@ impl Context {
 
     /// Read the deadline independently of cancellation so the first cause can be resolved.
     fn active_deadline(&self) -> Option<std::time::Instant> {
-        self.deadline
+        let inherited = self
+            .deadline
             .as_ref()
-            .and_then(core::ContextDeadline::active)
+            .and_then(core::ContextDeadline::active);
+        let opening = self.opening.as_ref().and_then(|opening| {
+            opening
+                .active
+                .get()
+                .then(|| opening.deadline.get())
+                .flatten()
+        });
+        inherited.into_iter().chain(opening).min()
     }
 
     /// This context as a resource's opener or closer gets it: attributed to the resource's owner,

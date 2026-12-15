@@ -35,7 +35,7 @@ export function serve(
   };
   type ReservedCall = { receiver: Claim; method: string; arguments: unknown[] };
   type Request = {
-    cancelled: boolean;
+    stopped?: TembraError;
     call: ReservedCall | undefined;
     deadline: number | TembraError | undefined;
   };
@@ -70,6 +70,13 @@ export function serve(
       return new TembraError(Errors.Invalid.RpcRequest, "Invalid call timeout");
     return performance.now() + timeout;
   };
+
+  /** Resolve the wire deadline against a cancellation recorded before dispatch. */
+  const requestCause = ({ stopped, deadline }: Request): TembraError | undefined =>
+    stopped ??
+    (typeof deadline === "number" && performance.now() >= deadline
+      ? new TembraError(Errors.Expired.Deadline)
+      : undefined);
 
   /** Drop a revoked receiver after its last reserved call settles or is discarded. */
   const unreserve = ({ receiver }: ReservedCall) => {
@@ -131,7 +138,8 @@ export function serve(
       }
       if (message.op === RpcOp.Cancel) {
         const request = requests.get(message.payload?.id);
-        if (request) request.cancelled = true;
+        if (request)
+          request.stopped = requestCause(request) ?? new TembraError(Errors.Cancelled.Request);
         calls.get(message.payload?.id)?.cancel();
         return;
       }
@@ -145,14 +153,14 @@ export function serve(
       if (release) pendingReleases++;
       else pending++;
       const request: Request = {
-        cancelled: false,
         call: message.op === RpcOp.Call ? reserveCall(message.payload) : undefined,
         deadline: message.op === RpcOp.Call ? callDeadline(message.payload?.timeoutMs) : undefined,
       };
       requests.set(id, request);
       const execute = async (call: ReservedCall | undefined) => {
         const payload = message.payload;
-        if (request.cancelled) throw new TembraError(Errors.Cancelled.Request);
+        const cause = requestCause(request);
+        if (cause) throw cause;
         switch (message.op) {
           case RpcOp.Describe:
             return host.installedOrbs().map(({ describe, ...info }) => info);
@@ -170,7 +178,7 @@ export function serve(
             const reference = await host.get(payload.service as string, payload.key, {
               principal: options.principal,
             });
-            if (channel.closed || request.cancelled) {
+            if (channel.closed || request.stopped !== undefined) {
               reference.release();
               throw new TembraError(Errors.Gone.Connection);
             }
@@ -223,8 +231,9 @@ export function serve(
             if (!call) throw new TembraError(Errors.Forbidden.Method);
             return host.root(
               async (root) => {
-                if (channel.closed || request.cancelled)
-                  throw new TembraError(Errors.Cancelled.Request);
+                if (channel.closed) throw new TembraError(Errors.Cancelled.Request);
+                const cause = requestCause(request);
+                if (cause) throw cause;
                 const ctx = deadline === undefined ? root : root.withDeadline(deadline);
                 calls.set(id, ctx);
                 try {

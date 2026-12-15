@@ -14,7 +14,7 @@ import { checkSignal } from "./signals.ts";
 
 interface CallObservation {
   abandon?: AbortSignal;
-  checkEntry?: boolean;
+  rpcRequest?: boolean;
   observe?: boolean;
   settled?(completion: Promise<void>): void;
 }
@@ -162,7 +162,7 @@ export class Calls {
         ctx,
         undefined,
         {
-          checkEntry: true,
+          rpcRequest: true,
           settled: (actual) => {
             completion = actual;
           },
@@ -180,7 +180,7 @@ export class Calls {
     arguments_: unknown[],
     ctx: Context,
     capture?: CapturedInvocation,
-    { abandon, checkEntry, settled, observe }: CallObservation = {},
+    { abandon, rpcRequest, settled, observe }: CallObservation = {},
   ): Promise<unknown> {
     const session = this.session;
     try {
@@ -267,13 +267,16 @@ export class Calls {
           };
           const checkCompletion = () => {
             const at = deadline();
-            if (at === undefined || (admitted?.deadline === undefined && performance.now() < at))
+            if (
+              !rpcRequest &&
+              (at === undefined || (admitted?.deadline === undefined && performance.now() < at))
+            )
               return;
             const cause = interruption(signal, at);
             if (cause !== undefined) throw cause;
           };
           const checkMethodEntry = () => {
-            if (!checkEntry) return;
+            if (!rpcRequest) return;
             const cause = interruption(signal, deadline());
             if (cause !== undefined) throw cause;
           };

@@ -40,6 +40,8 @@ mod values;
 
 pub use acquisition::AcquisitionOptions;
 pub use context::Context;
+#[cfg(feature = "rpc")]
+pub(crate) use context::StreamOpening;
 pub use declaration::Declaration;
 pub use log::LogRecord;
 pub use reference::{IssuedCall, Reference};
@@ -335,11 +337,11 @@ impl Host {
 
 #[cfg(test)]
 thread_local! {
-    static TEST_CLOCK: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
+    pub(crate) static TEST_CLOCK: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
 }
 
 /// Read the monotonic instant shared by native deadline and cancellation checks.
-fn monotonic_now() -> std::time::Instant {
+pub(crate) fn monotonic_now() -> std::time::Instant {
     #[cfg(test)]
     if let Some(now) = TEST_CLOCK.get() {
         return now;
