@@ -279,7 +279,6 @@ export async function verifyCompiledHttpDuplex(
             ["content-length", encode(String(total))],
           ],
           trailers: [["x-end", encode("done")]],
-          connect: (1n << 53n) + 1n,
           firstByte: (1n << 64n) - 2n,
           betweenBytes: (1n << 64n) - 1n,
         }),
@@ -317,7 +316,7 @@ export async function verifyCompiledHttpDuplex(
     equal(seen!.method, "CUSTOM", "extension method preserved");
     equal(
       seen!.timeouts,
-      { connect: (1n << 53n) + 1n, firstByte: (1n << 64n) - 2n, betweenBytes: (1n << 64n) - 1n },
+      { firstByte: (1n << 64n) - 2n, betweenBytes: (1n << 64n) - 1n },
       "provider receives exact nanosecond durations",
     );
     equal(seen!.signal.aborted, false, "complete response does not abort provider");
@@ -574,18 +573,20 @@ export async function verifyCompiledHttpFetchLimits(
   });
 }
 
-/** A reported connection phase spends its own budget before the response phase starts. */
-export async function verifyCompiledHttpConnectionPhase(
+/** A reporting provider starts the first-byte phase only when it calls sent. */
+export async function verifyCompiledHttpFirstByte(
   base: object,
   components: PreparedComponent[],
 ): Promise<void> {
   const connecting = Promise.withResolvers<void>();
   const connected = Promise.withResolvers<void>();
   let now = performance.now();
+  let sends = 0;
   let firstChunk!: ReadableStreamDefaultController<Uint8Array>;
   const provider: HttpProvider = {
     reportsRequestSent: true,
     async send(request) {
+      sends++;
       if (request.pathWithQuery === "/missing-sent") return response("invalid");
       if (request.pathWithQuery.endsWith("-first-byte")) {
         request.sent();
@@ -612,9 +613,9 @@ export async function verifyCompiledHttpConnectionPhase(
   Object.defineProperty(performance, "now", { configurable: true, value: () => now });
   try {
     await using({ ...base, httpIdleTimeoutMs: 10 }, components, provider, async (_host, client) => {
-      const exchange = client.exchange(
-        spec("/connect", { connect: 1_000_000_000n, firstByte: 10_000_000n }),
-      );
+      error(await client.exchange(spec("/connect", { connect: 1n })), "ConfigurationError");
+      equal(sends, 0, "connect timeout rejected before sending");
+      const exchange = client.exchange(spec("/connect", { firstByte: 10_000_000n }));
       await connecting.promise;
       now += 50;
       connected.resolve();
@@ -649,7 +650,10 @@ export async function verifyCompiledHttpConnectionPhase(
         "headers received at 8 ms",
       );
       now += 32;
-      equal(ok(await client["close-kept"](), "first pull at 40 ms"), "", "missing byte times out");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      firstChunk.enqueue(encode("late"));
+      firstChunk.close();
+      equal(ok(await client["close-kept"](), "late first pull"), "", "observed expiry wins");
     });
   } finally {
     Reflect.deleteProperty(performance, "now");

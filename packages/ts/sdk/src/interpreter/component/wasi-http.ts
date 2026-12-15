@@ -10,13 +10,7 @@
  * requests and responses use the same resources through the private `ingress` bridge.
  */
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS } from "../../runtime/deadlines.ts";
-import {
-  HttpBodyReader,
-  httpReadBudget,
-  httpReadWindow,
-  type ReadWindow,
-  httpSend,
-} from "../http-timeouts.ts";
+import { HttpBodyReader, httpReadBudget, type ReadDeadline, httpSend } from "../http-timeouts.ts";
 import type { HttpClient } from "../standard-http.ts";
 export type { HttpClient } from "../standard-http.ts";
 import type { ErrorCode } from "wasi:http/types@0.3.0";
@@ -358,8 +352,6 @@ export function httpImports(
       readonly reader: HttpBodyReader | undefined,
       readonly trailers: Promise<readonly HttpField[] | undefined> | undefined,
       readonly length: bigint | undefined,
-      readonly firstByte: ReadWindow | undefined,
-      readonly between: number,
       readonly exchange: AbortController,
       readonly abortUpload: (reason: unknown) => void,
     ) {
@@ -378,11 +370,7 @@ export function httpImports(
       const reader = this.reader;
       const stream = hostBytes(
         async () => {
-          const window =
-            (received === 0n ? this.firstByte : undefined) ?? httpReadWindow(this.between);
-          const next = reader
-            ? await host.physical(() => reader.read(this.exchange.signal, window))
-            : undefined;
+          const next = reader ? await host.physical(() => reader.read()) : undefined;
           if (!next || next.done) {
             if (this.length !== undefined && received !== this.length)
               throw new HttpProviderError({
@@ -538,7 +526,7 @@ export function httpImports(
     const signal = host.signal();
     if (signal.aborted) return fail(internal("request was cancelled"));
     let response: HttpProviderResponse;
-    let firstByte: ReadWindow | undefined;
+    let firstByte: ReadDeadline | undefined;
     try {
       ({ head: response, firstByte } = await httpSend(
         provider,
@@ -571,8 +559,16 @@ export function httpImports(
         throw new HttpProviderError(
           internal("the HTTP provider returned an invalid body") as never,
         );
-      if (response.body) reader = new HttpBodyReader(response.body, firstByte);
+      if (response.body)
+        reader = new HttpBodyReader(
+          response.body,
+          exchange.signal,
+          firstByte,
+          httpReadBudget(idle, timeouts.betweenBytes),
+        );
+      else firstByte?.stop();
     } catch (error) {
+      firstByte?.stop();
       discard(response);
       return fail(errorCode(error));
     }
@@ -582,15 +578,7 @@ export function httpImports(
       () => body.settle(done),
       () => {},
     );
-    const received = new ReceivedBody(
-      reader,
-      response.trailers,
-      length,
-      firstByte,
-      httpReadBudget(idle, timeouts.betweenBytes),
-      exchange,
-      upload.abort,
-    );
+    const received = new ReceivedBody(reader, response.trailers, length, exchange, upload.abort);
     return ok(new Response(fields, received, response.status));
   }
 

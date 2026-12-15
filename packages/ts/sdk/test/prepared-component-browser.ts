@@ -57,7 +57,7 @@ import {
 import {
   verifyCompiledHttpValues,
   verifyCompiledHttpDuplex,
-  verifyCompiledHttpConnectionPhase,
+  verifyCompiledHttpFirstByte,
   verifyCompiledHttpFailures,
   verifyCompiledHttpFetchLimits,
   verifyCompiledHttpLifetime,
@@ -371,8 +371,8 @@ export async function verifyPreparedComponents(engine?: URL): Promise<string[]> 
     ],
     ["compiled WASI HTTP failures", () => verifyCompiledHttpFailures(base, [adapters.client])],
     [
-      "compiled WASI HTTP connection phase",
-      () => verifyCompiledHttpConnectionPhase(base, [adapters.client]),
+      "compiled WASI HTTP first-byte phase",
+      () => verifyCompiledHttpFirstByte(base, [adapters.client]),
     ],
     [
       "compiled WASI HTTP Fetch limits",

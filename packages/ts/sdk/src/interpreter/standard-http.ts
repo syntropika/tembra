@@ -15,13 +15,7 @@
  * call; a refusal is `error-code.HTTP-request-denied`, never a trap.
  */
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS } from "../runtime/deadlines.ts";
-import {
-  HttpBodyReader,
-  httpReadBudget,
-  httpReadWindow,
-  type ReadWindow,
-  httpSend,
-} from "./http-timeouts.ts";
+import { HttpBodyReader, httpReadBudget, type ReadDeadline, httpSend } from "./http-timeouts.ts";
 import type { ErrorCode, Result } from "wasi:http/types@0.3.0";
 import {
   type HttpField,
@@ -324,8 +318,6 @@ class ReceivedBody implements Body {
     readonly trailers: Promise<readonly HttpField[] | undefined> | undefined,
     /** The declared response `Content-Length`, when the response has a framed body. */
     readonly length: bigint | undefined,
-    readonly firstByte: ReadWindow | undefined,
-    readonly betweenBytes: number,
   ) {
     trailers?.catch(() => {});
   }
@@ -360,9 +352,7 @@ class ReceivedBody implements Body {
 
   /** The next non-empty chunk; empty chunks are legal and are not the end of the body. */
   async #read(): Promise<Uint8Array | undefined> {
-    const window =
-      (this.#received === 0 ? this.firstByte : undefined) ?? httpReadWindow(this.betweenBytes);
-    const next = await this.reader?.read(this.signal.signal, window);
+    const next = await this.reader?.read();
     if (!next || next.done) {
       if (this.length !== undefined && BigInt(this.#received) !== this.length)
         throw new HttpProviderError({ tag: "HTTP-response-incomplete" });
@@ -462,7 +452,7 @@ async function send(
     return err(code);
   };
   let response: HttpProviderResponse;
-  let firstByte: ReadWindow | undefined;
+  let firstByte: ReadDeadline | undefined;
   try {
     ({ head: response, firstByte } = await httpSend(
       provider,
@@ -488,8 +478,16 @@ async function send(
     length = framedLength(method, status, fields);
     if (response.body !== null && !(response.body instanceof ReadableStream))
       throw new HttpProviderError(internal("the HTTP provider returned an invalid body"));
-    if (response.body) reader = new HttpBodyReader(response.body, firstByte);
+    if (response.body)
+      reader = new HttpBodyReader(
+        response.body,
+        signal.signal,
+        firstByte,
+        httpReadBudget(idle, timeouts.betweenBytes),
+      );
+    else firstByte?.stop();
   } catch (error) {
+    firstByte?.stop();
     discard(call.host, response);
     return fail(errorCode(error));
   }
@@ -498,16 +496,7 @@ async function send(
     () => body.settle(done),
     () => {},
   );
-  const received = new ReceivedBody(
-    call.host,
-    signal,
-    upload,
-    reader,
-    response.trailers,
-    length,
-    firstByte,
-    httpReadBudget(idle, timeouts.betweenBytes),
-  );
+  const received = new ReceivedBody(call.host, signal, upload, reader, response.trailers, length);
   return ok(new HttpResponse(fields, received, response.status));
 }
 

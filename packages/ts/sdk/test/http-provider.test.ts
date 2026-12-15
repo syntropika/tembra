@@ -85,17 +85,17 @@ test.each([9, 41])("first byte at %i ms with a late first pull", async (at) => {
       await tick();
     }
     now = 40;
-    const read = guest.streamRead(stream, signal);
     if (at === 41) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
       now = at;
       body.controller.enqueue(Uint8Array.of(42));
-      expect(await read).toBeUndefined();
+      expect(await guest.streamRead(stream, signal)).toBeUndefined();
       expect(await guest.futureRead(trailers, OUT_TRAILERS)).toEqual({
         tag: "err",
         val: { tag: "connection-read-timeout" },
       });
     } else {
-      expect(await read).toEqual(Uint8Array.of(42));
+      expect(await guest.streamRead(stream, signal)).toEqual(Uint8Array.of(42));
       expect(await guest.streamRead(stream, signal)).toBeUndefined();
       expect(await guest.futureRead(trailers, OUT_TRAILERS)).toEqual({
         tag: "ok",

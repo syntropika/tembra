@@ -462,29 +462,34 @@ The browser host accepts a typed `HttpProvider.send` adapter with raw byte field
 bodies and trailers. `fetchHttpProvider()` adapts Fetch to that contract, preserving CORS and
 other platform rules. The Fetch adapter buffers uploads up to 8 MiB, combines duplicate
 response fields, and normalizes the URL path. It exposes no response trailers.
-The host enforces timeout options for phases the route can observe. A browser provider
-that sets `reportsRequestSent` calls `request.sent()` after handing the upload to the
-transport. This ends the connect window and starts the first-byte window. For other providers,
-including Fetch, the host refuses explicit `connect-timeout` and `first-byte-timeout` with
-WASI `configuration-error` before sending. On those routes the host applies the body-read window
-from the first pending read. A custom provider also receives the validated raw `pathWithQuery`.
-Fetch redirects are refused. Raw TCP has a separate optional socket-provider
-interface and no ambient browser implementation.
+Every browser provider rejects an explicit `connect-timeout` with WASI
+`configuration-error` before sending. A provider with `reportsRequestSent` calls
+`request.sent()` after handing the upload to the transport. This starts the first-byte
+window. Providers without this capability, including Fetch, reject an explicit
+`first-byte-timeout` before sending. Their initial body-read window starts with
+the guest's first pending read. A custom provider also receives the validated raw
+`pathWithQuery`. Fetch redirects are refused. Raw TCP has a separate optional
+socket-provider interface and no ambient browser implementation.
 
-Outgoing HTTP connects within its callback's deadline. After the RPC header is published,
-a producer's requests follow the stream lifetime and their own request options.
-A shorter guest `connect-timeout` takes precedence
-on routes that support it. The Rust host sets the maximum idle time for
-response reads with `Engine::http_idle_timeout`. It defaults to five minutes.
+Native HTTP connects within its callback's deadline or a shorter guest
+`connect-timeout`. After the RPC header is published, a producer's requests follow
+the stream lifetime and their own request options. The Rust host sets the maximum
+response idle time with `Engine::http_idle_timeout`. It defaults to five minutes.
 Shorter guest `first-byte-timeout` and `between-bytes-timeout` options take precedence
-for their phases. The first-byte window covers response headers and the first body byte
-from the send phase, including time before the first pull. The browser host timestamps
-headers, body chunks and failures at provider delivery. A timely queued byte remains
-readable after the deadline. A stalled read returns `connection-read-timeout`. Once the
-first byte arrives, each pending body read has its own idle window. A steady SSE stream
-remains subject to its enclosing callback or stream lifetime. WASI HTTP bodies use the
+for their phases. The first-byte window covers the response head and first body frame
+from send on routes that observe it.
+
+During the first-byte window, the transport reads one frame ahead of guest demand.
+The first observed frame, EOF, transport error or expiry wins. An accepted frame
+stays available for a later guest pull. Empty chunks do not complete a read
+or renew its deadline. The transport yields between empty reads so cancellation
+can run. After the first frame, each pending guest read gets its own between-bytes
+window. A stalled read returns `connection-read-timeout`. A steady SSE stream remains
+subject to its enclosing callback or stream lifetime. WASI HTTP bodies use the
 standard bindings.
-A zero between-bytes timeout expires on the first pending read and allows bytes already queued.
+
+A blocked JavaScript event loop delays both provider continuations and timers.
+The SDK classifies the outcome by observation order, including provider rejections.
 
 Compiled components run on the same session owner as source Orbs: one Store per Orb
 revision on a dedicated Wasmtime worker, admitted one callback at a time, without

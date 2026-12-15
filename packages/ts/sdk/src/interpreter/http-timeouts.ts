@@ -1,5 +1,4 @@
 import { atDeadline } from "../runtime/deadlines.ts";
-import type { ErrorCode } from "wasi:http/types@0.3.0";
 import {
   type HttpProvider,
   HttpProviderError,
@@ -7,171 +6,192 @@ import {
   type HttpProviderResponse,
 } from "./http-provider.ts";
 
-export interface ReadWindow {
-  at: number;
-  immediate: boolean;
-}
-
-/** Give a zero budget one chance to read a result that is already available. */
-export function httpReadWindow(budget: number): ReadWindow {
-  return { at: performance.now() + budget, immediate: budget === 0 };
-}
-
 /** Select the shorter response timeout, converting the optional WIT nanoseconds. */
 export function httpReadBudget(idle: number, guest?: bigint): number {
-  // WASI durations are in nanoseconds and host timers are in milliseconds.
   return guest === undefined ? idle : Math.min(idle, Number(guest) / 1_000_000);
 }
 
-type Receipt<T> = { at: number } & ({ value: T } | { error: unknown });
+/** Keep one expiry observation across headers and the first body frame. */
+export class ReadDeadline {
+  readonly #expired = new AbortController();
+  readonly signal = this.#expired.signal;
+  readonly stop: () => void;
 
-const readTimeout: ErrorCode = { tag: "connection-read-timeout" };
-
-/** Bound a pending read and classify a delivered result by its receipt time. */
-async function waitForReceipt<T>(
-  received: Promise<Receipt<T>>,
-  signal: AbortSignal | undefined,
-  window?: ReadWindow,
-  timeout = readTimeout,
-): Promise<T> {
-  let stop: (() => void) | undefined;
-  let abort = () => {};
-  const ended = new Promise<never>((_, fail) => {
-    abort = () => fail(signal?.reason ?? new Error("HTTP read was cancelled"));
-    const expire = () => fail(new HttpProviderError(timeout));
-    if (signal?.aborted) abort();
-    else {
-      signal?.addEventListener("abort", abort, { once: true });
-      if (window) {
-        if (window.at <= performance.now()) queueMicrotask(expire);
-        else stop = atDeadline(window.at, expire);
-      }
-    }
-  });
-  try {
-    const receipt = await Promise.race([received, ended]);
-    if (window && !window.immediate && receipt.at >= window.at)
-      throw new HttpProviderError(timeout);
-    if ("error" in receipt) throw receipt.error;
-    return receipt.value;
-  } finally {
-    signal?.removeEventListener("abort", abort);
-    stop?.();
+  constructor(budget: number) {
+    this.stop = atDeadline(performance.now() + budget, () =>
+      this.#expired.abort(new HttpProviderError({ tag: "connection-read-timeout" })),
+    );
   }
 }
 
-type BodyReceipt = Receipt<Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]>>>;
+type BodyFrame = Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]>>;
+type BodyResult = { frame: BodyFrame } | { error: unknown };
 
-/** Timestamp delivery into the SDK, with one first-byte read ahead of guest demand. */
+/** Read ahead during the first-byte phase and take other reads on guest demand. */
 export class HttpBodyReader {
   readonly #reader: ReadableStreamDefaultReader<Uint8Array>;
-  #first: Promise<BodyReceipt> | undefined;
-  #reading: Promise<BodyReceipt> | undefined;
+  readonly #closed = new AbortController();
+  readonly #signal: AbortSignal;
+  #next: Promise<BodyResult> | undefined;
+  #queue: Promise<unknown> = Promise.resolve();
+  #reading: Promise<BodyFrame> | undefined;
 
-  constructor(body: ReadableStream<Uint8Array>, firstByte: ReadWindow | undefined) {
+  constructor(
+    body: ReadableStream<Uint8Array>,
+    signal: AbortSignal,
+    firstByte: ReadDeadline | undefined,
+    readonly betweenBytes: number,
+  ) {
     this.#reader = body.getReader();
-    if (firstByte) this.#first = this.#receive(firstByte);
+    this.#signal = AbortSignal.any([signal, this.#closed.signal]);
+    if (firstByte) this.#next = this.#receive(firstByte);
   }
 
-  /** Use the prefetched byte, or pull under the current read window. */
-  read(signal: AbortSignal, window: ReadWindow) {
-    this.#reading = this.#first ?? this.#receive(window);
-    this.#first = undefined;
-    return waitForReceipt(this.#reading, signal, window);
+  /** Consume the held result or queue a subsequent pull behind the active read. */
+  read(): Promise<BodyFrame> {
+    const next = this.#queue.then(async () => {
+      const reading = this.#next ?? this.#receive(new ReadDeadline(this.betweenBytes));
+      const result = await reading;
+      if ("error" in result) {
+        this.#next = reading;
+        throw result.error;
+      }
+      this.#next = result.frame.done ? reading : undefined;
+      return result.frame;
+    });
+    this.#queue = next.catch(() => {});
+    return next;
   }
 
-  /** Cancel the provider stream and wait for any outstanding read to settle. */
+  /** Stop read-ahead and wait for physical stream cancellation. */
   async cancel(): Promise<void> {
+    this.#closed.abort();
     try {
       await this.#reader.cancel();
     } finally {
-      await (this.#first ?? this.#reading);
+      await this.#reading?.catch(() => {});
     }
   }
 
-  /** Enqueue the receipt at delivery and keep the same budget across empty chunks. */
-  async #receive(window: ReadWindow): Promise<BodyReceipt> {
-    try {
-      for (;;) {
-        const value = await this.#reader.read();
-        const at = performance.now();
-        if (value.done || !(value.value instanceof Uint8Array) || value.value.byteLength)
-          return { at, value };
-        if (at >= window.at) return { at, error: new HttpProviderError(readTimeout) };
-      }
-    } catch (error) {
-      return { at: performance.now(), error };
+  /** Settle on the first observation of a frame, failure, expiry or cancellation. */
+  #receive(deadline: ReadDeadline): Promise<BodyResult> {
+    const result = Promise.withResolvers<BodyResult>();
+    let settled = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const abort = () => finish({ error: this.#signal.reason });
+    const expire = () => finish({ error: deadline.signal.reason });
+    const finish = (value: BodyResult) => {
+      settled = true;
+      clearTimeout(retry);
+      deadline.stop();
+      deadline.signal.removeEventListener("abort", expire);
+      this.#signal.removeEventListener("abort", abort);
+      result.resolve(value);
+    };
+    const read = () => {
+      this.#reading = this.#reader.read();
+      this.#reading.then(
+        (frame) => {
+          this.#reading = undefined;
+          if (settled) return;
+          if (!frame.done && frame.value instanceof Uint8Array && frame.value.byteLength === 0) {
+            // Yield a task turn so an empty stream cannot starve expiry or cancellation.
+            retry = setTimeout(read, 0);
+          } else {
+            finish({ frame });
+          }
+        },
+        (error) => {
+          this.#reading = undefined;
+          if (!settled) finish({ error });
+        },
+      );
+    };
+    if (this.#signal.aborted) abort();
+    else if (deadline.signal.aborted) expire();
+    else {
+      this.#signal.addEventListener("abort", abort, { once: true });
+      deadline.signal.addEventListener("abort", expire, { once: true });
+      read();
     }
+    return result.promise;
   }
 }
 
-/** Observe connection setup before spending the budget for headers and the first byte. */
-export async function httpSend(
+/** Observe headers and transfer the first-byte phase to the body reader. */
+export function httpSend(
   provider: HttpProvider,
   request: Omit<HttpProviderRequest, "sent">,
   signal: AbortSignal | undefined,
   idle: number,
   physical: (operation: () => Promise<HttpProviderResponse>) => Promise<HttpProviderResponse>,
   discard: (response: HttpProviderResponse) => void,
-) {
+): Promise<{ head: HttpProviderResponse; firstByte: ReadDeadline | undefined }> {
   const reportsSent = provider.reportsRequestSent === true;
   const { connect, firstByte: requested } = request.timeouts;
-  if (!reportsSent && (connect !== undefined || requested !== undefined))
-    throw new HttpProviderError(
-      { tag: "configuration-error" },
-      "the HTTP provider cannot observe when the request was sent",
+  if (connect !== undefined)
+    return Promise.reject(
+      new HttpProviderError(
+        { tag: "configuration-error" },
+        "the browser HTTP route cannot observe connection setup",
+      ),
     );
-  const budget = httpReadBudget(idle, requested);
-  const connected = Promise.withResolvers<Receipt<ReadWindow>>();
-  const headers = Promise.withResolvers<Receipt<HttpProviderResponse>>();
-  const connection =
-    connect === undefined ? undefined : httpReadWindow(Number(connect) / 1_000_000);
-  let sent = false;
-  const markSent = () => {
-    if (!reportsSent || sent) return;
-    sent = true;
-    const at = performance.now();
-    connected.resolve({ at, value: { at: at + budget, immediate: budget === 0 } });
+  if (!reportsSent && requested !== undefined)
+    return Promise.reject(
+      new HttpProviderError(
+        { tag: "configuration-error" },
+        "the HTTP provider cannot observe when the request was sent",
+      ),
+    );
+  const headers = Promise.withResolvers<{
+    head: HttpProviderResponse;
+    firstByte: ReadDeadline | undefined;
+  }>();
+  let firstByte: ReadDeadline | undefined;
+  let settled = false;
+  const abort = () => fail(signal?.reason ?? new Error("HTTP send was cancelled"));
+  const expire = () => fail(firstByte?.signal.reason);
+  const finish = () => {
+    if (settled) return false;
+    settled = true;
+    signal?.removeEventListener("abort", abort);
+    firstByte?.signal.removeEventListener("abort", expire);
+    return true;
   };
-  const failed = (error: unknown) => {
-    const receipt = { at: performance.now(), error };
-    connected.resolve(receipt);
-    headers.resolve(receipt);
+  const fail = (error: unknown) => {
+    if (!finish()) return;
+    firstByte?.stop();
+    headers.reject(error);
   };
-  let actual: Promise<HttpProviderResponse> | undefined;
-  try {
-    physical(() => {
-      if (signal?.aborted) return Promise.reject(signal.reason);
-      try {
-        actual = provider.send(Object.freeze({ ...request, sent: markSent }));
-      } catch (error) {
-        failed(error);
-        throw error;
-      }
-      actual.then((value) => {
-        if (reportsSent && !sent) {
-          failed(
-            new HttpProviderError({
-              tag: "internal-error",
-              val: "the HTTP provider returned headers without calling sent()",
-            }),
-          );
-        } else {
-          headers.resolve({ value, at: performance.now() });
-        }
-      }, failed);
-      return actual;
-    }).catch(failed);
-    const firstByte = reportsSent
-      ? await waitForReceipt(connected.promise, signal, connection, {
-          tag: "connection-timeout",
-        })
-      : undefined;
-    const head = await waitForReceipt(headers.promise, signal, firstByte);
-    return { head, firstByte };
-  } catch (error) {
-    // The host can stop observing before the provider physically settles.
-    actual?.then(discard, () => {});
-    throw error;
+  const sent = () => {
+    if (!reportsSent || settled || firstByte) return;
+    firstByte = new ReadDeadline(httpReadBudget(idle, requested));
+    firstByte.signal.addEventListener("abort", expire, { once: true });
+  };
+  const receive = (head: HttpProviderResponse) => {
+    if (reportsSent && !firstByte)
+      fail(
+        new HttpProviderError({
+          tag: "internal-error",
+          val: "the HTTP provider returned headers without calling sent()",
+        }),
+      );
+    if (finish()) headers.resolve({ head, firstByte });
+    else discard(head);
+  };
+  if (signal?.aborted) abort();
+  else {
+    signal?.addEventListener("abort", abort, { once: true });
+    try {
+      physical(() => {
+        if (signal?.aborted) return Promise.reject(signal.reason);
+        const actual = provider.send(Object.freeze({ ...request, sent }));
+        actual.then(receive, fail);
+        return actual;
+      }).catch(fail);
+    } catch (error) {
+      fail(error);
+    }
   }
+  return headers.promise;
 }

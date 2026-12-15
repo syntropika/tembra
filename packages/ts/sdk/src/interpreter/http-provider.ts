@@ -68,7 +68,7 @@ export interface HttpProviderResponse {
   readonly fields: readonly HttpField[];
   /**
    * The response contents, or `null` for none. Empty chunks are allowed. The host can buffer
-   * the first byte's chunk to record its arrival without guest demand. It reads subsequent chunks
+   * the first frame for the guest. It reads subsequent chunks
    * as the guest reads, enforces a declared `Content-Length` (except for `HEAD`, 1xx, 204 and
    * 304), and cancels it once when it releases the response early. The cancel promise acknowledges
    * physical settlement.
@@ -80,8 +80,8 @@ export interface HttpProviderResponse {
 
 /** A host HTTP transport. The promise is physical work: the host tracks it until it settles. */
 export interface HttpProvider {
-  /** If true, call `request.sent()` at send. Otherwise explicit connect and first-byte
-   * timeouts are refused before the provider is called. */
+  /** If true, call `request.sent()` to start the first-byte phase. The browser host refuses
+   * explicit connect timeouts for every provider and first-byte timeouts without this capability. */
   readonly reportsRequestSent?: boolean;
   send(request: HttpProviderRequest): Promise<HttpProviderResponse>;
 }

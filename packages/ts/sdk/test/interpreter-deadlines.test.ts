@@ -9,7 +9,7 @@ import { HttpProviderError, type HttpProviderRequest } from "../src/interpreter/
 import {
   HttpBodyReader,
   httpReadBudget,
-  httpReadWindow,
+  ReadDeadline,
   httpSend,
 } from "../src/interpreter/http-timeouts.ts";
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS } from "../src/runtime/deadlines.ts";
@@ -25,24 +25,27 @@ const httpRequest: Omit<HttpProviderRequest, "sent"> = {
   signal: new AbortController().signal,
 };
 
-test("HTTP refuses unobservable connection timing before invoking the provider", async () => {
+test("HTTP refuses connection timing before invoking either kind of browser provider", async () => {
   let sends = 0;
-  const pending = httpSend(
-    {
-      async send() {
-        sends++;
-        return { status: 200, fields: [], body: null };
+  for (const reportsRequestSent of [false, true]) {
+    const pending = httpSend(
+      {
+        reportsRequestSent,
+        async send() {
+          sends++;
+          return { status: 200, fields: [], body: null };
+        },
       },
-    },
-    { ...httpRequest, timeouts: { connect: 5_000_000n } },
-    httpRequest.signal,
-    10,
-    (send) => send(),
-    () => {},
-  );
-  await expect(pending).rejects.toMatchObject({
-    code: { tag: "configuration-error" },
-  });
+      { ...httpRequest, timeouts: { connect: 5_000_000n } },
+      httpRequest.signal,
+      10,
+      (send) => send(),
+      () => {},
+    );
+    await expect(pending).rejects.toMatchObject({
+      code: { tag: "configuration-error" },
+    });
+  }
   expect(sends).toBe(0);
 });
 
@@ -99,59 +102,57 @@ test("Fetch refuses a first-byte budget and can prepare an upload for 40 ms with
   }
 });
 
-test("HTTP rejection time determines the phase error when the timer runs late", async () => {
-  let now = 0;
-  const clock = spyOn(performance, "now").mockImplementation(() => now);
-  // Keep the real timer dormant while the monotonic clock advances.
-  let armed = Promise.withResolvers<void>();
+/** Let tests deliver the phase timer independently of the monotonic clock. */
+function controlHttpTimer(budget: number) {
+  const timer = Promise.withResolvers<() => void>();
+  const clock = spyOn(performance, "now").mockReturnValue(0);
   const later = setTimeout;
-  const timer = spyOn(globalThis, "setTimeout").mockImplementation(
+  const schedule = spyOn(globalThis, "setTimeout").mockImplementation(
     Object.assign((run: () => void, delay?: number) => {
-      expect(delay).toBe(5);
-      armed.resolve();
+      expect(delay).toBe(budget);
+      timer.resolve(run);
       return later(run, 30_000);
     }, later),
   );
-  try {
-    for (const [sent, phase, cause] of [
-      [false, "connection-timeout", "connection-refused"],
-      [true, "connection-read-timeout", "connection-terminated"],
-    ] as const) {
-      for (const [rejectedAt, expected] of [
-        [4, cause],
-        [500, phase],
-      ] as const) {
-        now = 0;
-        armed = Promise.withResolvers<void>();
-        const answer = Promise.withResolvers<never>();
-        const pending = httpSend(
-          {
-            reportsRequestSent: true,
-            send(request) {
-              if (sent) request.sent();
-              return answer.promise;
-            },
+  return {
+    timer: timer.promise,
+    clock,
+    restore() {
+      schedule.mockRestore();
+      clock.mockRestore();
+    },
+  };
+}
+
+test("HTTP keeps the first observed cause when a rejection and expiry compete", async () => {
+  for (const expiresFirst of [false, true]) {
+    const timing = controlHttpTimer(5);
+    try {
+      const answer = Promise.withResolvers<never>();
+      const pending = httpSend(
+        {
+          reportsRequestSent: true,
+          send(request) {
+            request.sent();
+            return answer.promise;
           },
-          { ...httpRequest, timeouts: sent ? { firstByte: 5_000_000n } : { connect: 5_000_000n } },
-          httpRequest.signal,
-          10,
-          (send) => send(),
-          () => {},
-        );
-        await armed.promise;
-        now = rejectedAt;
-        answer.reject(new HttpProviderError({ tag: cause }));
-        queueMicrotask(() => {
-          now = 600;
-        });
-        await expect(pending).rejects.toMatchObject({
-          code: { tag: expected },
-        });
-      }
+        },
+        { ...httpRequest, timeouts: { firstByte: 5_000_000n } },
+        httpRequest.signal,
+        10,
+        (send) => send(),
+        () => {},
+      );
+      const expire = await timing.timer;
+      timing.clock.mockReturnValue(500);
+      if (expiresFirst) expire();
+      answer.reject(new HttpProviderError({ tag: "connection-terminated" }));
+      await expect(pending).rejects.toMatchObject({
+        code: { tag: expiresFirst ? "connection-read-timeout" : "connection-terminated" },
+      });
+    } finally {
+      timing.restore();
     }
-  } finally {
-    timer.mockRestore();
-    clock.mockRestore();
   }
 });
 
@@ -181,61 +182,103 @@ test("HTTP read timeout uses the configurable idle budget or the shorter guest t
   expect(httpReadBudget(15, 20_000_000n)).toBe(15);
   const budget = httpReadBudget(15, 2_000_000n);
   expect(budget).toBe(2);
-  const timer = Promise.withResolvers<() => void>();
-  const clock = spyOn(performance, "now").mockReturnValue(0);
-  const later = setTimeout;
-  const schedule = spyOn(globalThis, "setTimeout").mockImplementation(
-    Object.assign((run: () => void, ms?: number) => {
-      expect(ms).toBe(budget);
-      timer.resolve(run);
-      return later(run, 30_000);
-    }, later),
-  );
-  const reader = new HttpBodyReader(new ReadableStream({}), undefined);
+  const timing = controlHttpTimer(budget);
+  const reader = new HttpBodyReader(new ReadableStream({}), httpRequest.signal, undefined, budget);
   try {
-    const pending = reader.read(httpRequest.signal, httpReadWindow(budget));
-    clock.mockReturnValue(budget);
-    (await timer.promise)();
+    const pending = reader.read();
+    const expire = await timing.timer;
+    timing.clock.mockReturnValue(budget);
+    expire();
     await expect(pending).rejects.toMatchObject({
       code: { tag: "connection-read-timeout" },
     });
   } finally {
     await reader.cancel();
-    schedule.mockRestore();
-    clock.mockRestore();
+    timing.restore();
   }
 });
 
-test("HTTP read classifies the byte at read completion before the waiting continuation", async () => {
-  let now = 0;
-  const clock = spyOn(performance, "now").mockImplementation(() => now);
-  try {
-    for (const received of [5, 11]) {
-      now = 0;
-      let source!: ReadableStreamDefaultController<Uint8Array>;
-      const body = new ReadableStream<Uint8Array>({
-        start: (controller) => {
+test("HTTP holds the first observed byte or expiry until the guest pulls", async () => {
+  for (const expiresFirst of [false, true]) {
+    const timing = controlHttpTimer(10);
+    let source!: ReadableStreamDefaultController<Uint8Array>;
+    let pulls = 0;
+    const body = new ReadableStream<Uint8Array>(
+      {
+        start(controller) {
           source = controller;
         },
-      });
-      const reader = new HttpBodyReader(body, undefined);
-      const pending = reader.read(httpRequest.signal, httpReadWindow(10));
-      now = received;
+        pull() {
+          pulls++;
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const deadline = new ReadDeadline(10);
+    timing.clock.mockReturnValue(8);
+    const reader = new HttpBodyReader(body, httpRequest.signal, deadline, 10);
+    try {
+      const expire = await timing.timer;
+      expect(pulls).toBe(1);
       const byte = Uint8Array.of(42);
+      if (expiresFirst) {
+        timing.clock.mockReturnValue(10);
+        expire();
+      }
       source.enqueue(byte);
-      source.close();
-      queueMicrotask(() => {
-        now = 12;
-      });
-      if (received === 5) await expect(pending).resolves.toEqual({ done: false, value: byte });
-      else
-        await expect(pending).rejects.toMatchObject({
+      // The clock passes the deadline before the read continuation gets a turn.
+      timing.clock.mockReturnValue(40);
+      await Promise.resolve();
+      if (expiresFirst) {
+        await expect(reader.read()).rejects.toMatchObject({
           code: { tag: "connection-read-timeout" },
         });
+      } else {
+        expect(pulls).toBe(1);
+        await expect(reader.read()).resolves.toEqual({ done: false, value: byte });
+      }
+    } finally {
+      await reader.cancel();
+      timing.restore();
     }
-  } finally {
-    clock.mockRestore();
   }
+});
+
+test("empty HTTP read-ahead yields to cancellation before making another provider read", async () => {
+  const controller = new AbortController();
+  const stopped = new Error("cancelled");
+  let reads = 0;
+  let cancels = 0;
+  const reader = new HttpBodyReader(
+    new ReadableStream<Uint8Array>(
+      {
+        pull(source) {
+          reads++;
+          source.enqueue(new Uint8Array());
+        },
+        cancel() {
+          cancels++;
+        },
+      },
+      { highWaterMark: 0 },
+    ),
+    controller.signal,
+    new ReadDeadline(100),
+    100,
+  );
+  try {
+    await new Promise<void>((resolve) =>
+      setTimeout(() => {
+        controller.abort(stopped);
+        resolve();
+      }, 0),
+    );
+    await expect(reader.read()).rejects.toBe(stopped);
+    expect(reads).toBe(1);
+  } finally {
+    await reader.cancel();
+  }
+  expect(cancels).toBe(1);
 });
 
 test("HTTP rejects headers from a reporting provider that omitted sent", async () => {
