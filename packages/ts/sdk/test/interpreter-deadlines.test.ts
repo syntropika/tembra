@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import { createHost } from "../src/node.ts";
 import { TembraError } from "../src/error.ts";
 import { Errors } from "../src/errors.ts";
 import { Gate } from "../src/interpreter/gate.ts";
@@ -32,7 +33,38 @@ test("HTTP read timeout uses the configurable idle budget or the shorter guest t
   const budget = httpReadBudget(15, 2_000_000n);
   expect(budget).toBe(2);
   const stalled = new Promise<never>(() => {});
-  await expect(httpRead(stalled, undefined, performance.now() + budget)).rejects.toMatchObject({
+  const timer = Promise.withResolvers<() => void>();
+  const pending = httpRead(stalled, undefined, budget, undefined, (at, expire) => {
+    expect(at).toBe(budget);
+    timer.resolve(expire);
+    return () => {};
+  });
+  (await timer.promise)();
+  await expect(pending).rejects.toMatchObject({
     code: { tag: "connection-read-timeout" },
   });
+});
+
+test("a context records cancellation before anyone checks its deadline", async () => {
+  const host = createHost({ now: () => 0 });
+  let time = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => time);
+  try {
+    for (const [cancelAt, code, reason] of [
+      [1, "cancelled", "root"],
+      [2, "expired", "deadline"],
+    ] as const) {
+      time = 0;
+      await host.root((root) => {
+        const deadline = root.withDeadline(2);
+        time = cancelAt;
+        root.cancel();
+        time = 3;
+        expect(() => deadline.check()).toThrow(expect.objectContaining({ code, reason }));
+      });
+    }
+  } finally {
+    clock.mockRestore();
+    await host.close();
+  }
 });

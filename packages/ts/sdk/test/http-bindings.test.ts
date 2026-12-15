@@ -254,12 +254,10 @@ test("standard request and header refusals preserve typed errors without a TypeE
     await expect(engine.fetch("https://exa mple.test/")).rejects.toThrow(
       "host contains whitespace",
     );
-    const refused = (await engine
-      .fetch("https://example.test/", { timeouts: { connect: 1n } })
-      .catch((error: unknown) => error)) as { name: string; code: { tag: string } };
-    expect(refused.name).toBe("HttpError");
-    expect(refused.code.tag).toBe("internal-error");
     expect(calls).toBe(0);
+    const connected = await engine.fetch("https://example.test/", { timeouts: { connect: 1n } });
+    expect(await connected.text()).toBe("unexpected");
+    expect(calls).toBe(1);
     await engine.boundary();
     expect(engine.standard.size).toBe(0);
   } finally {

@@ -584,7 +584,7 @@ export function httpImports(
       reader,
       response.trailers,
       length,
-      httpReadBudget(idle, timeouts.betweenBytes),
+      httpReadBudget(idle, timeouts.betweenBytes || undefined),
       exchange,
       upload.abort,
     );

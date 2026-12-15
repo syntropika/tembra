@@ -683,9 +683,11 @@ fn abandoned_trailers_never_commit_a_truncated_upload() {
 #[test]
 fn first_byte_timeout_is_an_error_code() {
     let _serial = serial();
-    let (address, observed) = peer(|socket| {
+    let (seen, arrived) = tokio::sync::oneshot::channel();
+    let (address, observed) = peer(move |socket| {
         let mut reader = BufReader::new(socket);
         let head = head(&mut reader);
+        seen.send(()).unwrap();
         // Never answer; the client times out and closes.
         let mut rest = Vec::new();
         let _ = reader.read_to_end(&mut rest);
@@ -696,7 +698,9 @@ fn first_byte_timeout_is_an_error_code() {
     runtime
         .block_on(store.run_concurrent(async |access| {
             let mut tasks = Tasks::default();
-            // Options are attached at construction: a 100ms first-byte budget.
+            // The handshake runs on the real I/O reactor. Advance the clock after the peer
+            // sees the request, with a guest budget below the default host idle timeout.
+            let first_byte = Duration::from_secs(30);
             let options =
                 id(&sync(access, &P::call(TYPES, "[constructor]request-options")).unwrap());
             sync(
@@ -704,7 +708,7 @@ fn first_byte_timeout_is_an_error_code() {
                 &P::call(TYPES, "[method]request-options.set-first-byte-timeout")
                     .u64(options)
                     .u8(1)
-                    .u64(100_000_000),
+                    .u64(first_byte.as_nanos().try_into().unwrap()),
             )
             .unwrap();
             let trailers = future_new(access, TRAILERS).unwrap();
@@ -722,7 +726,13 @@ fn first_byte_timeout_is_an_error_code() {
             .unwrap();
             let timed = id(&reply);
             target(access, timed, &address.to_string(), "/slow");
-            assert_eq!(send(access, timed, &mut tasks).await, Err(READ_TIMEOUT));
+            let expire = async move {
+                arrived.await.unwrap();
+                tokio::time::pause();
+                tokio::time::advance(first_byte).await;
+            };
+            let (response, ()) = tokio::join!(send(access, timed, &mut tasks), expire);
+            assert_eq!(response, Err(READ_TIMEOUT));
         }))
         .unwrap();
     assert!(

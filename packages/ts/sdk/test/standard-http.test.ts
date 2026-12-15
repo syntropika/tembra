@@ -142,7 +142,7 @@ test("fields keep raw bytes, duplicates and upstream validation, mutability and 
   await retire(host);
 });
 
-test("request-options: timeouts reach the provider; Fetch refuses a connect timeout; views are immutable", async () => {
+test("request-options: Fetch accepts a fast connection with a timeout and options views are immutable", async () => {
   let calls = 0;
   const { host, guest } = standard(async () => {
     calls++;
@@ -155,11 +155,8 @@ test("request-options: timeouts reach the provider; Fetch refuses a connect time
   const connecting = guest.request("/", {
     options: guest.sync("request-options", "clone", options),
   });
-  expect(await guest.send(connecting.request, new AbortController().signal)).toEqual({
-    tag: "err",
-    val: { tag: "internal-error", val: "browser Fetch has no separate connect timeout" },
-  });
-  expect(calls).toBe(0);
+  expect((await guest.send(connecting.request, new AbortController().signal)).tag).toBe("ok");
+  expect(calls).toBe(1);
   expect(guest.sync("request-options", "setConnectTimeout", options, undefined)).toEqual({
     tag: "ok",
   });
@@ -724,5 +721,38 @@ test("the Fetch adapter buffers at most FETCH_BODY_BYTES and never calls Fetch b
   expect(await sending).toEqual({ tag: "err", val: code });
   expect(await guest.futureRead(result, RESULT)).toEqual({ tag: "err", val: code });
   expect(calls).toBe(0);
+  await retire(host);
+});
+
+test("zero between-bytes timeout leaves streamed Fetch chunks subject to the host idle limit", async () => {
+  const started = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
+  const { host, guest } = standard(
+    async () =>
+      new Response(
+        new ReadableStream({
+          start: (controller) => started.resolve(controller),
+        }),
+      ),
+  );
+  const signal = new AbortController().signal;
+  const options = guest.sync("request-options", "constructor");
+  expect(guest.sync("request-options", "setBetweenBytesTimeout", options, 0n).tag).toBe("ok");
+  const response = await guest.send(guest.request("/", { options }).request, signal);
+  expect(response.tag).toBe("ok");
+  const [stream, trailers] = guest.sync(
+    "response",
+    "consumeBody",
+    response.val,
+    guest.futureNew(RES),
+  );
+  const controller = await started.promise;
+  for (const chunk of ["first", "next"]) {
+    const read = guest.streamRead(stream, signal);
+    controller.enqueue(encoder.encode(chunk));
+    expect(decoder.decode(await read)).toBe(chunk);
+  }
+  controller.close();
+  expect(await guest.streamRead(stream, signal)).toBeUndefined();
+  expect(await guest.futureRead(trailers, OUT_TRAILERS)).toEqual({ tag: "ok", val: undefined });
   await retire(host);
 });

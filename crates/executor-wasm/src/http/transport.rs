@@ -150,7 +150,10 @@ struct Current {
 impl Commands {
     /// A compiled call starts: work it starts later is charged to `call` too.
     pub(crate) fn begin(&self, call: Option<Ledger>) {
-        let mut current = self.0.lock().expect("commands");
+        let mut current = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         current.call = call;
         current.owned.clear();
         current.cancelled = false;
@@ -162,7 +165,10 @@ impl Commands {
     /// taken here, synchronously, and released by each driver after its socket closed.
     pub(crate) fn cancel(&self) {
         let (owned, reading, call) = {
-            let mut current = self.0.lock().expect("commands");
+            let mut current = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             current.cancelled = true;
             (
                 current.owned.clone(),
@@ -180,7 +186,10 @@ impl Commands {
     /// to it, and start the next command's ownership.
     pub(crate) fn end(&self) {
         let (owned, call) = {
-            let mut current = self.0.lock().expect("commands");
+            let mut current = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             current.cancelled = false;
             current.reading.clear();
             (std::mem::take(&mut current.owned), current.call.take())
@@ -190,14 +199,20 @@ impl Commands {
 
     /// The current command's identity.
     pub(crate) fn generation(&self) -> u64 {
-        self.0.lock().expect("commands").generation
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .generation
     }
 
     /// The current command reads `stream`: it owns it until it ends. A first read after the
     /// command was cancelled closes the stream at once, charged to that command.
     pub(crate) fn read(&self, stream: Weak<dyn CallOwned>) {
         let cancelled = {
-            let mut current = self.0.lock().expect("commands");
+            let mut current = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if current.cancelled {
                 Some(current.call.clone())
             } else {
@@ -214,7 +229,9 @@ impl Commands {
 
     fn close(&self, owned: Vec<Weak<Mutex<Link>>>, call: Option<&Ledger>) {
         for link in owned.iter().filter_map(Weak::upgrade) {
-            let mut link = link.lock().expect("link");
+            let mut link = link
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if link.driver && !link.finished && link.close.is_none() {
                 link.close = Some(self.1.hold().and(call));
                 if let Some(driver) = link.waker.take() {
@@ -226,14 +243,22 @@ impl Commands {
 
     /// Hold one unit for the Store and the current command.
     pub(crate) fn hold_current(&self) -> Held {
-        let call = self.0.lock().expect("commands").call.clone();
+        let call = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .call
+            .clone();
         self.1.hold().and(call.as_ref())
     }
 
     /// The body behind `link` was first read now: the current command owns it.
     fn own(&self, link: &Shared<Link>) {
         let cancelled = {
-            let mut current = self.0.lock().expect("commands");
+            let mut current = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             current.owned.push(Arc::downgrade(link));
             current.cancelled.then(|| current.call.clone())
         };
@@ -348,7 +373,8 @@ impl Transport {
         let between_bytes_timeout = self.read_budget(
             options
                 .as_ref()
-                .and_then(|options| options.between_bytes_timeout),
+                .and_then(|options| options.between_bytes_timeout)
+                .filter(|timeout| !timeout.is_zero()),
         );
 
         // `connect_timeout` covers resolution, TCP connect, TLS and the HTTP handshake.
@@ -543,7 +569,10 @@ impl Incoming {
 
 impl Drop for Incoming {
     fn drop(&mut self) {
-        let mut link = self.link.lock().expect("link");
+        let mut link = self
+            .link
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if link.driver && !link.finished {
             // Charged to the command that drops the body, which may be a later one.
             link.teardown = Some(self.commands.hold_current());
@@ -572,14 +601,6 @@ impl http_body::Body for Incoming {
         };
         if first {
             self.commands.own(&self.link);
-        }
-        if self
-            .idle
-            .as_mut()
-            .is_some_and(|idle| tokio::time::Instant::now() >= idle.deadline())
-        {
-            self.timed_out = true;
-            return Poll::Ready(Some(Err(Error::ConnectionReadTimeout)));
         }
         let frame = match Pin::new(&mut self.incoming).poll_frame(context) {
             Poll::Ready(None) => Poll::Ready(None),
@@ -660,7 +681,10 @@ impl std::task::Wake for Arming {
 
     fn wake_by_ref(self: &Arc<Self>) {
         {
-            let mut armed = self.armed.lock().expect("armed");
+            let mut armed = self
+                .armed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if armed.is_none() {
                 *armed = Some(self.commands.hold_current());
             }
@@ -673,7 +697,10 @@ impl Drop for Driver {
     fn drop(&mut self) {
         // Close the socket first; only then is teardown or a close acknowledged.
         drop(self.connection.take());
-        let mut link = self.link.lock().expect("link");
+        let mut link = self
+            .link
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         link.driver = false;
         link.teardown = None;
         link.close = None;
@@ -685,8 +712,14 @@ impl Driver {
     /// reported as a clean transmission.
     fn close(&mut self, error: Error) -> Poll<Result<(), Error>> {
         drop(self.connection.take());
-        self.armed.lock().expect("armed").take();
-        self.link.lock().expect("link").close = None;
+        self.armed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        self.link
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .close = None;
         Poll::Ready(Err(error))
     }
 }
@@ -711,7 +744,10 @@ impl Future for Driver {
             }
         }
         {
-            let mut link = this.link.lock().expect("link");
+            let mut link = this
+                .link
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if link.close.is_some() {
                 drop(link);
                 return this.close(Error::InternalError(Some(
@@ -721,7 +757,10 @@ impl Future for Driver {
             link.waker = Some(context.waker().clone());
         }
         // Any delivered handling result has been processed.
-        this.armed.lock().expect("armed").take();
+        this.armed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         let Some(connection) = this.connection.as_mut() else {
             return Poll::Ready(Ok(()));
         };
@@ -740,6 +779,7 @@ impl Future for Driver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use http_body::Body;
     use http_body_util::BodyExt;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -786,6 +826,46 @@ mod tests {
             next.await,
             Some(Err(Error::ConnectionReadTimeout))
         ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn available_data_wins_when_the_body_is_polled_after_its_timer() {
+        let (mut body, mut wire) = response(DEFAULT_IDLE_TIMEOUT).await;
+        let (woke, ready) = tokio::sync::oneshot::channel();
+        struct Notify(Mutex<Option<tokio::sync::oneshot::Sender<()>>>);
+        impl std::task::Wake for Notify {
+            fn wake(self: Arc<Self>) {
+                if let Some(woke) = self.0.lock().unwrap().take() {
+                    let _ = woke.send(());
+                }
+            }
+        }
+        let waker = Waker::from(Arc::new(Notify(Mutex::new(Some(woke)))));
+        assert!(
+            Pin::new(&mut body)
+                .poll_frame(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+        wire.write_all(b"a").await.unwrap();
+        ready.await.unwrap();
+        tokio::time::advance(DEFAULT_IDLE_TIMEOUT).await;
+        let bytes = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(bytes, "a");
+    }
+
+    #[tokio::test]
+    async fn dropping_a_poisoned_http_body_does_not_panic() {
+        let (mut body, _wire) = response(DEFAULT_IDLE_TIMEOUT).await;
+        let link = Arc::clone(&body.link);
+        let _ = std::panic::catch_unwind(|| {
+            let _guard = link.lock().unwrap();
+            panic!("poison response bookkeeping");
+        });
+        assert!(matches!(
+            body.frame().await,
+            Some(Err(Error::InternalError(_)))
+        ));
+        drop(body);
     }
 
     #[tokio::test(start_paused = true)]

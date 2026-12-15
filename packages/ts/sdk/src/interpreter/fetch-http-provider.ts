@@ -1,6 +1,9 @@
 /** WHATWG Fetch implementation of the host HTTP contract, with explicit platform limits. */
 import { byteString, bytesOf, HttpProviderError, type HttpProvider } from "./http-provider.ts";
 
+import { combinedSignal } from "../runtime/signals.ts";
+import { httpRead, httpReadBudget } from "./http-timeouts.ts";
+
 /** The largest request body `fetchHttpProvider` buffers before calling Fetch. */
 export const FETCH_BODY_BYTES = 8 << 20;
 /** Methods Fetch refuses to send. */
@@ -39,7 +42,7 @@ async function collect(body: ReadableStream<Uint8Array>): Promise<Uint8Array> {
  * - the upload is buffered (at most `FETCH_BODY_BYTES`) and sent after its trailers settled,
  *   so there is no duplex; non-empty request trailers are refused;
  * - responses have no trailers, and Fetch combines duplicate response fields;
- * - there is no separate connect phase: a `connect` timeout is refused;
+ * - Fetch does not expose a connection phase, so the connect timeout bounds the first-byte wait for response headers;
  * - `redirect: "manual"` never follows a redirect, and the opaque result is refused;
  * - `CONNECT`/`TRACE`/`TRACK`, and a body with `GET` or `HEAD`, are refused;
  * - credentials are omitted, and browsers silently drop their forbidden request fields;
@@ -53,8 +56,6 @@ export function fetchHttpProvider(
     async send(request) {
       if (FETCH_FORBIDDEN_METHODS.has(request.method.toUpperCase()))
         throw new HttpProviderError({ tag: "HTTP-request-method-invalid" });
-      if (request.timeouts.connect !== undefined)
-        throw unsupported("browser Fetch has no separate connect timeout");
       const body = request.body ? await collect(request.body) : new Uint8Array();
       if ((await request.trailers)?.length)
         throw unsupported("browser Fetch cannot send request trailers");
@@ -67,16 +68,27 @@ export function fetchHttpProvider(
         throw unsupported(error instanceof Error ? error.message : String(error));
       }
       let response: Response;
+      const connect = request.timeouts.connect;
+      const limit = connect === undefined ? undefined : new AbortController();
+      const at =
+        connect === undefined ? undefined : performance.now() + httpReadBudget(Infinity, connect);
       try {
-        response = await fetch(request.url, {
+        const work = fetch(request.url, {
           method: request.method,
           headers,
           credentials: "omit",
           redirect: "manual",
-          signal: request.signal,
+          signal: limit ? combinedSignal(request.signal, limit.signal) : request.signal,
           ...(body.length ? { body: body as Uint8Array<ArrayBuffer> } : {}),
         });
+        response =
+          at !== undefined
+            ? await httpRead(work, request.signal, at, {
+                tag: "connection-timeout",
+              })
+            : await work;
       } catch (error) {
+        limit?.abort(error);
         if (request.signal.aborted || error instanceof HttpProviderError) throw error;
         throw unsupported(error instanceof Error ? error.message : String(error));
       }

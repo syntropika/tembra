@@ -516,7 +516,7 @@ async function send(
     reader,
     response.trailers,
     length,
-    httpReadBudget(idle, timeouts.betweenBytes),
+    httpReadBudget(idle, timeouts.betweenBytes || undefined),
   );
   return ok(new HttpResponse(fields, received, response.status));
 }

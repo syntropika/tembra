@@ -48,7 +48,7 @@ try {
 
 Factories finish synchronously. Methods and resource callbacks can be asynchronous.
 `host.get()` waits until the object is ready.
-Use `reference.readyWithContext(ctx)` to observe activation under a caller's deadline
+Use `readyWithContext(reference, ctx)` to observe activation under a caller's deadline
 and cancellation. Set a deadline with `ctx.withDeadline(performance.now() + milliseconds)`
 and read it with `ctx.deadline()`. A method call without an explicit context starts its own root.
 Pass an existing context as the last argument to join that operation.
@@ -156,7 +156,7 @@ await host.load("online.wasm", {
 ```
 
 The default Fetch adapter buffers request bodies up to 8 MiB, combines duplicate response
-headers and cannot supply trailers or a separate connect timeout. An application-owned
+headers and cannot supply trailers. Fetch does not expose a connection phase, so the connect timeout also bounds the first-byte wait. An application-owned
 `HttpProvider.send` can expose raw byte fields, pull-based request and response streams and
 trailers. Its request includes the validated raw `pathWithQuery`; `url` is the normalized URL
 used by Fetch. Tembra checks the Orb's origin grant before invoking either implementation.

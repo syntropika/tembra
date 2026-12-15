@@ -461,10 +461,26 @@ export async function verifyCompiledHttpFetchLimits(
   components: PreparedComponent[],
 ): Promise<void> {
   let fetches = 0;
-  const provider = fetchHttpProvider(async () => {
+  const provider = fetchHttpProvider(async (url, init) => {
+    if (url.pathname === "/pending-connect")
+      return new Promise((_resolve, reject) => {
+        init.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+      });
     fetches++;
-    return new Response("ok", {
+    const chunks = ["o", "k"];
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          const chunk = chunks.shift();
+          if (chunk === undefined) controller.close();
+          else controller.enqueue(encode(chunk));
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    return new Response(body, {
       headers: [
+        ["content-type", "text/plain;charset=UTF-8"],
         ["x-dup", "one"],
         ["x-dup", "two"],
       ],
@@ -472,7 +488,6 @@ export async function verifyCompiledHttpFetchLimits(
   });
   await using(base, components, provider, async (_host, client) => {
     for (const change of [
-      { connect: 1n },
       { method: "CONNECT" },
       { method: "GET", chunks: [encode("x")] },
       { method: "POST", trailers: [["x-end", encode("x")]] as Field[] },
@@ -483,7 +498,14 @@ export async function verifyCompiledHttpFetchLimits(
       );
     equal(fetches, 0, "unsupported Fetch requests never reach platform");
     const result = ok(
-      await client.exchange(spec("/supported", { method: "POST", chunks: [encode("body")] })),
+      await client.exchange(
+        spec("/supported", {
+          method: "POST",
+          chunks: [encode("body")],
+          connect: 1n,
+          betweenBytes: 0n,
+        }),
+      ),
       "supported buffered Fetch upload",
     ) as Report;
     equal(decode(result.body), "ok", "Fetch response body");
@@ -497,6 +519,7 @@ export async function verifyCompiledHttpFetchLimits(
     );
     equal(result.trailers, { tag: "ok", val: [] }, "Fetch exposes no response trailers");
     equal(fetches, 1, "supported Fetch request reaches platform once");
+    error(await client.exchange(spec("/pending-connect", { connect: 1n })), "ConnectionTimeout");
   });
 }
 
