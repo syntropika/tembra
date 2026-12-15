@@ -18,10 +18,16 @@ struct Shared {
     active: watch::Sender<Option<Epoch>>,
 }
 
-#[derive(Clone, Copy)]
 struct Epoch {
     id: u64,
-    deadline: Instant,
+    timing: CallbackTiming,
+}
+
+/// The Store deadline and the notification that remote credit took over a stream.
+#[derive(Clone)]
+pub(crate) struct CallbackTiming {
+    pub(crate) deadline: Instant,
+    pub(crate) remote: Option<watch::Receiver<bool>>,
 }
 
 impl Default for CallbackScope {
@@ -35,7 +41,7 @@ impl Default for CallbackScope {
 
 impl CallbackScope {
     /// Open the epoch of a callback that has just been admitted on this Orb's Store.
-    pub(crate) fn begin_callback(&self, deadline: Instant) {
+    pub(crate) fn begin_callback(&self, deadline: Instant, remote: Option<watch::Receiver<bool>>) {
         let mut epoch = self
             .0
             .epoch
@@ -44,7 +50,7 @@ impl CallbackScope {
         *epoch += 1;
         self.0.active.send_replace(Some(Epoch {
             id: *epoch,
-            deadline,
+            timing: CallbackTiming { deadline, remote },
         }));
     }
 
@@ -58,19 +64,32 @@ impl CallbackScope {
         self.0.active.borrow().is_some()
     }
 
-    /// Read the deadline and authority of the active callback in one snapshot.
+    /// Read the deadline stamped at admission for callback metadata.
     pub(crate) fn deadline(&self) -> Option<Instant> {
-        self.0.active.borrow().map(|epoch| epoch.deadline)
+        self.0
+            .active
+            .borrow()
+            .as_ref()
+            .map(|epoch| epoch.timing.deadline)
+    }
+
+    /// Read the deadline and authority of the active callback in one snapshot.
+    pub(crate) fn timing(&self) -> Option<CallbackTiming> {
+        self.0
+            .active
+            .borrow()
+            .as_ref()
+            .map(|epoch| epoch.timing.clone())
     }
 
     /// Capture this callback's epoch now and wake when its owner ends it.
     pub(crate) fn cancelled(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
         let mut active = self.0.active.subscribe();
-        let epoch = active.borrow().map(|epoch| epoch.id);
+        let epoch = active.borrow().as_ref().map(|epoch| epoch.id);
         async move {
             if epoch.is_some() {
                 let _ = active
-                    .wait_for(|active| active.map(|active| active.id) != epoch)
+                    .wait_for(|active| active.as_ref().map(|active| active.id) != epoch)
                     .await;
             }
         }
@@ -85,11 +104,11 @@ mod tests {
     fn an_ended_epoch_is_never_reopened_by_a_stale_owner() {
         let scope = CallbackScope::default();
         assert!(!scope.active());
-        scope.begin_callback(Instant::now());
+        scope.begin_callback(Instant::now(), None);
         let first = scope.cancelled();
         scope.end_callback();
         futures::executor::block_on(first);
-        scope.begin_callback(Instant::now());
+        scope.begin_callback(Instant::now(), None);
         let second = scope.cancelled();
         assert!(scope.active());
         // The first epoch's watcher resolved; the second is still pending.

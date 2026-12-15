@@ -537,13 +537,13 @@ export async function verifyCompiledHttpFetchLimits(
         await client.exchange(spec("/unsupported", change)),
         change.method === "CONNECT" ? "HttpRequestMethodInvalid" : "InternalError",
       );
+    error(await client.exchange(spec("/unsupported", { connect: 0n })), "ConfigurationError");
     equal(fetches, 0, "unsupported Fetch requests never reach platform");
     const result = ok(
       await client.exchange(
         spec("/supported", {
           method: "POST",
           chunks: [encode("body")],
-          connect: 1n,
         }),
       ),
       "supported buffered Fetch upload",
@@ -559,7 +559,7 @@ export async function verifyCompiledHttpFetchLimits(
     );
     equal(result.trailers, { tag: "ok", val: [] }, "Fetch exposes no response trailers");
     equal(fetches, 1, "supported Fetch request reaches platform once");
-    const pending = client.exchange(spec("/delayed-headers", { connect: 0n }));
+    const pending = client.exchange(spec("/delayed-headers"));
     await connected.promise;
     headers.resolve();
     equal(decode((ok(await pending, "delayed Fetch headers") as Report).body), "ok", "Fetch body");
@@ -573,20 +573,38 @@ export async function verifyCompiledHttpConnectionPhase(
 ): Promise<void> {
   const connecting = Promise.withResolvers<void>();
   const connected = Promise.withResolvers<void>();
+  let now = performance.now();
   const provider: HttpProvider = {
     reportsRequestSent: true,
     async send(request) {
       if (request.pathWithQuery === "/missing-sent") return response("invalid");
+      if (request.pathWithQuery === "/late-first-byte") {
+        request.sent();
+        now += 8;
+        return {
+          status: 200,
+          fields: [],
+          body: new ReadableStream<Uint8Array>(
+            {
+              pull(controller) {
+                now += 1;
+                controller.enqueue(encode("late"));
+                controller.close();
+              },
+            },
+            { highWaterMark: 0 },
+          ),
+        };
+      }
       connecting.resolve();
       await connected.promise;
       request.sent();
       return response("connected");
     },
   };
-  let now = performance.now();
   Object.defineProperty(performance, "now", { configurable: true, value: () => now });
   try {
-    await using(base, components, provider, async (_host, client) => {
+    await using({ ...base, httpIdleTimeoutMs: 10 }, components, provider, async (_host, client) => {
       const exchange = client.exchange(
         spec("/connect", { connect: 1_000_000_000n, firstByte: 10_000_000n }),
       );
@@ -600,6 +618,13 @@ export async function verifyCompiledHttpConnectionPhase(
       equal(decode(result.body), "connected", "first-byte budget starts at send");
       equal(result.trailers, { tag: "ok", val: [] }, "response completed");
       error(await client.exchange(spec("/missing-sent")), "InternalError");
+      equal(
+        ok(await client.keep("https", "compiled.example.test", "/late-first-byte"), "timely head"),
+        200,
+        "headers received at 8 ms",
+      );
+      now += 32;
+      equal(ok(await client["close-kept"](), "first pull at 40 ms"), "", "late byte discarded");
     });
   } finally {
     Reflect.deleteProperty(performance, "now");

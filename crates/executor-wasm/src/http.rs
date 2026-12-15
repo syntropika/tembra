@@ -162,8 +162,8 @@ pub(crate) struct Admission {
     /// response head is dropped when it resolves. A body the call reads is closed through the
     /// Store's command boundary (`Transport::commands`).
     pub(crate) cancelled: Option<Cancelled>,
-    /// The absolute deadline of the callback that initiated the connection.
-    pub(crate) deadline: std::time::Instant,
+    /// Connection timing follows the originating callback's opening phase.
+    pub(crate) timing: crate::io::CallbackTiming,
 }
 
 /// A cloneable signal of a compiled call's cancellation or end.
@@ -241,7 +241,7 @@ impl WasiHttpHooks for Hooks {
                 let exchange = Exchange {
                     sending_call: admission.call,
                     handling: Box::into_pin(response),
-                    deadline: admission.deadline,
+                    timing: admission.timing,
                 };
                 transport.send(target, request, options, exchange).await
             };

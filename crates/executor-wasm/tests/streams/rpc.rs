@@ -152,37 +152,6 @@ fn a_backpressured_rpc_producer_refuses_its_revision_and_leaves_other_work_runna
 
 #[test]
 #[ignore = "requires TEMBRA_WASM_STREAM_PRODUCER"]
-fn rpc_credit_can_arrive_after_the_store_callback_budget() {
-    engines(|bytes, interpreted| {
-        let budget = Duration::from_secs(1);
-        let mut fixture = install(bytes, interpreted, budget.as_millis() as u64);
-        let rpc = Rpc::new(&mut fixture);
-        let provider = rpc.get(&mut fixture, SERVICE);
-        let mut stream = rpc.open(
-            &mut fixture,
-            &provider,
-            "frames",
-            json!([4, PIPE_BYTES, CLEAN]),
-        );
-        run(&mut fixture, futures_timer::Delay::new(budget));
-        assert!(!rpc.terminal.get());
-        let bytes = run(&mut fixture, async {
-            let mut bytes = 0;
-            while let Some(chunk) = stream.next().await {
-                bytes += chunk.unwrap().len();
-            }
-            bytes
-        });
-        assert_eq!(bytes, 4 * PIPE_BYTES);
-        assert_eq!(fixture.ping().unwrap(), 42);
-        assert!(fixture.host.errors().is_empty());
-        rpc.close();
-        fixture.close();
-    });
-}
-
-#[test]
-#[ignore = "requires TEMBRA_WASM_STREAM_PRODUCER"]
 fn a_trapped_rpc_producer_releases_its_slot_between_pulls() {
     engines(|bytes, interpreted| {
         let mut fixture = install(bytes, interpreted, 30_000);

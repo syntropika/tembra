@@ -808,7 +808,10 @@ impl Session {
             arguments,
         };
         // Transport streams opened by this callback belong to its epoch until it completes.
-        self.0.io.scope().begin_callback(deadline);
+        self.0
+            .io
+            .scope()
+            .begin_callback(deadline, command.remote_stream.clone());
         if self
             .0
             .commands
@@ -1632,6 +1635,7 @@ mod tests {
                         let scope = crate::io::CallbackScope::default();
                         scope.begin_callback(
                             Instant::now() + Duration::from_millis(engine.limits.timeout_ms),
+                            None,
                         );
                         scope
                     },
@@ -1678,7 +1682,7 @@ mod tests {
                     resolve: false,
                     wasi: wasmtime_wasi::WasiCtxBuilder::new(),
                     allowed: Default::default(),
-                    scope: { let scope = crate::io::CallbackScope::default(); scope.begin_callback(Instant::now() + Duration::from_millis(engine.limits.timeout_ms)); scope },
+                    scope: { let scope = crate::io::CallbackScope::default(); scope.begin_callback(Instant::now() + Duration::from_millis(engine.limits.timeout_ms), None); scope },
                     grants: Default::default(),
                 },
                 Default::default()

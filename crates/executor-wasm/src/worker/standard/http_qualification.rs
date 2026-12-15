@@ -679,6 +679,58 @@ fn abandoned_trailers_never_commit_a_truncated_upload() {
     }
 }
 
+#[test]
+fn a_remote_producer_can_send_wasi_http_after_late_credit() {
+    let _serial = serial();
+    let (address, observed) = peer(|socket| {
+        let mut reader = BufReader::new(socket);
+        let request = head(&mut reader);
+        reader
+            .get_mut()
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+            .unwrap();
+        request
+    });
+    let runtime = runtime();
+    let mut store = store(grant(&format!("http://{address}")), Transport::default());
+    let scope = store.data().callback_scope.clone();
+    runtime
+        .block_on(store.run_concurrent(async |access| {
+            let budget = Duration::from_millis(crate::Limits::default().timeout_ms);
+            let (remote, opening) = tokio::sync::watch::channel(false);
+            let (credit, read) = tokio::sync::oneshot::channel();
+            tokio::time::pause();
+            let at = tokio::time::Instant::now() + budget;
+            scope.begin_callback(at.into_std(), Some(opening.clone()));
+            let mut tasks = Tasks::default();
+            let mut producer = std::pin::pin!(crate::worker::within_callback(
+                at.into_std(),
+                Some(opening),
+                async {
+                    read.await.unwrap();
+                    let request = empty_request(access, &address.to_string(), "/after-credit");
+                    send(access, request, &mut tasks).await
+                },
+            ));
+            assert!(futures::poll!(&mut producer).is_pending());
+            let _published = crate::worker::RemoteStreamAdmission::hold(remote);
+            assert!(futures::poll!(&mut producer).is_pending());
+            tokio::time::advance(budget + Duration::from_millis(1)).await;
+            assert!(futures::poll!(&mut producer).is_pending());
+            tokio::time::resume();
+            credit.send(()).unwrap();
+            let response = producer.await.unwrap().unwrap();
+            sync(access, &P::op(DROP).u64(response)).unwrap();
+        }))
+        .unwrap();
+    assert!(
+        observed
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .starts_with("GET /after-credit ")
+    );
+}
+
 /// Request options keep upstream timeout semantics.
 #[test]
 fn delayed_headers_after_connect_fail_as_a_read_timeout() {

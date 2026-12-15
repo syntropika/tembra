@@ -241,6 +241,7 @@ test("standard request and header refusals preserve typed errors without a TypeE
       ["https://example.test/a?q=1 2", {}, undefined],
       ["https://example.test/", { method: "BAD METHOD" }, undefined],
       ["https://example.test/", { headers: { "bad name": "x" } }, "invalid-syntax"],
+      ["https://example.test/", { timeouts: { connect: 1n } }, "configuration-error"],
     ] as const) {
       const error = (await engine.fetch(url, options).catch((error: unknown) => error)) as {
         name: string;
@@ -255,7 +256,7 @@ test("standard request and header refusals preserve typed errors without a TypeE
       "host contains whitespace",
     );
     expect(calls).toBe(0);
-    const connected = await engine.fetch("https://example.test/", { timeouts: { connect: 1n } });
+    const connected = await engine.fetch("https://example.test/");
     expect(await connected.text()).toBe("unexpected");
     expect(calls).toBe(1);
     await engine.boundary();

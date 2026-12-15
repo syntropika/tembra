@@ -419,7 +419,7 @@ impl crate::http::Authority for GroupAuthority {
     /// returned confirmation asks that call's adapter whether its context is still admitted.
     fn admit(&self) -> Result<crate::http::Admission, crate::http::Refusal> {
         use crate::http::Refusal;
-        let (events, call_work, cancelled, deadline) = {
+        let (events, call_work, cancelled, timing) = {
             let groups = self.0.lock().map_err(|_| Refusal::Unattributed)?;
             let bound = groups
                 .current
@@ -431,7 +431,7 @@ impl crate::http::Authority for GroupAuthority {
                 bound.cancelled.clone(),
                 groups
                     .scope
-                    .deadline()
+                    .timing()
                     .ok_or_else(|| Refusal::Ended("callback ended".into()))?,
             )
         };
@@ -442,7 +442,7 @@ impl crate::http::Authority for GroupAuthority {
             ),
             call: Some(call_work),
             cancelled: Some(cancelled),
-            deadline,
+            timing,
         })
     }
 }

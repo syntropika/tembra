@@ -142,7 +142,7 @@ test("fields keep raw bytes, duplicates and upstream validation, mutability and 
   await retire(host);
 });
 
-test("request-options: Fetch accepts a fast connection with a timeout and options views are immutable", async () => {
+test("request-options: Fetch rejects an explicit connect timeout and options views are immutable", async () => {
   let calls = 0;
   const { host, guest } = standard(async () => {
     calls++;
@@ -155,8 +155,11 @@ test("request-options: Fetch accepts a fast connection with a timeout and option
   const connecting = guest.request("/", {
     options: guest.sync("request-options", "clone", options),
   });
-  expect((await guest.send(connecting.request, new AbortController().signal)).tag).toBe("ok");
-  expect(calls).toBe(1);
+  expect(await guest.send(connecting.request, new AbortController().signal)).toEqual({
+    tag: "err",
+    val: { tag: "configuration-error" },
+  });
+  expect(calls).toBe(0);
   expect(guest.sync("request-options", "setConnectTimeout", options, undefined)).toEqual({
     tag: "ok",
   });
@@ -757,16 +760,14 @@ test("zero between-bytes timeout refuses to wait after receiving the first chunk
   await retire(host);
 });
 
-test("Fetch with a connect timeout can receive delayed response headers", async () => {
+test("Fetch with default connection behavior can receive delayed response headers", async () => {
   const connecting = Promise.withResolvers<void>();
   const headers = Promise.withResolvers<Response>();
   const { host, guest } = standard(() => {
     connecting.resolve();
     return headers.promise;
   });
-  const options = guest.sync("request-options", "constructor");
-  expect(guest.sync("request-options", "setConnectTimeout", options, 0n).tag).toBe("ok");
-  const pending = guest.send(guest.request("/", { options }).request, new AbortController().signal);
+  const pending = guest.send(guest.request("/").request, new AbortController().signal);
   await connecting.promise;
   headers.resolve(new Response(null, { status: 204 }));
   const result = await pending;

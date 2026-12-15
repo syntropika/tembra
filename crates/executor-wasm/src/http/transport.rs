@@ -115,7 +115,7 @@ pub(crate) struct Exchange {
     /// never outlive them and are counted by the Store's work ledger).
     pub(crate) sending_call: Option<Ledger>,
     pub(crate) handling: Handling,
-    pub(crate) deadline: std::time::Instant,
+    pub(crate) timing: crate::io::CallbackTiming,
 }
 
 /// The Store's command boundary for body ownership. Commands (source callbacks, compiled calls)
@@ -407,7 +407,7 @@ impl Transport {
             Joined(task).await?
         };
         let (mut sender, connection) = connect_within(
-            exchange.deadline,
+            exchange.timing,
             options.as_ref().and_then(|options| options.connect_timeout),
             connect,
         )
@@ -429,15 +429,18 @@ impl Transport {
                 .map_err(|_| Error::HttpRequestUriInvalid)?,
         );
         let send = async move {
-            let started = tokio::time::Instant::now();
-            let response = tokio::time::timeout(first_byte_timeout, sender.send_request(request))
+            let first_byte = FirstByte::new(first_byte_timeout);
+            let response = tokio::time::timeout_at(first_byte.at, sender.send_request(request))
                 .await
                 .map_err(|_| Error::ConnectionReadTimeout)?
                 .map_err(Error::from)?;
+            if first_byte.expired() {
+                return Err(Error::ConnectionReadTimeout);
+            }
             Ok::<_, Error>(response.map(|incoming| {
                 Incoming::new(
                     incoming,
-                    first_byte_timeout.saturating_sub(started.elapsed()),
+                    first_byte,
                     between_bytes_timeout,
                     body_link,
                     commands,
@@ -508,20 +511,22 @@ async fn establish(
         .map_err(Error::from)
 }
 
-/// Bound the whole connection phase by the earlier callback or guest deadline.
+/// Apply the request's connect option and the callback deadline while it is active.
 async fn connect_within<T>(
-    callback: std::time::Instant,
+    timing: crate::io::CallbackTiming,
     guest: Option<Duration>,
     connect: impl Future<Output = Result<T, Error>>,
 ) -> Result<T, Error> {
-    let now = tokio::time::Instant::now();
-    let callback = tokio::time::Instant::from_std(callback);
-    if callback <= now {
-        return Err(Error::ConnectionTimeout);
-    }
-    let remaining = callback - now;
-    let budget = guest.map_or(remaining, |guest| guest.min(remaining));
-    crate::worker::within((now + budget).into_std(), connect)
+    let guest = guest.map(|budget| tokio::time::sleep(budget).deadline().into_std());
+    let connect = async {
+        match guest {
+            Some(at) => crate::worker::within(at, connect)
+                .await
+                .ok_or(Error::ConnectionTimeout)?,
+            None => connect.await,
+        }
+    };
+    crate::worker::within_callback(timing.deadline, timing.remote, connect)
         .await
         .ok_or(Error::ConnectionTimeout)?
 }
@@ -543,12 +548,33 @@ struct Link {
     waker: Option<Waker>,
 }
 
+/// One window covers both response headers and the first body byte.
+struct FirstByte {
+    at: tokio::time::Instant,
+    immediate: bool,
+}
+
+impl FirstByte {
+    /// Start the window at send. A zero budget still allows an immediate result.
+    fn new(budget: Duration) -> Self {
+        Self {
+            at: tokio::time::sleep(budget).deadline(),
+            immediate: budget.is_zero(),
+        }
+    }
+
+    /// Check elapsed time for a positive budget, even before the first pull.
+    fn expired(&self) -> bool {
+        !self.immediate && tokio::time::Instant::now() >= self.at
+    }
+}
+
 /// A response body whose first read assigns ownership.
-/// Only time spent waiting for a read counts as idle because a consumer that stops reading applies backpressure.
+/// After the first byte, only time spent waiting for a read counts as idle.
 struct Incoming {
     incoming: hyper::body::Incoming,
     idle: Option<Pin<Box<tokio::time::Sleep>>>,
-    first_byte: Option<Duration>,
+    first_byte: Option<FirstByte>,
     between_bytes: Duration,
     timed_out: bool,
     link: Shared<Link>,
@@ -556,10 +582,10 @@ struct Incoming {
 }
 
 impl Incoming {
-    /// Retain the configured budget until the first read waits for data.
+    /// Retain the send phase's deadline through the first read.
     fn new(
         incoming: hyper::body::Incoming,
-        first_byte: Duration,
+        first_byte: FirstByte,
         between_bytes: Duration,
         link: Shared<Link>,
         commands: Commands,
@@ -611,6 +637,12 @@ impl http_body::Body for Incoming {
         if first {
             self.commands.own(&self.link);
         }
+        if !self.incoming.is_end_stream()
+            && self.first_byte.as_ref().is_some_and(FirstByte::expired)
+        {
+            self.timed_out = true;
+            return Poll::Ready(Some(Err(Error::ConnectionReadTimeout)));
+        }
         let frame = match Pin::new(&mut self.incoming).poll_frame(context) {
             Poll::Ready(None) => Poll::Ready(None),
             Poll::Ready(Some(Err(error))) => Poll::Ready(Some(Err(if error.is_timeout() {
@@ -626,11 +658,17 @@ impl http_body::Body for Incoming {
                 Poll::Ready(Some(Ok(frame)))
             }
             Poll::Pending => {
-                let timeout = self.first_byte.unwrap_or(self.between_bytes);
-                if !timeout.is_zero() {
-                    let idle = self
-                        .idle
-                        .get_or_insert_with(|| Box::pin(tokio::time::sleep(timeout)));
+                let between = self.between_bytes;
+                let first = self.first_byte.as_ref();
+                if first.map_or(!between.is_zero(), |first| !first.immediate) {
+                    let at = first.map(|first| first.at);
+                    let idle =
+                        self.idle.get_or_insert_with(|| {
+                            Box::pin(at.map_or_else(
+                                || tokio::time::sleep(between),
+                                tokio::time::sleep_until,
+                            ))
+                        });
                     ready!(idle.as_mut().poll(context));
                 }
                 self.timed_out = true;
@@ -819,7 +857,7 @@ mod tests {
         let (response, ()) = tokio::join!(send.send_request(request), server_head);
         let body = Incoming::new(
             response.unwrap().into_body(),
-            first_byte,
+            FirstByte::new(first_byte),
             between_bytes,
             Arc::default(),
             Transport::default().commands,
@@ -838,6 +876,24 @@ mod tests {
             next.await,
             Some(Err(Error::ConnectionReadTimeout))
         ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_late_first_pull_cannot_restart_the_send_budget() {
+        let started = tokio::time::Instant::now();
+        let first = FirstByte::new(Duration::from_millis(10));
+        tokio::time::advance(Duration::from_millis(8)).await;
+        let (mut body, mut wire) = response(Duration::ZERO, DEFAULT_IDLE_TIMEOUT).await;
+        body.first_byte = Some(first);
+        tokio::time::advance(started + Duration::from_millis(40) - tokio::time::Instant::now())
+            .await;
+        let mut read = pin!(body.frame());
+        assert!(matches!(
+            futures::poll!(&mut read),
+            Poll::Ready(Some(Err(Error::ConnectionReadTimeout)))
+        ));
+        tokio::time::advance(Duration::from_millis(1)).await;
+        wire.write_all(b"a").await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]
@@ -874,6 +930,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn available_data_wins_when_the_body_is_polled_after_its_timer() {
         let (mut body, mut wire) = response(DEFAULT_IDLE_TIMEOUT, DEFAULT_IDLE_TIMEOUT).await;
+        wire.write_all(b"a").await.unwrap();
+        body.frame().await.unwrap().unwrap();
         let (woke, ready) = tokio::sync::oneshot::channel();
         struct Notify(Mutex<Option<tokio::sync::oneshot::Sender<()>>>);
         impl std::task::Wake for Notify {
@@ -889,11 +947,11 @@ mod tests {
                 .poll_frame(&mut Context::from_waker(&waker))
                 .is_pending()
         );
-        wire.write_all(b"a").await.unwrap();
+        wire.write_all(b"b").await.unwrap();
         ready.await.unwrap();
         tokio::time::advance(DEFAULT_IDLE_TIMEOUT).await;
         let bytes = body.frame().await.unwrap().unwrap().into_data().unwrap();
-        assert_eq!(bytes, "a");
+        assert_eq!(bytes, "b");
     }
 
     #[tokio::test]
@@ -965,7 +1023,10 @@ mod tests {
             let started = tokio::time::Instant::now();
             let callback = (started + Duration::from_secs(8)).into_std();
             let mut connect = std::pin::pin!(connect_within(
-                callback,
+                crate::io::CallbackTiming {
+                    deadline: callback,
+                    remote: None
+                },
                 requested.map(Duration::from_secs),
                 std::future::pending::<Result<(), Error>>(),
             ));
@@ -976,6 +1037,27 @@ mod tests {
             assert!(matches!(connect.await, Err(Error::ConnectionTimeout)));
             assert!(tokio::time::Instant::now() - started < Duration::from_secs(expected + 1));
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn publication_ends_the_opening_connect_deadline_but_keeps_the_request_option() {
+        let started = tokio::time::Instant::now();
+        let (remote, opening) = tokio::sync::watch::channel(false);
+        let mut connect = pin!(connect_within(
+            crate::io::CallbackTiming {
+                deadline: (started + Duration::from_secs(2)).into_std(),
+                remote: Some(opening),
+            },
+            Some(Duration::from_secs(4)),
+            std::future::pending::<Result<(), Error>>(),
+        ));
+        assert!(futures::poll!(&mut connect).is_pending());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let _published = crate::worker::RemoteStreamAdmission::hold(remote);
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert!(futures::poll!(&mut connect).is_pending());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(matches!(connect.await, Err(Error::ConnectionTimeout)));
     }
 
     /// Later work (a body first read, dropped, or closed in a later command) is charged to the

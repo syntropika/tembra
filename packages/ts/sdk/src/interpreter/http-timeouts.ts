@@ -7,7 +7,7 @@ import {
   type HttpProviderResponse,
 } from "./http-provider.ts";
 
-interface ReadWindow {
+export interface ReadWindow {
   at: number;
   immediate: boolean;
 }
@@ -131,8 +131,8 @@ export async function httpSend(
     const { value: firstByte } = await waitForReceipt(connected.promise, signal, connection, {
       tag: "connection-timeout",
     });
-    const { value: head, at } = await waitForReceipt(headers.promise, signal, firstByte);
-    return { head, firstByte: Math.max(0, firstByte.at - at) };
+    const { value: head } = await waitForReceipt(headers.promise, signal, firstByte);
+    return { head, firstByte };
   } catch (error) {
     // The host can stop observing before the provider physically settles.
     actual?.then(discard, () => {});

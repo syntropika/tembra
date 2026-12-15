@@ -1,7 +1,7 @@
 // The typed `HttpProvider` transport behind browser `wasi:http`: a raw provider receives the
 // exact guest upload as a pull stream and returns raw fields, a body stream and trailers. These
 // tests drive it with raw guest packets and local deterministic providers only.
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { WRITE_CLOSED } from "../src/interpreter/standard-codec.ts";
 import {
   type HttpField,
@@ -53,6 +53,43 @@ function source(ack: Promise<void> = Promise.resolve()) {
 }
 
 const field = (name: string, ...bytes: number[]): HttpField => [name, Uint8Array.from(bytes)];
+
+test("a late first pull cannot restart the first-byte timeout", async () => {
+  const { provider, answers } = manual();
+  const { host, guest } = standard(provider);
+  const signal = new AbortController().signal;
+  const body = source();
+  let now = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => now);
+  try {
+    const options = guest.sync("request-options", "constructor");
+    guest.sync("request-options", "setFirstByteTimeout", options, 10_000_000n);
+    const sending = guest.send(guest.request("/", { options }).request, signal);
+    await tick();
+    now = 8;
+    answers[0]!({ status: 200, fields: [], body: body.body });
+    const response = await sending;
+    expect(response.tag).toBe("ok");
+    const [stream, trailers] = guest.sync(
+      "response",
+      "consumeBody",
+      response.val,
+      guest.futureNew(RES),
+    );
+    now = 40;
+    const read = guest.streamRead(stream, signal);
+    now = 41;
+    body.controller.enqueue(Uint8Array.of(42));
+    expect(await read).toBeUndefined();
+    expect(await guest.futureRead(trailers, OUT_TRAILERS)).toEqual({
+      tag: "err",
+      val: { tag: "connection-read-timeout" },
+    });
+  } finally {
+    clock.mockRestore();
+    await retire(host);
+  }
+});
 
 test("duplex: the provider pulls request chunks and the guest reads the response before upload EOF", async () => {
   const { provider, requests, answers } = manual();

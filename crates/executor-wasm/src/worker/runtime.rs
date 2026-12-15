@@ -259,9 +259,9 @@ struct CallbackAuthority(crate::io::CallbackScope);
 
 impl crate::http::Authority for CallbackAuthority {
     fn admit(&self) -> Result<crate::http::Admission, crate::http::Refusal> {
-        let deadline = self
+        let timing = self
             .0
-            .deadline()
+            .timing()
             .ok_or_else(|| crate::http::Refusal::Ended("callback ended".into()))?;
         // Source sends are callback-owned Store tasks: the Store ledger is their owner.
         Ok(crate::http::Admission {
@@ -269,7 +269,7 @@ impl crate::http::Authority for CallbackAuthority {
             call: None,
             // Source sends are aborted with their callback's Store tasks instead.
             cancelled: None,
-            deadline,
+            timing,
         })
     }
 }
@@ -707,6 +707,7 @@ pub(super) fn test_state(ctx: wasmtime_wasi::WasiCtx) -> State {
     scope.begin_callback(
         std::time::Instant::now()
             + std::time::Duration::from_millis(crate::Limits::default().timeout_ms),
+        None,
     );
     State {
         diagnostics: super::diagnostics::Diagnostics {

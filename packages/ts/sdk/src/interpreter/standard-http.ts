@@ -20,6 +20,7 @@ import {
   httpRead,
   httpReadBudget,
   httpReadWindow,
+  type ReadWindow,
   httpSend,
 } from "./http-timeouts.ts";
 import type { ErrorCode, Result } from "wasi:http/types@0.3.0";
@@ -325,7 +326,7 @@ class ReceivedBody implements Body {
     readonly trailers: Promise<readonly HttpField[] | undefined> | undefined,
     /** The declared response `Content-Length`, when the response has a framed body. */
     readonly length: bigint | undefined,
-    readonly firstByte: number,
+    readonly firstByte: ReadWindow,
     readonly betweenBytes: number,
   ) {
     trailers?.catch(() => {});
@@ -361,7 +362,7 @@ class ReceivedBody implements Body {
 
   /** The next non-empty chunk; empty chunks are legal and are not the end of the body. */
   async #read(): Promise<Uint8Array | undefined> {
-    const window = httpReadWindow(this.#received === 0 ? this.firstByte : this.betweenBytes);
+    const window = this.#received === 0 ? this.firstByte : httpReadWindow(this.betweenBytes);
     for (;;) {
       const next = this.reader ? await this.#next(this.reader, window) : undefined;
       if (!next || next.done) {
@@ -483,7 +484,7 @@ async function send(
     return err(code);
   };
   let response: HttpProviderResponse;
-  let firstByte: number;
+  let firstByte: ReadWindow;
   try {
     ({ head: response, firstByte } = await httpSend(
       provider,

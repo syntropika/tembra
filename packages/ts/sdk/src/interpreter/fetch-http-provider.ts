@@ -39,7 +39,7 @@ async function collect(body: ReadableStream<Uint8Array>): Promise<Uint8Array> {
  * - the upload is buffered (at most `FETCH_BODY_BYTES`) and sent after its trailers settled,
  *   so there is no duplex; non-empty request trailers are refused;
  * - responses have no trailers, and Fetch combines duplicate response fields;
- * - Fetch owns connection setup and exposes no connect phase on which to enforce a connect timeout;
+ * - Fetch owns connection setup and refuses an explicit connect timeout;
  * - `redirect: "manual"` never follows a redirect, and the opaque result is refused;
  * - `CONNECT`/`TRACE`/`TRACK`, and a body with `GET` or `HEAD`, are refused;
  * - credentials are omitted, and browsers silently drop their forbidden request fields;
@@ -51,6 +51,11 @@ export function fetchHttpProvider(
 ): HttpProvider {
   return {
     async send(request) {
+      if (request.timeouts.connect !== undefined)
+        throw new HttpProviderError(
+          { tag: "configuration-error" },
+          "browser Fetch cannot enforce connect-timeout",
+        );
       if (FETCH_FORBIDDEN_METHODS.has(request.method.toUpperCase()))
         throw new HttpProviderError({ tag: "HTTP-request-method-invalid" });
       const body = request.body ? await collect(request.body) : new Uint8Array();

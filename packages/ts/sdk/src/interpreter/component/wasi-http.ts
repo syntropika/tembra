@@ -15,6 +15,7 @@ import {
   httpRead,
   httpReadBudget,
   httpReadWindow,
+  type ReadWindow,
   httpSend,
 } from "../http-timeouts.ts";
 import type { HttpClient } from "../standard-http.ts";
@@ -355,7 +356,7 @@ export function httpImports(
       readonly reader: ReadableStreamDefaultReader<Uint8Array> | undefined,
       readonly trailers: Promise<readonly HttpField[] | undefined> | undefined,
       readonly length: bigint | undefined,
-      readonly firstByte: number,
+      readonly firstByte: ReadWindow,
       readonly between: number,
       readonly exchange: AbortController,
       readonly abortUpload: (reason: unknown) => void,
@@ -375,7 +376,7 @@ export function httpImports(
       const reader = this.reader;
       const stream = hostBytes(
         async () => {
-          const window = httpReadWindow(received === 0n ? this.firstByte : this.between);
+          const window = received === 0n ? this.firstByte : httpReadWindow(this.between);
           for (;;) {
             const next = reader
               ? await host.physical(() => httpRead(reader.read(), this.exchange.signal, window))
@@ -538,7 +539,7 @@ export function httpImports(
     const signal = host.signal();
     if (signal.aborted) return fail(internal("request was cancelled"));
     let response: HttpProviderResponse;
-    let firstByte: number;
+    let firstByte: ReadWindow;
     try {
       ({ head: response, firstByte } = await httpSend(
         provider,
