@@ -224,6 +224,7 @@ export async function verifyCompiledHttpDuplex(
   let settle!: (value: readonly HttpField[]) => void;
   const trailers = new Promise<readonly HttpField[]>((resolve) => (settle = resolve));
   const provider: HttpProvider = {
+    reportsRequestSent: true,
     async send(request) {
       seen = request;
       equal(pulls, 0, "no upload read-ahead before provider demand");
@@ -252,6 +253,7 @@ export async function verifyCompiledHttpDuplex(
         { highWaterMark: 0 },
       );
       headPublished = true;
+      request.sent();
       return {
         status: 207,
         fields: [
@@ -332,7 +334,9 @@ export async function verifyCompiledHttpFailures(
   const emptyChunks = 10_000;
   let emptyReads = 0;
   const provider: HttpProvider = {
+    reportsRequestSent: true,
     async send(request) {
+      request.sent();
       calls++;
       if (request.pathWithQuery === "/dns")
         throw new HttpProviderError({ tag: "DNS-error", val: { rcode: "NXDOMAIN", infoCode: 7 } });
@@ -538,6 +542,10 @@ export async function verifyCompiledHttpFetchLimits(
         change.method === "CONNECT" ? "HttpRequestMethodInvalid" : "InternalError",
       );
     error(await client.exchange(spec("/unsupported", { connect: 0n })), "ConfigurationError");
+    error(
+      await client.exchange(spec("/unsupported", { firstByte: 10_000_000n })),
+      "ConfigurationError",
+    );
     equal(fetches, 0, "unsupported Fetch requests never reach platform");
     const result = ok(
       await client.exchange(
@@ -574,11 +582,12 @@ export async function verifyCompiledHttpConnectionPhase(
   const connecting = Promise.withResolvers<void>();
   const connected = Promise.withResolvers<void>();
   let now = performance.now();
+  let firstChunk!: ReadableStreamDefaultController<Uint8Array>;
   const provider: HttpProvider = {
     reportsRequestSent: true,
     async send(request) {
       if (request.pathWithQuery === "/missing-sent") return response("invalid");
-      if (request.pathWithQuery === "/late-first-byte") {
+      if (request.pathWithQuery.endsWith("-first-byte")) {
         request.sent();
         now += 8;
         return {
@@ -586,10 +595,8 @@ export async function verifyCompiledHttpConnectionPhase(
           fields: [],
           body: new ReadableStream<Uint8Array>(
             {
-              pull(controller) {
-                now += 1;
-                controller.enqueue(encode("late"));
-                controller.close();
+              start(controller) {
+                firstChunk = controller;
               },
             },
             { highWaterMark: 0 },
@@ -619,12 +626,30 @@ export async function verifyCompiledHttpConnectionPhase(
       equal(result.trailers, { tag: "ok", val: [] }, "response completed");
       error(await client.exchange(spec("/missing-sent")), "InternalError");
       equal(
+        ok(
+          await client.keep("https", "compiled.example.test", "/queued-first-byte"),
+          "timely head",
+        ),
+        200,
+        "headers received at 8 ms",
+      );
+      now += 1;
+      firstChunk.enqueue(encode("queued"));
+      firstChunk.close();
+      await Promise.resolve();
+      now += 31;
+      equal(
+        ok(await client["close-kept"](), "first pull at 40 ms"),
+        "queued",
+        "timely byte accepted",
+      );
+      equal(
         ok(await client.keep("https", "compiled.example.test", "/late-first-byte"), "timely head"),
         200,
         "headers received at 8 ms",
       );
       now += 32;
-      equal(ok(await client["close-kept"](), "first pull at 40 ms"), "", "late byte discarded");
+      equal(ok(await client["close-kept"](), "first pull at 40 ms"), "", "missing byte times out");
     });
   } finally {
     Reflect.deleteProperty(performance, "now");

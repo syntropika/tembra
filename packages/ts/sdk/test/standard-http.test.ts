@@ -650,23 +650,20 @@ test("redirects are never followed; provider codes, timeouts and failures map to
     tag: "err",
     val: { tag: "internal-error", val: "Failed to fetch" },
   });
-  // first-byte-timeout bounds the wait for response headers.
-  next = (init) =>
-    new Promise((_, reject) =>
-      init.signal!.addEventListener("abort", () =>
-        reject(new DOMException("aborted", "AbortError")),
-      ),
-    );
+  // Fetch cannot observe the start of the first-byte phase.
+  next = async () => {
+    throw new Error("unsupported timeout reached Fetch");
+  };
   const options = guest.sync("request-options", "constructor");
   expect(guest.sync("request-options", "setFirstByteTimeout", options, 1_000_000n).tag).toBe("ok");
   expect(await guest.send(guest.request("/", { options }).request, signal)).toEqual({
     tag: "err",
-    val: { tag: "connection-read-timeout" },
+    val: { tag: "configuration-error" },
   });
   // The head is already available, but the first byte can still time out.
   next = async () => new Response(new ReadableStream({}));
   const quiet = guest.sync("request-options", "constructor");
-  expect(guest.sync("request-options", "setFirstByteTimeout", quiet, 5_000_000n).tag).toBe("ok");
+  expect(guest.sync("request-options", "setBetweenBytesTimeout", quiet, 5_000_000n).tag).toBe("ok");
   const response = (await guest.send(guest.request("/", { options: quiet }).request, signal)).val;
   const [stream, trailersOut] = guest.sync(
     "response",

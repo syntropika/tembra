@@ -222,8 +222,13 @@ test("M1: the host enforces both timeouts for a provider that ignores its signal
   const fed = feed(ack.promise);
   let calls = 0;
   const provider: HttpProvider = {
-    send: () =>
-      calls++ === 0 ? late.promise : Promise.resolve({ status: 200, fields: [], body: fed.body }),
+    reportsRequestSent: true,
+    send(request) {
+      request.sent();
+      return calls++ === 0
+        ? late.promise
+        : Promise.resolve({ status: 200, fields: [], body: fed.body });
+    },
   };
   const { host, guest } = standard(provider);
   const signal = new AbortController().signal;

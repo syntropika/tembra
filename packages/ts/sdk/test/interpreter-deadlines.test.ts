@@ -4,14 +4,156 @@ import { createHost } from "../src/node.ts";
 import { TembraError } from "../src/error.ts";
 import { Errors } from "../src/errors.ts";
 import { Gate } from "../src/interpreter/gate.ts";
+import { fetchHttpProvider } from "../src/interpreter/fetch-http-provider.ts";
 import { HttpProviderError, type HttpProviderRequest } from "../src/interpreter/http-provider.ts";
 import {
-  httpRead,
+  HttpBodyReader,
   httpReadBudget,
   httpReadWindow,
   httpSend,
 } from "../src/interpreter/http-timeouts.ts";
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS } from "../src/runtime/deadlines.ts";
+
+const httpRequest: Omit<HttpProviderRequest, "sent"> = {
+  url: new URL("https://example.test"),
+  pathWithQuery: "/",
+  method: "GET",
+  fields: [],
+  body: null,
+  trailers: Promise.resolve(undefined),
+  timeouts: {},
+  signal: new AbortController().signal,
+};
+
+test("HTTP refuses unobservable connection timing before invoking the provider", async () => {
+  let sends = 0;
+  const pending = httpSend(
+    {
+      async send() {
+        sends++;
+        return { status: 200, fields: [], body: null };
+      },
+    },
+    { ...httpRequest, timeouts: { connect: 5_000_000n } },
+    httpRequest.signal,
+    10,
+    (send) => send(),
+    () => {},
+  );
+  await expect(pending).rejects.toMatchObject({
+    code: { tag: "configuration-error" },
+  });
+  expect(sends).toBe(0);
+});
+
+test("Fetch refuses a first-byte budget and can prepare an upload for 40 ms without it", async () => {
+  let now = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => now);
+  let fetches = 0;
+  let pulls = 0;
+  try {
+    const provider = fetchHttpProvider(async (_url, init) => {
+      expect(init.body).toEqual(Uint8Array.of(42));
+      fetches++;
+      return new Response(null);
+    });
+    for (const firstByte of [10_000_000n, undefined]) {
+      now = 0;
+      const prepared = Promise.withResolvers<void>();
+      const body = new ReadableStream<Uint8Array>(
+        {
+          async pull(controller) {
+            pulls++;
+            await prepared.promise;
+            controller.enqueue(Uint8Array.of(42));
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      const pending = httpSend(
+        provider,
+        { ...httpRequest, method: "POST", body, timeouts: { firstByte } },
+        httpRequest.signal,
+        10,
+        (operation) => operation(),
+        () => {},
+      );
+      await Promise.resolve();
+      now = 40;
+      prepared.resolve();
+      if (firstByte !== undefined) {
+        await expect(pending).rejects.toMatchObject({
+          code: { tag: "configuration-error" },
+        });
+        expect(pulls).toBe(0);
+        expect(fetches).toBe(0);
+      } else {
+        expect((await pending).head.status).toBe(200);
+      }
+    }
+    expect(pulls).toBe(1);
+    expect(fetches).toBe(1);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test("HTTP rejection time determines the phase error when the timer runs late", async () => {
+  let now = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => now);
+  // Keep the real timer dormant while the monotonic clock advances.
+  let armed = Promise.withResolvers<void>();
+  const later = setTimeout;
+  const timer = spyOn(globalThis, "setTimeout").mockImplementation(
+    Object.assign((run: () => void, delay?: number) => {
+      expect(delay).toBe(5);
+      armed.resolve();
+      return later(run, 30_000);
+    }, later),
+  );
+  try {
+    for (const [sent, phase, cause] of [
+      [false, "connection-timeout", "connection-refused"],
+      [true, "connection-read-timeout", "connection-terminated"],
+    ] as const) {
+      for (const [rejectedAt, expected] of [
+        [4, cause],
+        [500, phase],
+      ] as const) {
+        now = 0;
+        armed = Promise.withResolvers<void>();
+        const answer = Promise.withResolvers<never>();
+        const pending = httpSend(
+          {
+            reportsRequestSent: true,
+            send(request) {
+              if (sent) request.sent();
+              return answer.promise;
+            },
+          },
+          { ...httpRequest, timeouts: sent ? { firstByte: 5_000_000n } : { connect: 5_000_000n } },
+          httpRequest.signal,
+          10,
+          (send) => send(),
+          () => {},
+        );
+        await armed.promise;
+        now = rejectedAt;
+        answer.reject(new HttpProviderError({ tag: cause }));
+        queueMicrotask(() => {
+          now = 600;
+        });
+        await expect(pending).rejects.toMatchObject({
+          code: { tag: expected },
+        });
+      }
+    }
+  } finally {
+    timer.mockRestore();
+    clock.mockRestore();
+  }
+});
 
 test("the factory gate observes Store admission and a cancelled waiter leaves the queue", async () => {
   const gate = new Gate();
@@ -39,26 +181,27 @@ test("HTTP read timeout uses the configurable idle budget or the shorter guest t
   expect(httpReadBudget(15, 20_000_000n)).toBe(15);
   const budget = httpReadBudget(15, 2_000_000n);
   expect(budget).toBe(2);
-  const stalled = new Promise<never>(() => {});
   const timer = Promise.withResolvers<() => void>();
   const clock = spyOn(performance, "now").mockReturnValue(0);
+  const later = setTimeout;
+  const schedule = spyOn(globalThis, "setTimeout").mockImplementation(
+    Object.assign((run: () => void, ms?: number) => {
+      expect(ms).toBe(budget);
+      timer.resolve(run);
+      return later(run, 30_000);
+    }, later),
+  );
+  const reader = new HttpBodyReader(new ReadableStream({}), undefined);
   try {
-    const pending = httpRead(
-      stalled,
-      undefined,
-      httpReadWindow(budget),
-      undefined,
-      (at, expire) => {
-        expect(at).toBe(budget);
-        timer.resolve(expire);
-        return () => {};
-      },
-    );
+    const pending = reader.read(httpRequest.signal, httpReadWindow(budget));
+    clock.mockReturnValue(budget);
     (await timer.promise)();
     await expect(pending).rejects.toMatchObject({
       code: { tag: "connection-read-timeout" },
     });
   } finally {
+    await reader.cancel();
+    schedule.mockRestore();
     clock.mockRestore();
   }
 });
@@ -69,15 +212,22 @@ test("HTTP read classifies the byte at read completion before the waiting contin
   try {
     for (const received of [5, 11]) {
       now = 0;
-      const read = Promise.withResolvers<Uint8Array>();
-      const pending = httpRead(read.promise, undefined, httpReadWindow(10));
+      let source!: ReadableStreamDefaultController<Uint8Array>;
+      const body = new ReadableStream<Uint8Array>({
+        start: (controller) => {
+          source = controller;
+        },
+      });
+      const reader = new HttpBodyReader(body, undefined);
+      const pending = reader.read(httpRequest.signal, httpReadWindow(10));
       now = received;
       const byte = Uint8Array.of(42);
-      read.resolve(byte);
+      source.enqueue(byte);
+      source.close();
       queueMicrotask(() => {
         now = 12;
       });
-      if (received === 5) await expect(pending).resolves.toBe(byte);
+      if (received === 5) await expect(pending).resolves.toEqual({ done: false, value: byte });
       else
         await expect(pending).rejects.toMatchObject({
           code: { tag: "connection-read-timeout" },
@@ -89,22 +239,12 @@ test("HTTP read classifies the byte at read completion before the waiting contin
 });
 
 test("HTTP rejects headers from a reporting provider that omitted sent", async () => {
-  const request: Omit<HttpProviderRequest, "sent"> = {
-    url: new URL("https://example.test"),
-    pathWithQuery: "/",
-    method: "GET",
-    fields: [],
-    body: null,
-    trailers: Promise.resolve(undefined),
-    timeouts: {},
-    signal: new AbortController().signal,
-  };
   const head = { status: 200, fields: [], body: null };
   const discarded = Promise.withResolvers<void>();
   const pending = httpSend(
     { reportsRequestSent: true, send: async () => head },
-    request,
-    request.signal,
+    httpRequest,
+    httpRequest.signal,
     10,
     (send) => send(),
     (response) => {

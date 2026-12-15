@@ -20,8 +20,8 @@ export interface HttpTimeouts {
 }
 
 /**
- * One outgoing request. The host applies `firstByte` from the send phase through the first
- * body byte, then applies `betweenBytes` for later reads.
+ * One outgoing request. When the provider reports send, the host applies `firstByte` from
+ * send through the first body byte. The host applies `betweenBytes` to other body reads.
  */
 export interface HttpProviderRequest {
   /**
@@ -50,7 +50,7 @@ export interface HttpProviderRequest {
    */
   readonly trailers: Promise<readonly HttpField[] | undefined>;
   readonly timeouts: HttpTimeouts;
-  /** Mark connection setup complete and start the first-byte phase. */
+  /** Mark the request sent, after handing its upload to the transport and before the headers. */
   sent(): void;
   /**
    * Aborts when the originating callback is cancelled or a phase timeout expires before
@@ -67,10 +67,11 @@ export interface HttpProviderResponse {
   readonly status: number;
   readonly fields: readonly HttpField[];
   /**
-   * The response contents, or `null` for none. Empty chunks are allowed. The host reads it only
+   * The response contents, or `null` for none. Empty chunks are allowed. The host can buffer
+   * the first byte's chunk to record its arrival without guest demand. It reads subsequent chunks
    * as the guest reads, enforces a declared `Content-Length` (except for `HEAD`, 1xx, 204 and
-   * 304), and cancels it once when it releases the response early; that cancel promise is the
-   * physical acknowledgement the host waits for.
+   * 304), and cancels it once when it releases the response early. The cancel promise acknowledges
+   * physical settlement.
    */
   readonly body: ReadableStream<Uint8Array> | null;
   /** Trailers, read after the body ended; absent means none. */
@@ -79,8 +80,8 @@ export interface HttpProviderResponse {
 
 /** A host HTTP transport. The promise is physical work: the host tracks it until it settles. */
 export interface HttpProvider {
-  /** If true, call `request.sent()` when connected and before returning headers.
-   * Otherwise timing starts at entry. */
+  /** If true, call `request.sent()` at send. Otherwise explicit connect and first-byte
+   * timeouts are refused before the provider is called. */
   readonly reportsRequestSent?: boolean;
   send(request: HttpProviderRequest): Promise<HttpProviderResponse>;
 }

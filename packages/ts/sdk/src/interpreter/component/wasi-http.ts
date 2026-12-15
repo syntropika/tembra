@@ -11,8 +11,7 @@
  */
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS } from "../../runtime/deadlines.ts";
 import {
-  checkHttpProgress,
-  httpRead,
+  HttpBodyReader,
   httpReadBudget,
   httpReadWindow,
   type ReadWindow,
@@ -219,7 +218,10 @@ export function httpImports(
         }
       }
       if (this.#trailersTaken) return;
-      const trailers = this.trailers as { then?: unknown; read?: unknown } | null;
+      const trailers = this.trailers as {
+        then?: unknown;
+        read?: unknown;
+      } | null;
       if (typeof trailers?.then !== "function" && typeof trailers?.read !== "function") {
         this.#trailersTaken = true;
         return;
@@ -353,10 +355,10 @@ export function httpImports(
     #released = false;
     readonly #retire = () => this.#release();
     constructor(
-      readonly reader: ReadableStreamDefaultReader<Uint8Array> | undefined,
+      readonly reader: HttpBodyReader | undefined,
       readonly trailers: Promise<readonly HttpField[] | undefined> | undefined,
       readonly length: bigint | undefined,
-      readonly firstByte: ReadWindow,
+      readonly firstByte: ReadWindow | undefined,
       readonly between: number,
       readonly exchange: AbortController,
       readonly abortUpload: (reason: unknown) => void,
@@ -376,32 +378,29 @@ export function httpImports(
       const reader = this.reader;
       const stream = hostBytes(
         async () => {
-          const window = received === 0n ? this.firstByte : httpReadWindow(this.between);
-          for (;;) {
-            const next = reader
-              ? await host.physical(() => httpRead(reader.read(), this.exchange.signal, window))
-              : { done: true as const, value: undefined };
-            if (next.done) {
-              if (this.length !== undefined && received !== this.length)
-                throw new HttpProviderError({ tag: "HTTP-response-incomplete" } as never);
-              return undefined;
-            }
-            if (!(next.value instanceof Uint8Array))
-              throw new HttpProviderError(
-                internal("the HTTP provider produced a non-byte chunk") as never,
-              );
-            if (!next.value.byteLength) {
-              checkHttpProgress(window);
-              continue;
-            }
-            received += BigInt(next.value.byteLength);
-            if (this.length !== undefined && received > this.length)
+          const window =
+            (received === 0n ? this.firstByte : undefined) ?? httpReadWindow(this.between);
+          const next = reader
+            ? await host.physical(() => reader.read(this.exchange.signal, window))
+            : undefined;
+          if (!next || next.done) {
+            if (this.length !== undefined && received !== this.length)
               throw new HttpProviderError({
-                tag: "HTTP-response-body-size",
-                val: received,
+                tag: "HTTP-response-incomplete",
               } as never);
-            return next.value;
+            return undefined;
           }
+          if (!(next.value instanceof Uint8Array))
+            throw new HttpProviderError(
+              internal("the HTTP provider produced a non-byte chunk") as never,
+            );
+          received += BigInt(next.value.byteLength);
+          if (this.length !== undefined && received > this.length)
+            throw new HttpProviderError({
+              tag: "HTTP-response-body-size",
+              val: received,
+            } as never);
+          return next.value;
         },
         (end, failure) => {
           if (end !== "eof") {
@@ -539,7 +538,7 @@ export function httpImports(
     const signal = host.signal();
     if (signal.aborted) return fail(internal("request was cancelled"));
     let response: HttpProviderResponse;
-    let firstByte: ReadWindow;
+    let firstByte: ReadWindow | undefined;
     try {
       ({ head: response, firstByte } = await httpSend(
         provider,
@@ -559,7 +558,7 @@ export function httpImports(
     }
     let fields: HttpFields;
     let length: bigint | undefined;
-    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    let reader: HttpBodyReader | undefined;
     try {
       const status = response?.status;
       if (!Number.isInteger(status) || status < 100 || status > 999)
@@ -572,7 +571,7 @@ export function httpImports(
         throw new HttpProviderError(
           internal("the HTTP provider returned an invalid body") as never,
         );
-      reader = response.body?.getReader();
+      if (response.body) reader = new HttpBodyReader(response.body, firstByte);
     } catch (error) {
       discard(response);
       return fail(errorCode(error));

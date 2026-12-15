@@ -28,8 +28,10 @@ function manual() {
   const requests: HttpProviderRequest[] = [];
   const answers: ((response: HttpProviderResponse | Promise<never>) => void)[] = [];
   const provider: HttpProvider = {
+    reportsRequestSent: true,
     send(request) {
       requests.push(request);
+      request.sent();
       return new Promise((resolve) => answers.push(resolve));
     },
   };
@@ -54,7 +56,7 @@ function source(ack: Promise<void> = Promise.resolve()) {
 
 const field = (name: string, ...bytes: number[]): HttpField => [name, Uint8Array.from(bytes)];
 
-test("a late first pull cannot restart the first-byte timeout", async () => {
+test.each([9, 41])("first byte at %i ms with a late first pull", async (at) => {
   const { provider, answers } = manual();
   const { host, guest } = standard(provider);
   const signal = new AbortController().signal;
@@ -76,15 +78,29 @@ test("a late first pull cannot restart the first-byte timeout", async () => {
       response.val,
       guest.futureNew(RES),
     );
+    if (at === 9) {
+      now = at;
+      body.controller.enqueue(Uint8Array.of(42));
+      body.controller.close();
+      await tick();
+    }
     now = 40;
     const read = guest.streamRead(stream, signal);
-    now = 41;
-    body.controller.enqueue(Uint8Array.of(42));
-    expect(await read).toBeUndefined();
-    expect(await guest.futureRead(trailers, OUT_TRAILERS)).toEqual({
-      tag: "err",
-      val: { tag: "connection-read-timeout" },
-    });
+    if (at === 41) {
+      now = at;
+      body.controller.enqueue(Uint8Array.of(42));
+      expect(await read).toBeUndefined();
+      expect(await guest.futureRead(trailers, OUT_TRAILERS)).toEqual({
+        tag: "err",
+        val: { tag: "connection-read-timeout" },
+      });
+    } else {
+      expect(await read).toEqual(Uint8Array.of(42));
+      expect(await guest.streamRead(stream, signal)).toBeUndefined();
+      expect(await guest.futureRead(trailers, OUT_TRAILERS)).toEqual({
+        tag: "ok",
+      });
+    }
   } finally {
     clock.mockRestore();
     await retire(host);

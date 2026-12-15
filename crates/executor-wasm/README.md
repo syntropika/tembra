@@ -462,11 +462,12 @@ The browser host accepts a typed `HttpProvider.send` adapter with raw byte field
 bodies and trailers. `fetchHttpProvider()` adapts Fetch to that contract, preserving CORS and
 other platform rules. The Fetch adapter buffers uploads up to 8 MiB, combines duplicate
 response fields, and normalizes the URL path. It exposes no response trailers.
-Fetch owns connection setup. An explicit `connect-timeout` returns the WASI
-`configuration-error` before sending. With the option omitted, Fetch uses its platform
-connection behavior. A custom provider also receives the validated raw `pathWithQuery`.
-A provider that sets `reportsRequestSent` calls `request.sent()` to start the first-byte phase.
-For adapters without that phase, including Fetch, first-byte timing starts at provider entry.
+The host enforces timeout options for phases the route can observe. A browser provider
+that sets `reportsRequestSent` calls `request.sent()` after handing the upload to the
+transport. This ends the connect window and starts the first-byte window. For other providers,
+including Fetch, the host refuses explicit `connect-timeout` and `first-byte-timeout` with
+WASI `configuration-error` before sending. On those routes the host applies the body-read window
+from the first pending read. A custom provider also receives the validated raw `pathWithQuery`.
 Fetch redirects are refused. Raw TCP has a separate optional socket-provider
 interface and no ambient browser implementation.
 
@@ -477,10 +478,12 @@ on routes that support it. The Rust host sets the maximum idle time for
 response reads with `Engine::http_idle_timeout`. It defaults to five minutes.
 Shorter guest `first-byte-timeout` and `between-bytes-timeout` options take precedence
 for their phases. The first-byte window covers response headers and the first body byte
-from the send phase, including time before the first pull. A stalled read returns
-`connection-read-timeout`. Once the first byte arrives, each pending body read has its
-own idle window. A steady SSE stream remains subject to its enclosing callback or
-stream lifetime. WASI HTTP bodies use the standard bindings.
+from the send phase, including time before the first pull. The browser host timestamps
+headers, body chunks and failures at provider delivery. A timely queued byte remains
+readable after the deadline. A stalled read returns `connection-read-timeout`. Once the
+first byte arrives, each pending body read has its own idle window. A steady SSE stream
+remains subject to its enclosing callback or stream lifetime. WASI HTTP bodies use the
+standard bindings.
 A zero between-bytes timeout expires on the first pending read and allows bytes already queued.
 
 Compiled components run on the same session owner as source Orbs: one Store per Orb

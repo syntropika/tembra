@@ -16,8 +16,7 @@
  */
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS } from "../runtime/deadlines.ts";
 import {
-  checkHttpProgress,
-  httpRead,
+  HttpBodyReader,
   httpReadBudget,
   httpReadWindow,
   type ReadWindow,
@@ -316,17 +315,16 @@ class Upload {
 class ReceivedBody implements Body {
   #released = false;
   #received = 0;
-  #reading: Promise<unknown> | undefined;
 
   constructor(
     readonly host: StandardServices,
     readonly signal: AbortController,
     readonly upload: Upload,
-    readonly reader: ReadableStreamDefaultReader<Uint8Array> | undefined,
+    readonly reader: HttpBodyReader | undefined,
     readonly trailers: Promise<readonly HttpField[] | undefined> | undefined,
     /** The declared response `Content-Length`, when the response has a framed body. */
     readonly length: bigint | undefined,
-    readonly firstByte: ReadWindow,
+    readonly firstByte: ReadWindow | undefined,
     readonly betweenBytes: number,
   ) {
     trailers?.catch(() => {});
@@ -362,39 +360,24 @@ class ReceivedBody implements Body {
 
   /** The next non-empty chunk; empty chunks are legal and are not the end of the body. */
   async #read(): Promise<Uint8Array | undefined> {
-    const window = this.#received === 0 ? this.firstByte : httpReadWindow(this.betweenBytes);
-    for (;;) {
-      const next = this.reader ? await this.#next(this.reader, window) : undefined;
-      if (!next || next.done) {
-        if (this.length !== undefined && BigInt(this.#received) !== this.length)
-          throw new HttpProviderError({ tag: "HTTP-response-incomplete" });
-        return undefined;
-      }
-      const chunk: unknown = next.value;
-      if (!(chunk instanceof Uint8Array))
-        throw new HttpProviderError(internal("the HTTP provider produced a non-byte chunk"));
-      if (!chunk.byteLength) {
-        checkHttpProgress(window);
-        continue;
-      }
-      this.#received += chunk.byteLength;
-      if (this.length !== undefined && BigInt(this.#received) > this.length)
-        throw new HttpProviderError({
-          tag: "HTTP-response-body-size",
-          val: BigInt(this.#received),
-        });
-      return chunk;
+    const window =
+      (this.#received === 0 ? this.firstByte : undefined) ?? httpReadWindow(this.betweenBytes);
+    const next = await this.reader?.read(this.signal.signal, window);
+    if (!next || next.done) {
+      if (this.length !== undefined && BigInt(this.#received) !== this.length)
+        throw new HttpProviderError({ tag: "HTTP-response-incomplete" });
+      return undefined;
     }
-  }
-
-  /** Track a provider read until its actual completion, even after the guest stops waiting. */
-  #next(
-    reader: ReadableStreamDefaultReader<Uint8Array>,
-    window: ReturnType<typeof httpReadWindow>,
-  ) {
-    const read = reader.read();
-    this.#reading = read.catch(() => {});
-    return httpRead(read, this.signal.signal, window);
+    const chunk: unknown = next.value;
+    if (!(chunk instanceof Uint8Array))
+      throw new HttpProviderError(internal("the HTTP provider produced a non-byte chunk"));
+    this.#received += chunk.byteLength;
+    if (this.length !== undefined && BigInt(this.#received) > this.length)
+      throw new HttpProviderError({
+        tag: "HTTP-response-body-size",
+        val: BigInt(this.#received),
+      });
+    return chunk;
   }
 
   /** The guest stream ended; only an early drop or a failure releases the exchange. */
@@ -409,12 +392,7 @@ class ReceivedBody implements Body {
     this.signal.abort();
     this.upload.abort(internal("the response was released before its request body completed"));
     const reader = this.reader;
-    const reading = this.#reading;
-    if (reader)
-      this.host.cleanup(async () => {
-        await reader.cancel();
-        await reading;
-      });
+    if (reader) this.host.cleanup(() => reader.cancel());
   }
 }
 
@@ -484,7 +462,7 @@ async function send(
     return err(code);
   };
   let response: HttpProviderResponse;
-  let firstByte: ReadWindow;
+  let firstByte: ReadWindow | undefined;
   try {
     ({ head: response, firstByte } = await httpSend(
       provider,
@@ -501,7 +479,7 @@ async function send(
   }
   let fields: HttpFields;
   let length: bigint | undefined;
-  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let reader: HttpBodyReader | undefined;
   try {
     const status = response?.status;
     if (!Number.isInteger(status) || status < 100 || status > 999)
@@ -510,7 +488,7 @@ async function send(
     length = framedLength(method, status, fields);
     if (response.body !== null && !(response.body instanceof ReadableStream))
       throw new HttpProviderError(internal("the HTTP provider returned an invalid body"));
-    reader = response.body?.getReader();
+    if (response.body) reader = new HttpBodyReader(response.body, firstByte);
   } catch (error) {
     discard(call.host, response);
     return fail(errorCode(error));

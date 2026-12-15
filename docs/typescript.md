@@ -136,7 +136,8 @@ closes its active body on EOF or early return. Browser Fetch retains its platfor
 an injected host transport supplies the implementation. The convenience is not a complete
 WHATWG Fetch implementation. The callback deadline bounds an active SSE operation.
 `isolated.httpIdleTimeoutMs` defaults to 300,000 milliseconds and applies while awaiting
-response data. Shorter guest first-byte and between-bytes timeouts take precedence. A streamed upload and its trailers must finish
+response data. Shorter guest first-byte and between-bytes timeouts take precedence on routes
+that can observe those phases. A streamed upload and its trailers must finish
 within the callback that starts them; callback end abandons unfinished producers. Pass an already
 percent-encoded absolute URL. Request `timeouts` are nanoseconds; a transport may refuse an
 unsupported timeout. Standard failures throw `HttpError`, whose `code` preserves the HTTP,
@@ -156,11 +157,12 @@ await host.load("online.wasm", {
 ```
 
 The default Fetch adapter buffers request bodies up to 8 MiB, combines duplicate response
-headers and cannot supply trailers. Fetch does not expose a connection phase, so it leaves
-connection timeouts to the platform. An application-owned `HttpProvider.send` can expose raw
-byte fields, pull-based request and response streams and
-trailers. Its request includes the validated raw `pathWithQuery`; `url` is the normalized URL
-used by Fetch. Tembra checks the Orb's origin grant before invoking either implementation.
+headers and cannot supply trailers. Fetch owns connection setup and request transmission.
+Explicit connect and first-byte timeouts return `configuration-error` before sending.
+An application-owned `HttpProvider.send` can expose raw byte fields, pull-based request and
+response streams and trailers. Its request includes the validated raw `pathWithQuery`. The
+normalized `url` is used by Fetch. Tembra checks the Orb's origin grant before invoking either
+implementation.
 Providers, including mocks, must consume or cancel each request body. Returning a canned
 response while ignoring an upload leaves `text()`/`json()` waiting for that upload until the
 callback timeout. A clean response EOF permits a duplex upload to continue; it does not cancel it.
