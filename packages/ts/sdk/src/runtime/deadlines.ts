@@ -1,8 +1,19 @@
 import { TembraError } from "../error.ts";
+import { Code, Reason } from "../bridge/identifiers.ts";
 import { Errors } from "../errors.ts";
 
 export const DEFAULT_CALLBACK_TIMEOUT_MS = 30_000;
 export const DEFAULT_HTTP_IDLE_TIMEOUT_MS = 300_000;
+
+/** Validate the host idle limit before an adapter can serialize it. */
+export function checkHttpIdleTimeout(value: number | undefined): void {
+  if (value != null && (!Number.isSafeInteger(value) || value <= 0))
+    throw new TembraError({
+      code: Code.Invalid,
+      reason: Reason.Deadline,
+      message: "HTTP idle timeout must be a positive safe integer",
+    });
+}
 
 const abortTimes = new WeakMap<AbortSignal, { at: number }>();
 

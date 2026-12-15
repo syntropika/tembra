@@ -348,6 +348,9 @@ export async function verifyCompiledHttpFailures(
           fields: [],
           body: new ReadableStream<Uint8Array>(
             {
+              start(controller) {
+                controller.enqueue(encode("first"));
+              },
               pull: () => new Promise(() => {}),
               cancel() {
                 cancelled++;
@@ -362,6 +365,8 @@ export async function verifyCompiledHttpFailures(
         return response("abc", [["content-length", encode("2")]]);
       if (request.pathWithQuery === "/missing")
         return { status: 200, fields: [["content-length", encode("1")]], body: null };
+      if (request.pathWithQuery === "/first-body")
+        return { status: 200, fields: [], body: new ReadableStream<Uint8Array>({}) };
       if (request.pathWithQuery === "/empty")
         return {
           status: 200,
@@ -418,6 +423,11 @@ export async function verifyCompiledHttpFailures(
       ) as Report;
       error(result.trailers, failure!);
     }
+    const stalled = ok(
+      await client.exchange(spec("/first-body", { firstByte: 5_000_000n })),
+      "headers before the first body byte",
+    ) as Report;
+    error(stalled.trailers, "ConnectionReadTimeout");
     equal(cancelled, 1, "between-bytes timeout physically cancels response reader once");
     equal(
       decode((ok(await client.exchange(spec("/empty")), "empty response chunks") as Report).body),
@@ -461,11 +471,13 @@ export async function verifyCompiledHttpFetchLimits(
   components: PreparedComponent[],
 ): Promise<void> {
   let fetches = 0;
-  const provider = fetchHttpProvider(async (url, init) => {
-    if (url.pathname === "/pending-connect")
-      return new Promise((_resolve, reject) => {
-        init.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
-      });
+  const connected = Promise.withResolvers<void>();
+  const headers = Promise.withResolvers<void>();
+  const provider = fetchHttpProvider(async (url) => {
+    if (url.pathname === "/delayed-headers") {
+      connected.resolve();
+      await headers.promise;
+    }
     fetches++;
     const chunks = ["o", "k"];
     const body = new ReadableStream<Uint8Array>(
@@ -503,7 +515,6 @@ export async function verifyCompiledHttpFetchLimits(
           method: "POST",
           chunks: [encode("body")],
           connect: 1n,
-          betweenBytes: 0n,
         }),
       ),
       "supported buffered Fetch upload",
@@ -519,7 +530,11 @@ export async function verifyCompiledHttpFetchLimits(
     );
     equal(result.trailers, { tag: "ok", val: [] }, "Fetch exposes no response trailers");
     equal(fetches, 1, "supported Fetch request reaches platform once");
-    error(await client.exchange(spec("/pending-connect", { connect: 1n })), "ConnectionTimeout");
+    const pending = client.exchange(spec("/delayed-headers", { connect: 0n }));
+    await connected.promise;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    headers.resolve();
+    equal(decode((ok(await pending, "delayed Fetch headers") as Report).body), "ok", "Fetch body");
   });
 }
 

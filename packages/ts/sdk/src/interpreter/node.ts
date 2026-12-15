@@ -1,3 +1,4 @@
+import { checkHttpIdleTimeout } from "../runtime/deadlines.ts";
 import { DEFAULT_CALLBACK_TIMEOUT_MS } from "../runtime/deadlines.ts";
 import { NodePort } from "./node-port.ts";
 import { cliPacket } from "./cli.ts";
@@ -34,7 +35,9 @@ export class NodeExecution {
   ) as typeof import("@syntropika/tembra-engine-node");
 
   /** Register host configuration without compiling an interpreter for metadata-only hosts. */
-  constructor(readonly options: InterpreterOptions) {}
+  constructor(readonly options: InterpreterOptions) {
+    checkHttpIdleTimeout(options.httpIdleTimeoutMs);
+  }
 
   /** Materialize source bytes supplied directly through an Orb declaration. */
   async materialize(definition: OrbArtifact): Promise<OrbDefinition> {

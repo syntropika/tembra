@@ -1,4 +1,4 @@
-import { DEFAULT_HTTP_IDLE_TIMEOUT_MS } from "../runtime/deadlines.ts";
+import { checkHttpIdleTimeout, DEFAULT_HTTP_IDLE_TIMEOUT_MS } from "../runtime/deadlines.ts";
 import { BrowserNetwork, type BrowserNetworkProviders } from "./browser-network.ts";
 import type { FilesystemProvider } from "./filesystem.ts";
 import type { StandardMount } from "./standard-filesystem.ts";
@@ -21,10 +21,9 @@ export class BrowserCapabilities {
     },
     idleTimeoutMs = DEFAULT_HTTP_IDLE_TIMEOUT_MS,
   ): Promise<BrowserCapabilities> {
-    if (!Number.isSafeInteger(idleTimeoutMs) || idleTimeoutMs <= 0)
-      throw new TypeError("httpIdleTimeoutMs must be a positive safe integer");
+    checkHttpIdleTimeout(idleTimeoutMs);
     const capabilities = new BrowserCapabilities(
-      new BrowserNetwork(grants, providers, idleTimeoutMs),
+      new BrowserNetwork(grants, providers, idleTimeoutMs ?? DEFAULT_HTTP_IDLE_TIMEOUT_MS),
     );
     try {
       for (const grant of grants.filesystem ?? []) {

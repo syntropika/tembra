@@ -681,7 +681,7 @@ fn abandoned_trailers_never_commit_a_truncated_upload() {
 
 /// Request options keep upstream timeout semantics.
 #[test]
-fn first_byte_timeout_is_an_error_code() {
+fn delayed_headers_after_connect_fail_as_a_read_timeout() {
     let _serial = serial();
     let (seen, arrived) = tokio::sync::oneshot::channel();
     let (address, observed) = peer(move |socket| {
@@ -709,6 +709,14 @@ fn first_byte_timeout_is_an_error_code() {
                     .u64(options)
                     .u8(1)
                     .u64(first_byte.as_nanos().try_into().unwrap()),
+            )
+            .unwrap();
+            sync(
+                access,
+                &P::call(TYPES, "[method]request-options.set-connect-timeout")
+                    .u64(options)
+                    .u8(1)
+                    .u64(Duration::from_secs(5).as_nanos().try_into().unwrap()),
             )
             .unwrap();
             let trailers = future_new(access, TRAILERS).unwrap();

@@ -373,8 +373,7 @@ impl Transport {
         let between_bytes_timeout = self.read_budget(
             options
                 .as_ref()
-                .and_then(|options| options.between_bytes_timeout)
-                .filter(|timeout| !timeout.is_zero()),
+                .and_then(|options| options.between_bytes_timeout),
         );
 
         // `connect_timeout` covers resolution, TCP connect, TLS and the HTTP handshake.
@@ -430,12 +429,19 @@ impl Transport {
                 .map_err(|_| Error::HttpRequestUriInvalid)?,
         );
         let send = async move {
+            let started = tokio::time::Instant::now();
             let response = tokio::time::timeout(first_byte_timeout, sender.send_request(request))
                 .await
                 .map_err(|_| Error::ConnectionReadTimeout)?
                 .map_err(Error::from)?;
             Ok::<_, Error>(response.map(|incoming| {
-                Incoming::new(incoming, between_bytes_timeout, body_link, commands)
+                Incoming::new(
+                    incoming,
+                    first_byte_timeout.saturating_sub(started.elapsed()),
+                    between_bytes_timeout,
+                    body_link,
+                    commands,
+                )
             }))
         };
         let mut send = pin!(send);
@@ -542,7 +548,8 @@ struct Link {
 struct Incoming {
     incoming: hyper::body::Incoming,
     idle: Option<Pin<Box<tokio::time::Sleep>>>,
-    idle_timeout: Duration,
+    first_byte: Option<Duration>,
+    between_bytes: Duration,
     timed_out: bool,
     link: Shared<Link>,
     commands: Commands,
@@ -552,14 +559,16 @@ impl Incoming {
     /// Retain the configured budget until the first read waits for data.
     fn new(
         incoming: hyper::body::Incoming,
-        idle_timeout: Duration,
+        first_byte: Duration,
+        between_bytes: Duration,
         link: Shared<Link>,
         commands: Commands,
     ) -> Self {
         Self {
             incoming,
             idle: None,
-            idle_timeout,
+            first_byte: Some(first_byte),
+            between_bytes,
             timed_out: false,
             link,
             commands,
@@ -611,16 +620,19 @@ impl http_body::Body for Incoming {
             }))),
             Poll::Ready(Some(Ok(frame))) => {
                 if frame.data_ref().is_some_and(|data| !data.is_empty()) {
+                    self.first_byte = None;
                     self.idle = None;
                 }
                 Poll::Ready(Some(Ok(frame)))
             }
             Poll::Pending => {
-                let timeout = self.idle_timeout;
-                let idle = self
-                    .idle
-                    .get_or_insert_with(|| Box::pin(tokio::time::sleep(timeout)));
-                ready!(idle.as_mut().poll(context));
+                let timeout = self.first_byte.unwrap_or(self.between_bytes);
+                if !timeout.is_zero() {
+                    let idle = self
+                        .idle
+                        .get_or_insert_with(|| Box::pin(tokio::time::sleep(timeout)));
+                    ready!(idle.as_mut().poll(context));
+                }
                 self.timed_out = true;
                 Poll::Ready(Some(Err(Error::ConnectionReadTimeout)))
             }
@@ -784,7 +796,10 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     /// Feed a response over an in-memory wire already past the header exchange.
-    async fn response(idle: Duration) -> (Incoming, tokio::io::DuplexStream) {
+    async fn response(
+        first_byte: Duration,
+        between_bytes: Duration,
+    ) -> (Incoming, tokio::io::DuplexStream) {
         let (client, mut server) = tokio::io::duplex(1024);
         let (mut send, conn) = hyper::client::conn::http1::handshake(TokioIo::new(client))
             .await
@@ -804,7 +819,8 @@ mod tests {
         let (response, ()) = tokio::join!(send.send_request(request), server_head);
         let body = Incoming::new(
             response.unwrap().into_body(),
-            idle,
+            first_byte,
+            between_bytes,
             Arc::default(),
             Transport::default().commands,
         );
@@ -812,8 +828,35 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn immediate_headers_leave_the_first_body_byte_subject_to_its_own_budget() {
+        let first = Duration::from_secs(2);
+        let (mut body, _wire) = response(first, DEFAULT_IDLE_TIMEOUT).await;
+        let mut next = pin!(body.frame());
+        assert!(futures::poll!(&mut next).is_pending());
+        tokio::time::advance(first).await;
+        assert!(matches!(
+            next.await,
+            Some(Err(Error::ConnectionReadTimeout))
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn zero_between_bytes_accepts_available_data_but_never_waits_for_another_chunk() {
+        let (mut body, mut wire) = response(DEFAULT_IDLE_TIMEOUT, Duration::ZERO).await;
+        wire.write_all(b"a").await.unwrap();
+        assert_eq!(
+            body.frame().await.unwrap().unwrap().into_data().unwrap(),
+            "a"
+        );
+        assert!(matches!(
+            body.frame().await,
+            Some(Err(Error::ConnectionReadTimeout))
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn stalled_body_fails_with_a_read_timeout() {
-        let (mut body, mut wire) = response(DEFAULT_IDLE_TIMEOUT).await;
+        let (mut body, mut wire) = response(DEFAULT_IDLE_TIMEOUT, DEFAULT_IDLE_TIMEOUT).await;
         wire.write_all(b"a").await.unwrap();
         assert_eq!(
             body.frame().await.unwrap().unwrap().into_data().unwrap(),
@@ -830,7 +873,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn available_data_wins_when_the_body_is_polled_after_its_timer() {
-        let (mut body, mut wire) = response(DEFAULT_IDLE_TIMEOUT).await;
+        let (mut body, mut wire) = response(DEFAULT_IDLE_TIMEOUT, DEFAULT_IDLE_TIMEOUT).await;
         let (woke, ready) = tokio::sync::oneshot::channel();
         struct Notify(Mutex<Option<tokio::sync::oneshot::Sender<()>>>);
         impl std::task::Wake for Notify {
@@ -855,7 +898,7 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_a_poisoned_http_body_does_not_panic() {
-        let (mut body, _wire) = response(DEFAULT_IDLE_TIMEOUT).await;
+        let (mut body, _wire) = response(DEFAULT_IDLE_TIMEOUT, DEFAULT_IDLE_TIMEOUT).await;
         let link = Arc::clone(&body.link);
         let _ = std::panic::catch_unwind(|| {
             let _guard = link.lock().unwrap();
@@ -870,7 +913,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn steady_body_outlives_the_idle_budget() {
-        let (mut body, mut wire) = response(DEFAULT_IDLE_TIMEOUT).await;
+        let (mut body, mut wire) = response(DEFAULT_IDLE_TIMEOUT, DEFAULT_IDLE_TIMEOUT).await;
         for expected in *b"abcd" {
             let mut next = std::pin::pin!(body.frame());
             assert!(futures::poll!(&mut next).is_pending());
@@ -895,9 +938,14 @@ mod tests {
                 between_bytes_timeout: requested.map(Duration::from_secs),
                 ..Default::default()
             };
-            let (mut body, _wire) =
-                response(transport.read_budget(options.between_bytes_timeout)).await;
-            // The guest left the body unread for longer than either budget.
+            let (mut body, mut wire) = response(
+                configured,
+                transport.read_budget(options.between_bytes_timeout),
+            )
+            .await;
+            wire.write_all(b"a").await.unwrap();
+            assert!(matches!(body.frame().await, Some(Ok(_))));
+            // The guest paused between reads for longer than either budget.
             tokio::time::advance(configured * 2).await;
             let mut next = std::pin::pin!(body.frame());
             assert!(futures::poll!(&mut next).is_pending());

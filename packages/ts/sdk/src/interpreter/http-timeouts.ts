@@ -20,9 +20,13 @@ export async function httpRead<T>(
   let abort = () => {};
   const ended = new Promise<never>((_, fail) => {
     abort = () => fail(signal?.reason ?? new Error("HTTP read was cancelled"));
-    stop = schedule(at, () => fail(new HttpProviderError(timeout)));
+    const expire = () => fail(new HttpProviderError(timeout));
     if (signal?.aborted) abort();
-    else signal?.addEventListener("abort", abort, { once: true });
+    else {
+      signal?.addEventListener("abort", abort, { once: true });
+      if (at <= performance.now()) expire();
+      else stop = schedule(at, expire);
+    }
   });
   try {
     return await Promise.race([work, ended]);

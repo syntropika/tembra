@@ -660,10 +660,10 @@ test("redirects are never followed; provider codes, timeouts and failures map to
     tag: "err",
     val: { tag: "connection-read-timeout" },
   });
-  // between-bytes-timeout bounds each body read; the trailers future reports it.
+  // The head is already available, but the first byte can still time out.
   next = async () => new Response(new ReadableStream({}));
   const quiet = guest.sync("request-options", "constructor");
-  expect(guest.sync("request-options", "setBetweenBytesTimeout", quiet, 1_000_000n).tag).toBe("ok");
+  expect(guest.sync("request-options", "setFirstByteTimeout", quiet, 5_000_000n).tag).toBe("ok");
   const response = (await guest.send(guest.request("/", { options: quiet }).request, signal)).val;
   const [stream, trailersOut] = guest.sync(
     "response",
@@ -724,7 +724,7 @@ test("the Fetch adapter buffers at most FETCH_BODY_BYTES and never calls Fetch b
   await retire(host);
 });
 
-test("zero between-bytes timeout leaves streamed Fetch chunks subject to the host idle limit", async () => {
+test("zero between-bytes timeout refuses to wait after receiving the first chunk", async () => {
   const started = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
   const { host, guest } = standard(
     async () =>
@@ -746,13 +746,31 @@ test("zero between-bytes timeout leaves streamed Fetch chunks subject to the hos
     guest.futureNew(RES),
   );
   const controller = await started.promise;
-  for (const chunk of ["first", "next"]) {
-    const read = guest.streamRead(stream, signal);
-    controller.enqueue(encoder.encode(chunk));
-    expect(decoder.decode(await read)).toBe(chunk);
-  }
-  controller.close();
+  const first = guest.streamRead(stream, signal);
+  controller.enqueue(encoder.encode("first"));
+  expect(decoder.decode(await first)).toBe("first");
   expect(await guest.streamRead(stream, signal)).toBeUndefined();
-  expect(await guest.futureRead(trailers, OUT_TRAILERS)).toEqual({ tag: "ok", val: undefined });
+  expect(await guest.futureRead(trailers, OUT_TRAILERS)).toEqual({
+    tag: "err",
+    val: { tag: "connection-read-timeout" },
+  });
+  await retire(host);
+});
+
+test("Fetch with a connect timeout can receive delayed response headers", async () => {
+  const connecting = Promise.withResolvers<void>();
+  const headers = Promise.withResolvers<Response>();
+  const { host, guest } = standard(() => {
+    connecting.resolve();
+    return headers.promise;
+  });
+  const options = guest.sync("request-options", "constructor");
+  expect(guest.sync("request-options", "setConnectTimeout", options, 0n).tag).toBe("ok");
+  const pending = guest.send(guest.request("/", { options }).request, new AbortController().signal);
+  await connecting.promise;
+  headers.resolve(new Response(null, { status: 204 }));
+  const result = await pending;
+  expect(result.tag).toBe("ok");
+  expect(guest.sync("response", "getStatusCode", result.val)).toBe(204);
   await retire(host);
 });

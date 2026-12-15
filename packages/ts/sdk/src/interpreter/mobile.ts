@@ -1,3 +1,4 @@
+import { checkHttpIdleTimeout } from "../runtime/deadlines.ts";
 import { DEFAULT_CALLBACK_TIMEOUT_MS, interruption } from "../runtime/deadlines.ts";
 import type { HostOptions, OrbArtifact, OrbDefinition } from "../authoring/types.ts";
 import { Host } from "../host.ts";
@@ -365,6 +366,7 @@ export function createMobileHost(
   backend: MobileBackend,
   isolated: MobileExecutionOptions,
 ): Host {
+  checkHttpIdleTimeout(isolated.httpIdleTimeoutMs);
   return new Host({
     ...options,
     [isolate]: async (definition: OrbArtifact): Promise<OrbDefinition> => {

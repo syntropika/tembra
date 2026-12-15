@@ -5,6 +5,7 @@ import { isolate, type AdaptedHostOptions } from "#tembra-adapters";
 import { NodeExecution, type InterpreterOptions } from "./interpreter/node.ts";
 import type { HostOptions } from "./authoring/types.ts";
 import type { KernelPort } from "./bridge/kernel.ts";
+import { checkHttpIdleTimeout } from "./runtime/deadlines.ts";
 import { Host } from "./host.ts";
 
 import { loadOrbPackage, orbLocation } from "./package/load.ts";
@@ -23,6 +24,7 @@ export type NodeHostOptions = Omit<HostOptions, "kernel"> & {
 
 /** Configure the ordinary host and lazily create isolated execution for Wasm Orbs. */
 export function createHost(options: NodeHostOptions = {}): Host {
+  checkHttpIdleTimeout(options.isolated?.httpIdleTimeoutMs);
   const require = createRequire(import.meta.url);
   let kernel = options.kernel;
   if (!kernel) {

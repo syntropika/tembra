@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import { createHost as createBrowserHost } from "../src/browser.ts";
 import { createHost } from "../src/node.ts";
 import { TembraError } from "../src/error.ts";
 import { Errors } from "../src/errors.ts";
@@ -34,15 +35,20 @@ test("HTTP read timeout uses the configurable idle budget or the shorter guest t
   expect(budget).toBe(2);
   const stalled = new Promise<never>(() => {});
   const timer = Promise.withResolvers<() => void>();
-  const pending = httpRead(stalled, undefined, budget, undefined, (at, expire) => {
-    expect(at).toBe(budget);
-    timer.resolve(expire);
-    return () => {};
-  });
-  (await timer.promise)();
-  await expect(pending).rejects.toMatchObject({
-    code: { tag: "connection-read-timeout" },
-  });
+  const clock = spyOn(performance, "now").mockReturnValue(0);
+  try {
+    const pending = httpRead(stalled, undefined, budget, undefined, (at, expire) => {
+      expect(at).toBe(budget);
+      timer.resolve(expire);
+      return () => {};
+    });
+    (await timer.promise)();
+    await expect(pending).rejects.toMatchObject({
+      code: { tag: "connection-read-timeout" },
+    });
+  } finally {
+    clock.mockRestore();
+  }
 });
 
 test("a context records cancellation before anyone checks its deadline", async () => {
@@ -66,5 +72,18 @@ test("a context records cancellation before anyone checks its deadline", async (
   } finally {
     clock.mockRestore();
     await host.close();
+  }
+});
+
+test("Node and browser reject invalid HTTP idle options with the same code", async () => {
+  for (const httpIdleTimeoutMs of [NaN, -1, 0, 1.5, Infinity]) {
+    const options = { isolated: { httpIdleTimeoutMs } };
+    expect(() => createHost(options)).toThrow(
+      expect.objectContaining({ code: "invalid", reason: "deadline" }),
+    );
+    await expect(createBrowserHost(options)).rejects.toMatchObject({
+      code: "invalid",
+      reason: "deadline",
+    });
   }
 });

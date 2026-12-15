@@ -156,8 +156,9 @@ await host.load("online.wasm", {
 ```
 
 The default Fetch adapter buffers request bodies up to 8 MiB, combines duplicate response
-headers and cannot supply trailers. Fetch does not expose a connection phase, so the connect timeout also bounds the first-byte wait. An application-owned
-`HttpProvider.send` can expose raw byte fields, pull-based request and response streams and
+headers and cannot supply trailers. Fetch does not expose a connection phase, so it leaves
+connection timeouts to the platform. An application-owned `HttpProvider.send` can expose raw
+byte fields, pull-based request and response streams and
 trailers. Its request includes the validated raw `pathWithQuery`; `url` is the normalized URL
 used by Fetch. Tembra checks the Orb's origin grant before invoking either implementation.
 Providers, including mocks, must consume or cancel each request body. Returning a canned

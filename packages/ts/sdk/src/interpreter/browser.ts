@@ -1,3 +1,4 @@
+import { checkHttpIdleTimeout } from "../runtime/deadlines.ts";
 import { DEFAULT_CALLBACK_TIMEOUT_MS } from "../runtime/deadlines.ts";
 import type { OrbDefinition, OrbArtifact, LoadOptions } from "../authoring/types.ts";
 import { BrowserPort } from "./browser-port.ts";
@@ -87,6 +88,7 @@ export class BrowserExecution {
     readonly options: BrowserInterpreterOptions,
     readonly contracts: ContractModule,
   ) {
+    checkHttpIdleTimeout(options.httpIdleTimeoutMs);
     this.#components = preparedRegistry(options.components);
   }
 

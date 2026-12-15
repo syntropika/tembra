@@ -637,7 +637,10 @@ deadline and cancellation. The wait can end while the factory remains active.
 
 The native WASI HTTP transport connects within the callback deadline and defaults to
 a five-minute limit while awaiting response data. Configure the idle limit with
-`Engine::http_idle_timeout`. Shorter guest connection and read timeouts take precedence.
+`Engine::http_idle_timeout`. Guest connection timeouts apply only to connection setup. Shorter
+guest read timeouts, including zero, take precedence over the host idle limit. The first-byte
+budget covers the response headers and the first body byte. The between-bytes budget applies to
+subsequent body reads.
 
 `Declaration::task` starts a callback after scope activation. `TaskScope::signal`
 observes task cancellation; `TaskScope::root` issues a managed owner operation under

@@ -307,7 +307,7 @@ export class HttpRequestOptions extends HttpResource {
     return this.#timeouts.connect;
   }
 
-  /** Kept for the provider, which honors or refuses it at send. */
+  /** Keep the limit for providers that can observe connection setup. */
   setConnectTimeout(duration: bigint | undefined): OptionsResult {
     return this.#set({ connect: duration });
   }

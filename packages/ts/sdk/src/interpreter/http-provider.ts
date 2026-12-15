@@ -20,9 +20,9 @@ export interface HttpTimeouts {
 }
 
 /**
- * One outgoing request. The host enforces `firstByte` (until the response promise settles) and
- * `betweenBytes` (per response body read) for every provider; `connect` is the provider's to
- * honor or refuse.
+ * One outgoing request. The host applies `firstByte` while waiting for the response headers
+ * and the first body byte, then applies `betweenBytes` for later reads. Only providers with
+ * access to connection setup can apply `connect`.
  */
 export interface HttpProviderRequest {
   /**

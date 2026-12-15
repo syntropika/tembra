@@ -354,6 +354,7 @@ export function httpImports(
       readonly reader: ReadableStreamDefaultReader<Uint8Array> | undefined,
       readonly trailers: Promise<readonly HttpField[] | undefined> | undefined,
       readonly length: bigint | undefined,
+      readonly firstByte: number,
       readonly between: number,
       readonly exchange: AbortController,
       readonly abortUpload: (reason: unknown) => void,
@@ -373,7 +374,7 @@ export function httpImports(
       const reader = this.reader;
       const stream = hostBytes(
         async () => {
-          const at = performance.now() + this.between;
+          const at = performance.now() + (received === 0n ? this.firstByte : this.between);
           for (;;) {
             const next = reader
               ? await host.physical(() => httpRead(reader.read(), this.exchange.signal, at))
@@ -533,6 +534,7 @@ export function httpImports(
     const signal = host.signal();
     if (signal.aborted) return fail(internal("request was cancelled"));
     let pending!: Promise<HttpProviderResponse>;
+    const firstByteAt = performance.now() + httpReadBudget(idle, timeouts.firstByte);
     let response: HttpProviderResponse;
     try {
       response = await httpRead(
@@ -541,7 +543,7 @@ export function httpImports(
           return (pending = provider.send(outgoing));
         }),
         signal,
-        performance.now() + httpReadBudget(idle, timeouts.firstByte),
+        firstByteAt,
       );
     } catch (error) {
       // The provider's late result still belongs to the revision, although the caller stopped
@@ -584,7 +586,8 @@ export function httpImports(
       reader,
       response.trailers,
       length,
-      httpReadBudget(idle, timeouts.betweenBytes || undefined),
+      Math.max(0, firstByteAt - performance.now()),
+      httpReadBudget(idle, timeouts.betweenBytes),
       exchange,
       upload.abort,
     );

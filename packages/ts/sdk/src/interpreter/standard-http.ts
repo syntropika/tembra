@@ -320,6 +320,7 @@ class ReceivedBody implements Body {
     readonly trailers: Promise<readonly HttpField[] | undefined> | undefined,
     /** The declared response `Content-Length`, when the response has a framed body. */
     readonly length: bigint | undefined,
+    readonly firstByte: number,
     readonly betweenBytes: number,
   ) {
     trailers?.catch(() => {});
@@ -355,7 +356,7 @@ class ReceivedBody implements Body {
 
   /** The next non-empty chunk; empty chunks are legal and are not the end of the body. */
   async #read(): Promise<Uint8Array | undefined> {
-    const at = performance.now() + this.betweenBytes;
+    const at = performance.now() + (this.#received === 0 ? this.firstByte : this.betweenBytes);
     for (;;) {
       const next = this.reader ? await this.#next(this.reader, at) : undefined;
       if (!next || next.done) {
@@ -470,14 +471,11 @@ async function send(
     body.settle(err(code));
     return err(code);
   };
+  const firstByteAt = performance.now() + httpReadBudget(idle, timeouts.firstByte);
   const pending = call.host.physical(call.signal, () => provider.send(outgoing));
   let response: HttpProviderResponse;
   try {
-    response = await httpRead(
-      pending,
-      call.signal,
-      performance.now() + httpReadBudget(idle, timeouts.firstByte),
-    );
+    response = await httpRead(pending, call.signal, firstByteAt);
   } catch (error) {
     // A late response belongs to nobody; its body is cancelled under physical accounting.
     pending.then(
@@ -516,7 +514,8 @@ async function send(
     reader,
     response.trailers,
     length,
-    httpReadBudget(idle, timeouts.betweenBytes || undefined),
+    Math.max(0, firstByteAt - performance.now()),
+    httpReadBudget(idle, timeouts.betweenBytes),
   );
   return ok(new HttpResponse(fields, received, response.status));
 }
