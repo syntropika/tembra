@@ -68,7 +68,13 @@ impl Credit {
     fn charge(&self, event: &Event) -> Result<u32, EventSendError> {
         let bytes = event.payload_bytes();
         let total = size_of::<Queued>().saturating_add(bytes);
-        if total > self.max_bytes {
+        let limit = match event {
+            Event::Ingress(_) => self
+                .max_bytes
+                .max(crate::Limits::default().packet_bytes + size_of::<Queued>()),
+            _ => self.max_bytes,
+        };
+        if total > limit {
             return Err(EventSendError::Size { bytes });
         }
         Ok(total.min(self.bytes as usize) as u32)
@@ -76,7 +82,8 @@ impl Credit {
 }
 
 impl EventBudget {
-    /// Size the ordinary lane for a configured packet in each direction during an HTTP exchange.
+    /// Two configured packets let a Store queue a dependency request alongside an HTTP event
+    /// toward the host.
     /// Typed HTTP events can exceed the configured JSON packet size and use the lane alone,
     /// up to the larger of the configured and default packet limits. Each control reserve
     /// independently carries a full configured packet.
@@ -84,7 +91,7 @@ impl EventBudget {
         let packet = packet_bytes.saturating_add(size_of::<Queued>());
         Self {
             ordinary: Credit {
-                max_bytes: packet.max(crate::Limits::default().packet_bytes + size_of::<Queued>()),
+                max_bytes: packet,
                 ..Credit::new(packet.saturating_mul(2))
             },
             authority: Credit::new(packet),
@@ -254,6 +261,23 @@ impl Event {
 mod tests {
     use super::*;
     use tokio::sync::oneshot;
+
+    #[test]
+    fn a_transferred_handle_counts_toward_the_configured_packet_limit() {
+        let packet = "{}".to_owned();
+        let budget = EventBudget::new(packet.len());
+        let (sender, receiver) = budget.channel();
+        let dropped = Arc::default();
+        let moves = super::super::arguments::Moves::new(vec![7], Arc::clone(&dropped));
+        let (reply, _) = oneshot::channel();
+        let bytes = packet.len() + moves.bytes();
+        assert!(matches!(
+            sender.try_send(Event::Arguments { packet, moves, reply, pipe: None }),
+            Err(EventSendError::Size { bytes: actual }) if actual == bytes
+        ));
+        assert!(receiver.is_empty());
+        assert_eq!(*dropped.lock().unwrap(), [7]);
+    }
 
     #[test]
     fn large_http_events_wait_for_an_empty_lane_and_report_the_absolute_limit() {

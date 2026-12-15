@@ -48,7 +48,7 @@ use super::values;
 mod arguments;
 #[path = "state.rs"]
 mod wit_state;
-use crate::worker::EventSender;
+use crate::worker::{EventSendError, EventSender};
 use crate::{
     Engine,
     abi::Operation,
@@ -1285,7 +1285,6 @@ fn acquire_request(
         asynchronous: true,
         reply,
     }) {
-        use crate::worker::EventSendError;
         match error {
             EventSendError::Full(Event::Host { reply, .. })
             | EventSendError::Closed(Event::Host { reply, .. }) => {
@@ -1363,9 +1362,6 @@ fn request(
         "args": args,
     })
     .to_string();
-    if packet.len() > store.as_context().data().packet_bytes {
-        return Err(wasmtime::Error::msg("host packet limit exceeded"));
-    }
     let (reply, receive) = oneshot::channel();
     let event = if !moves.is_empty() {
         Event::Arguments {
@@ -1393,7 +1389,16 @@ fn request(
     authority
         .events
         .try_send(event)
-        .map_err(|_| wasmtime::Error::msg("host operation queue is full or closed"))?;
+        .map_err(|error| match error {
+            EventSendError::Size { bytes } => wasmtime::Error::new(tembra::Error::new(
+                tembra::core::Code::Exhausted,
+                "packet_size",
+                format!("host packet size exceeded: {bytes}"),
+            )),
+            EventSendError::Full(_) | EventSendError::Closed(_) => {
+                wasmtime::Error::msg("host operation queue is full or closed")
+            }
+        })?;
     Ok(receive)
 }
 
