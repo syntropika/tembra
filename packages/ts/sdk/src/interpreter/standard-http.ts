@@ -14,12 +14,13 @@
  * Authority: `send` checks the exact origin grant (through `HttpClient`) before any provider
  * call; a refusal is `error-code.HTTP-request-denied`, never a trap.
  */
+import { DEFAULT_HTTP_IDLE_TIMEOUT_MS } from "../runtime/deadlines.ts";
+import { HttpBodyReader, httpReadBudget, httpSend } from "./http-timeouts.ts";
 import type { ErrorCode, Result } from "wasi:http/types@0.3.0";
 import {
   type HttpField,
   type HttpProvider,
   HttpProviderError,
-  type HttpProviderRequest,
   type HttpProviderResponse,
 } from "./http-provider.ts";
 import { METHODS, TYPES } from "./standard.ts";
@@ -58,6 +59,7 @@ const CLIENT_INTERFACE = "wasi:http/client@0.3.0";
 
 /** Grant-checked selection of the host transport. */
 export interface HttpClient {
+  readonly idleTimeoutMs?: number;
   /** The provider granted for exactly this URL's origin, or `undefined` to deny. */
   provider(url: URL): HttpProvider | undefined;
 }
@@ -95,13 +97,6 @@ function errorCode(error: unknown, fallback: (message: string) => ErrorCode = in
     if (code) return code;
   }
   return fallback(error instanceof Error ? error.message : String(error));
-}
-
-/** Nanoseconds to timer milliseconds; a duration beyond the timer range means no timer. */
-function millis(duration: bigint | undefined): number | undefined {
-  if (duration === undefined) return undefined;
-  const ms = (duration + 999_999n) / 1_000_000n;
-  return ms > 0x7fffffffn ? undefined : Number(ms);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -314,17 +309,15 @@ class Upload {
 class ReceivedBody implements Body {
   #released = false;
   #received = 0;
-  #reading: Promise<unknown> | undefined;
 
   constructor(
     readonly host: StandardServices,
     readonly signal: AbortController,
     readonly upload: Upload,
-    readonly reader: ReadableStreamDefaultReader<Uint8Array> | undefined,
+    readonly reader: HttpBodyReader | undefined,
     readonly trailers: Promise<readonly HttpField[] | undefined> | undefined,
     /** The declared response `Content-Length`, when the response has a framed body. */
     readonly length: bigint | undefined,
-    readonly betweenBytes: number | undefined,
   ) {
     trailers?.catch(() => {});
   }
@@ -359,48 +352,22 @@ class ReceivedBody implements Body {
 
   /** The next non-empty chunk; empty chunks are legal and are not the end of the body. */
   async #read(): Promise<Uint8Array | undefined> {
-    for (;;) {
-      const next = this.reader ? await this.#next(this.reader) : undefined;
-      if (!next || next.done) {
-        if (this.length !== undefined && BigInt(this.#received) !== this.length)
-          throw new HttpProviderError({ tag: "HTTP-response-incomplete" });
-        return undefined;
-      }
-      const chunk: unknown = next.value;
-      if (!(chunk instanceof Uint8Array))
-        throw new HttpProviderError(internal("the HTTP provider produced a non-byte chunk"));
-      if (!chunk.byteLength) continue;
-      this.#received += chunk.byteLength;
-      if (this.length !== undefined && BigInt(this.#received) > this.length)
-        throw new HttpProviderError({
-          tag: "HTTP-response-body-size",
-          val: BigInt(this.#received),
-        });
-      return chunk;
+    const next = await this.reader?.read();
+    if (!next || next.done) {
+      if (this.length !== undefined && BigInt(this.#received) !== this.length)
+        throw new HttpProviderError({ tag: "HTTP-response-incomplete" });
+      return undefined;
     }
-  }
-
-  /** One provider read under the between-bytes deadline, enforced whatever the provider does. */
-  async #next(
-    reader: ReadableStreamDefaultReader<Uint8Array>,
-  ): ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]> {
-    const read = reader.read();
-    this.#reading = read.catch(() => {});
-    if (this.betweenBytes === undefined) return read;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([
-        read,
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(
-            () => reject(new HttpProviderError({ tag: "connection-read-timeout" })),
-            this.betweenBytes,
-          );
-        }),
-      ]);
-    } finally {
-      clearTimeout(timer);
-    }
+    const chunk: unknown = next.value;
+    if (!(chunk instanceof Uint8Array))
+      throw new HttpProviderError(internal("the HTTP provider produced a non-byte chunk"));
+    this.#received += chunk.byteLength;
+    if (this.length !== undefined && BigInt(this.#received) > this.length)
+      throw new HttpProviderError({
+        tag: "HTTP-response-body-size",
+        val: BigInt(this.#received),
+      });
+    return chunk;
   }
 
   /** The guest stream ended; only an early drop or a failure releases the exchange. */
@@ -415,12 +382,7 @@ class ReceivedBody implements Body {
     this.signal.abort();
     this.upload.abort(internal("the response was released before its request body completed"));
     const reader = this.reader;
-    const reading = this.#reading;
-    if (reader)
-      this.host.cleanup(async () => {
-        await reader.cancel();
-        await reading;
-      });
+    if (reader) this.host.cleanup(() => reader.cancel());
   }
 }
 
@@ -431,45 +393,6 @@ class ReceivedBody implements Body {
 function discard(host: StandardServices, response: unknown): void {
   const body = (response as Partial<HttpProviderResponse> | undefined)?.body;
   if (body instanceof ReadableStream) host.cleanup(() => body.cancel());
-}
-
-/**
- * Wait for the provider's response until the callback is cancelled or the first-byte deadline
- * passes, whichever comes first. Neither depends on the provider honoring its signal.
- */
-function deadline<T>(
-  pending: Promise<T>,
-  signal: AbortSignal | undefined,
-  ms: number | undefined,
-): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const stop = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", abort);
-    };
-    const abort = () => {
-      stop();
-      reject(cancelled());
-    };
-    if (signal?.aborted) return abort();
-    signal?.addEventListener("abort", abort, { once: true });
-    if (ms !== undefined)
-      timer = setTimeout(() => {
-        stop();
-        reject(new HttpProviderError({ tag: "connection-read-timeout" }));
-      }, ms);
-    pending.then(
-      (value) => {
-        stop();
-        resolve(value);
-      },
-      (error) => {
-        stop();
-        reject(error);
-      },
-    );
-  });
 }
 
 /** A response's framed body length; `undefined` where HTTP defines no body or none was declared. */
@@ -496,6 +419,7 @@ async function send(
   const body = request.take() as GuestBody;
   const method = request.methodName;
   const timeouts = Object.freeze({ ...request.options });
+  const idle = client?.idleTimeoutMs ?? DEFAULT_HTTP_IDLE_TIMEOUT_MS;
   const target = request.target();
   if (target.tag === "err") {
     body.fail(target.val);
@@ -509,7 +433,7 @@ async function send(
   const declared = request.headers.get("content-length")[0];
   const upload = new Upload(body, declared && BigInt(digits(declared)));
   const signal = new AbortController();
-  const outgoing: HttpProviderRequest = Object.freeze({
+  const outgoing = {
     url: target.val.url,
     pathWithQuery: target.val.pathWithQuery,
     method,
@@ -518,7 +442,7 @@ async function send(
     trailers: upload.trailers,
     timeouts,
     signal: signal.signal,
-  });
+  };
   // A failed exchange ends the upload and settles the transmission future, even if the upload
   // itself had already completed.
   const fail = (code: ErrorCode) => {
@@ -527,23 +451,24 @@ async function send(
     body.settle(err(code));
     return err(code);
   };
-  const pending = call.host.physical(call.signal, () => provider.send(outgoing));
   let response: HttpProviderResponse;
   try {
-    response = await deadline(pending, call.signal, millis(timeouts.firstByte));
-  } catch (error) {
-    // A late response belongs to nobody; its body is cancelled under physical accounting.
-    pending.then(
+    response = await httpSend(
+      provider,
+      outgoing,
+      call.signal,
+      idle,
+      (send) => call.host.physical(call.signal, send),
       (late) => discard(call.host, late),
-      () => {},
     );
+  } catch (error) {
     if (!call.signal?.aborted) return fail(errorCode(error));
     fail(internal("request was cancelled"));
     throw cancelled();
   }
   let fields: HttpFields;
   let length: bigint | undefined;
-  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let reader: HttpBodyReader | undefined;
   try {
     const status = response?.status;
     if (!Number.isInteger(status) || status < 100 || status > 999)
@@ -552,7 +477,16 @@ async function send(
     length = framedLength(method, status, fields);
     if (response.body !== null && !(response.body instanceof ReadableStream))
       throw new HttpProviderError(internal("the HTTP provider returned an invalid body"));
-    reader = response.body?.getReader();
+    if (response.body)
+      reader = new HttpBodyReader(
+        response.body,
+        signal.signal,
+        httpReadBudget(
+          idle,
+          provider.reportsRequestSent ? timeouts.firstByte : timeouts.betweenBytes,
+        ),
+        httpReadBudget(idle, timeouts.betweenBytes),
+      );
   } catch (error) {
     discard(call.host, response);
     return fail(errorCode(error));
@@ -562,15 +496,7 @@ async function send(
     () => body.settle(done),
     () => {},
   );
-  const received = new ReceivedBody(
-    call.host,
-    signal,
-    upload,
-    reader,
-    response.trailers,
-    length,
-    millis(timeouts.betweenBytes),
-  );
+  const received = new ReceivedBody(call.host, signal, upload, reader, response.trailers, length);
   return ok(new HttpResponse(fields, received, response.status));
 }
 

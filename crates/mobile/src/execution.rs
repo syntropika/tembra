@@ -22,9 +22,10 @@ fn error(value: impl ToString) -> MobileError {
 }
 
 #[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 struct Configuration {
     limits: Limits,
+    http_idle_timeout_ms: Option<u64>,
     filesystem: BTreeMap<String, String>,
     network: Vec<String>,
 }
@@ -82,6 +83,11 @@ impl NativeInterpreter {
     pub fn new(configuration: String, interpreter: Vec<u8>) -> Result<Arc<Self>, MobileError> {
         let config: Configuration = serde_json::from_str(&configuration).map_err(error)?;
         let mut engine = Engine::interpreted(config.limits).map_err(error)?;
+        if let Some(milliseconds) = config.http_idle_timeout_ms {
+            engine = engine
+                .http_idle_timeout(std::time::Duration::from_millis(milliseconds))
+                .map_err(error)?;
+        }
         for (name, path) in config.filesystem {
             engine = engine.filesystem(name, path).map_err(error)?;
         }

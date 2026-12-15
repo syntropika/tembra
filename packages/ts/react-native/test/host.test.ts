@@ -93,3 +93,11 @@ test("prevents use after release and makes repeated release harmless", () => {
   expect(released - before).toBe(1);
   expect(() => port.command("features", {})).toThrow("released");
 });
+
+test("invalid HTTP idle options are rejected before reaching the native engine", () => {
+  for (const httpIdleTimeoutMs of [NaN, -1, 0, 1.5, Infinity]) {
+    expect(() => createHost({ isolated: { httpIdleTimeoutMs } })).toThrow(
+      expect.objectContaining({ code: "invalid", reason: "deadline" }),
+    );
+  }
+});

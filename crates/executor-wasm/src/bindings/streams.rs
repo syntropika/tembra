@@ -9,8 +9,8 @@
 //!
 //! A clean end is reported only once that work has succeeded; a trap, timeout or failed
 //! dispatch fails the read instead. Closing the end closes the pipe, so the guest's next write
-//! sees it dropped; a producer that never writes again ends only at the call's timeout. A
-//! caller refusing the head is also a close, observed by the producer at its next write.
+//! sees it dropped. RPC transfer keeps the producer alive while it waits for credit. A local
+//! caller still has the callback timeout. Refusing the head also closes the pipe.
 use super::*;
 use crate::worker::{Pipe, RemoteStreamAdmission, StreamCall};
 use futures::{FutureExt, channel::oneshot, future::Either};
@@ -70,7 +70,12 @@ impl Environment {
                 None => dispatch.await.map(drop),
             };
             guard.finish(result.clone());
-            result
+            // The stream reports the cancellation to its reader and close waiter.
+            // Physical settlement after cancellation succeeds for the host's cleanup.
+            match result {
+                Err(error) if error.code == tembra::core::Code::Cancelled => Ok(()),
+                result => result,
+            }
         }))
     }
 }
@@ -163,26 +168,28 @@ impl ByteSource for Source {
         if let Some(Err(error)) = &self.settlement.borrow().outcome {
             return Poll::Ready(Some(Err(error.clone())));
         }
-        let next = {
-            let mut pipe = self.pipe.lock().expect("pipe");
-            if let Some(reason) = pipe.failure() {
-                return Poll::Ready(Some(Err(failure(reason))));
-            }
+        let (next, failed) = {
+            let mut pipe = match self.pipe.lock() {
+                Ok(pipe) => pipe,
+                Err(error) => return Poll::Ready(Some(Err(failure(error)))),
+            };
+            let failed = pipe.failure().map(str::to_owned);
             // Everything buffered at once: the pipe itself bounds it to its byte capacity.
-            pipe.poll_bytes(context, usize::MAX)
+            (pipe.poll_bytes(context, usize::MAX), failed)
         };
         if let Poll::Ready(Some(chunk)) = next {
             return Poll::Ready(Some(Ok(chunk)));
         }
         let mut settlement = self.settlement.borrow_mut();
-        match &settlement.outcome {
-            // The body's end is reported only after the call physically succeeded.
-            Some(Ok(())) if next.is_ready() => Poll::Ready(None),
-            Some(Ok(())) => Poll::Ready(Some(Err(failure(
+        match (&settlement.outcome, failed) {
+            // A dropped relay can close the pipe before the worker publishes its typed result.
+            (Some(Ok(())), Some(reason)) => Poll::Ready(Some(Err(failure(reason)))),
+            (Some(Ok(())), None) if next.is_ready() => Poll::Ready(None),
+            (Some(Ok(())), None) => Poll::Ready(Some(Err(failure(
                 "the stream's call ended while its writer was still open",
             )))),
-            Some(Err(error)) => Poll::Ready(Some(Err(error.clone()))),
-            None => {
+            (Some(Err(error)), _) => Poll::Ready(Some(Err(error.clone()))),
+            (None, _) => {
                 settlement.reader = Some(context.waker().clone());
                 Poll::Pending
             }
@@ -190,7 +197,10 @@ impl ByteSource for Source {
     }
 
     fn close(&mut self) {
-        self.pipe.lock().expect("pipe").close();
+        self.pipe
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .close();
     }
 
     fn poll_closed(&mut self, context: &mut Task<'_>) -> Poll<Result<()>> {

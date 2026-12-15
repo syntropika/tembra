@@ -1,6 +1,6 @@
 import { observedState } from "./state-reference.ts";
 import { describe, expect, test } from "bun:test";
-import { createHost } from "../src/node.ts";
+import { createHost, readyWithContext } from "../src/node.ts";
 import { orb } from "../src/orb.ts";
 import { waterfall } from "../src/hooks.ts";
 import { deferred } from "../src/runtime/records.ts";
@@ -335,3 +335,54 @@ for (const commit of [false, true])
     }
     expect(sources.map((source) => source.callbacks.size)).toEqual([0, 0]);
   });
+
+test("readyWithContext cancels only the caller waiting for activation", async () => {
+  const started = deferred<void>();
+  const open = deferred<void>();
+  const host = createHost();
+  await host.install(
+    orb({
+      name: "readiness",
+      apiVersion: 1,
+      services: {
+        loading: {
+          create(self) {
+            self.resource("pending", {
+              async open() {
+                started.resolve();
+                await open.promise;
+              },
+            });
+            return {};
+          },
+          methods: { readyWithContext: () => "service method" },
+        },
+      },
+    }),
+  );
+  const reference = host.hold("loading", "main");
+  await started.promise;
+  await host.root(async (context) => {
+    const waiting = readyWithContext(reference, context);
+    context.cancel();
+    await expect(waiting).rejects.toMatchObject({ code: "cancelled", reason: "root" });
+  });
+  await host.root(async (context) => {
+    const deadline = context.withDeadline(performance.now());
+    await expect(readyWithContext(reference, deadline)).rejects.toMatchObject({
+      code: "expired",
+      reason: "deadline",
+    });
+  });
+  open.resolve();
+  await reference.ready;
+  expect(await reference.readyWithContext()).toBe("service method");
+  reference.release();
+  await host.root(async (context) => {
+    await expect(readyWithContext(reference, context)).rejects.toMatchObject({
+      code: "released",
+      reason: "reference",
+    });
+  });
+  await host.close();
+});

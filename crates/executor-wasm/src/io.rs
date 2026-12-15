@@ -8,7 +8,7 @@ use tembra::Result;
 mod reactor;
 mod scope;
 
-pub(crate) use scope::CallbackScope;
+pub(crate) use scope::{CallbackScope, CallbackTiming};
 
 /// Reserve one slot of the process-wide bounded filesystem admission.
 pub(crate) fn admit_file() -> Result<tokio::sync::OwnedSemaphorePermit> {

@@ -42,6 +42,7 @@ fn portable_keyed_views_report_an_abandoned_reply_before_callback_completion() {
         port.begin(
             json!({"kind":"create","environment":environment,"service":service}).to_string(),
             true,
+            None,
         )
         .unwrap();
         loop {
@@ -69,6 +70,7 @@ fn portable_keyed_views_report_an_abandoned_reply_before_callback_completion() {
         json!({"kind":"invoke","environment":2,"function":function,"args":["abandon-wait"]})
             .to_string(),
         false,
+        None,
     )
     .unwrap();
     let mut abandoned = None;
@@ -113,7 +115,7 @@ fn portable_keyed_views_report_an_abandoned_reply_before_callback_completion() {
 /// Drive one exchange like the SDK mobile driver: host requests are answered as they arrive and
 /// the ticket finishes after the guest completed.
 fn exchange(port: &Arc<NativePort>, command: Value, declaration: bool) -> Value {
-    port.begin(command.to_string(), declaration).unwrap();
+    port.begin(command.to_string(), declaration, None).unwrap();
     loop {
         let event: Value = serde_json::from_str(&block_on(port.receive()).unwrap()).unwrap();
         if event["event"] == "complete" {
@@ -156,6 +158,20 @@ fn portable_source_transport_preserves_factories_and_isolates_heaps() {
     let first = backend
         .open(artifact.clone(), "{}".into(), "{}".into(), None)
         .unwrap();
+    // A native sample that has already passed stays expired after bridge delivery.
+    let packet = json!({"kind":"create","environment":1,"service":null}).to_string();
+    first.begin(packet, true, Some(first.clock())).unwrap();
+    let refused: Value = serde_json::from_str(&block_on(first.receive()).unwrap()).unwrap();
+    assert_eq!(refused["result"]["error"]["code"], "expired");
+    assert_eq!(refused["result"]["error"]["reason"], "deadline");
+    first.finish().unwrap();
+    first
+        .begin("invalid callback packet".into(), true, None)
+        .unwrap();
+    let refused: Value = serde_json::from_str(&block_on(first.receive()).unwrap()).unwrap();
+    assert_eq!(refused["event"], "complete");
+    assert!(refused["result"].get("error").is_some());
+    first.finish().unwrap();
     let second = backend
         .open(artifact.clone(), "{}".into(), "{}".into(), None)
         .unwrap();
@@ -189,7 +205,7 @@ fn portable_source_transport_preserves_factories_and_isolates_heaps() {
     second.release(1).unwrap();
     second.shutdown().unwrap();
     assert_eq!(backend.instances(), 0);
-    assert!(first.begin(call().to_string(), false).is_err());
+    assert!(first.begin(call().to_string(), false, None).is_err());
     let abandoned = backend
         .open(artifact, "{}".into(), "{}".into(), None)
         .unwrap();
@@ -202,6 +218,7 @@ fn portable_source_transport_preserves_factories_and_isolates_heaps() {
         .begin(
             json!({"kind":"create","environment":2,"service":"counter"}).to_string(),
             true,
+            None,
         )
         .unwrap();
     let request: Value = serde_json::from_str(&block_on(abandoned.receive()).unwrap()).unwrap();
@@ -594,7 +611,8 @@ fn portable_cancel_interrupts_a_pending_http_send_without_quarantine() {
 
     // The caller aborts once the peer holds the request head: standard HTTP is native, so the
     // cancellation comes from another thread rather than from a host operation event.
-    port.begin(invoke("stalled").to_string(), false).unwrap();
+    port.begin(invoke("stalled").to_string(), false, None)
+        .unwrap();
     let canceller = {
         let port = port.clone();
         std::thread::spawn(move || {
@@ -725,6 +743,7 @@ fn portable_compiled_handler_streams_through_the_typed_carrier() {
                 value: vec![0xff, b'A', 0x80],
             }],
         },
+        None,
     )
     .unwrap();
     let mut chunks = vec![
@@ -780,6 +799,7 @@ fn portable_compiled_handler_streams_through_the_typed_carrier() {
             path_with_query: Some("/refuse/u64".into()),
             fields: vec![],
         },
+        None,
     )
     .unwrap();
     let mut refused = None;
@@ -818,6 +838,7 @@ fn portable_compiled_handler_streams_through_the_typed_carrier() {
                 path_with_query: Some(path.into()),
                 fields: vec![],
             },
+            None,
         )
     };
     let completion = || loop {

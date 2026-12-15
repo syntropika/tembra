@@ -190,14 +190,33 @@ impl Inner {
         frame: Vec<u8>,
         before_send: impl FnOnce(),
     ) -> Result<()> {
+        self.write_until(kind, frame, None, || {
+            before_send();
+            Ok(())
+        })
+        .await
+    }
+
+    /// Interrupt a stream's wait for header capacity while it is still opening.
+    pub(super) async fn write_until(
+        &self,
+        kind: FrameKind,
+        frame: Vec<u8>,
+        opening: Option<&Context>,
+        before_send: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         let _ordinary = (kind == FrameKind::Ordinary).then(|| {
             self.output
                 .ordinary_writes
                 .set(self.output.ordinary_writes.get() + 1);
             OrdinaryWrite(&self.output)
         });
-        self.wait_output(kind, frame.len()).await?;
-        before_send();
+        let capacity = self.wait_output(kind, frame.len());
+        match opening {
+            Some(context) => context.wait(capacity).await?,
+            None => capacity.await?,
+        }
+        before_send()?;
         (self.output.send)(kind, frame)
     }
 

@@ -721,7 +721,7 @@ export class ComponentKernel {
       const { state: _state, ...table } = access.table;
       callback = { ...issued, kernel: { ...access, table, principal: "host" } };
     }
-    const release = await this.owner.gate.enter(undefined, callback.signal);
+    const release = await this.owner.gate.enter(callback);
     try {
       if (numbered.kind === "open") {
         // An opener answers `result<u32, string>`: its error fails this open with the message,

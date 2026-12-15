@@ -36,8 +36,8 @@ use tokio::{
 };
 use wasmtime_wasi_http::{Error, RequestOptions, WasiBody, io::TokioIo};
 
-/// Upstream's default when a request sets no timeout.
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
+/// Five minutes without response data, matching the Codex stream idle default.
+pub(crate) const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 type Shared<T> = Arc<Mutex<T>>;
 
@@ -115,6 +115,7 @@ pub(crate) struct Exchange {
     /// never outlive them and are counted by the Store's work ledger).
     pub(crate) sending_call: Option<Ledger>,
     pub(crate) handling: Handling,
+    pub(crate) timing: crate::io::CallbackTiming,
 }
 
 /// The Store's command boundary for body ownership. Commands (source callbacks, compiled calls)
@@ -149,7 +150,10 @@ struct Current {
 impl Commands {
     /// A compiled call starts: work it starts later is charged to `call` too.
     pub(crate) fn begin(&self, call: Option<Ledger>) {
-        let mut current = self.0.lock().expect("commands");
+        let mut current = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         current.call = call;
         current.owned.clear();
         current.cancelled = false;
@@ -161,7 +165,10 @@ impl Commands {
     /// taken here, synchronously, and released by each driver after its socket closed.
     pub(crate) fn cancel(&self) {
         let (owned, reading, call) = {
-            let mut current = self.0.lock().expect("commands");
+            let mut current = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             current.cancelled = true;
             (
                 current.owned.clone(),
@@ -179,7 +186,10 @@ impl Commands {
     /// to it, and start the next command's ownership.
     pub(crate) fn end(&self) {
         let (owned, call) = {
-            let mut current = self.0.lock().expect("commands");
+            let mut current = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             current.cancelled = false;
             current.reading.clear();
             (std::mem::take(&mut current.owned), current.call.take())
@@ -189,14 +199,20 @@ impl Commands {
 
     /// The current command's identity.
     pub(crate) fn generation(&self) -> u64 {
-        self.0.lock().expect("commands").generation
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .generation
     }
 
     /// The current command reads `stream`: it owns it until it ends. A first read after the
     /// command was cancelled closes the stream at once, charged to that command.
     pub(crate) fn read(&self, stream: Weak<dyn CallOwned>) {
         let cancelled = {
-            let mut current = self.0.lock().expect("commands");
+            let mut current = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if current.cancelled {
                 Some(current.call.clone())
             } else {
@@ -213,7 +229,9 @@ impl Commands {
 
     fn close(&self, owned: Vec<Weak<Mutex<Link>>>, call: Option<&Ledger>) {
         for link in owned.iter().filter_map(Weak::upgrade) {
-            let mut link = link.lock().expect("link");
+            let mut link = link
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if link.driver && !link.finished && link.close.is_none() {
                 link.close = Some(self.1.hold().and(call));
                 if let Some(driver) = link.waker.take() {
@@ -225,14 +243,22 @@ impl Commands {
 
     /// Hold one unit for the Store and the current command.
     pub(crate) fn hold_current(&self) -> Held {
-        let call = self.0.lock().expect("commands").call.clone();
+        let call = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .call
+            .clone();
         self.1.hold().and(call.as_ref())
     }
 
     /// The body behind `link` was first read now: the current command owns it.
     fn own(&self, link: &Shared<Link>) {
         let cancelled = {
-            let mut current = self.0.lock().expect("commands");
+            let mut current = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             current.owned.push(Arc::downgrade(link));
             current.cancelled.then(|| current.call.clone())
         };
@@ -255,10 +281,23 @@ pub(crate) struct Transport {
     /// Command boundary for body ownership.
     pub(crate) commands: Commands,
     roots: Arc<rustls::RootCertStore>,
+    idle_timeout: Duration,
 }
 
 impl Default for Transport {
     fn default() -> Self {
+        Self::new(DEFAULT_IDLE_TIMEOUT)
+    }
+}
+
+impl Transport {
+    /// Apply a shorter guest phase timeout to the configured response idle budget.
+    fn read_budget(&self, guest: Option<Duration>) -> Duration {
+        guest.map_or(self.idle_timeout, |guest| guest.min(self.idle_timeout))
+    }
+
+    /// Create a Store transport with the host's HTTP idle timeout.
+    pub(crate) fn new(idle_timeout: Duration) -> Self {
         let store_work = Ledger::default();
         Self {
             commands: Commands(Arc::default(), store_work.clone()),
@@ -267,6 +306,7 @@ impl Default for Transport {
             roots: Arc::new(rustls::RootCertStore {
                 roots: webpki_roots::TLS_SERVER_ROOTS.into(),
             }),
+            idle_timeout,
         }
     }
 }
@@ -325,12 +365,16 @@ impl Transport {
             port,
             ..
         } = target;
-        let timeout = |pick: fn(&RequestOptions) -> Option<Duration>| {
-            options.as_ref().and_then(pick).unwrap_or(DEFAULT_TIMEOUT)
-        };
-        let connect_timeout = timeout(|options| options.connect_timeout);
-        let first_byte_timeout = timeout(|options| options.first_byte_timeout);
-        let between_bytes_timeout = timeout(|options| options.between_bytes_timeout);
+        let first_byte_timeout = self.read_budget(
+            options
+                .as_ref()
+                .and_then(|options| options.first_byte_timeout),
+        );
+        let between_bytes_timeout = self.read_budget(
+            options
+                .as_ref()
+                .and_then(|options| options.between_bytes_timeout),
+        );
 
         // `connect_timeout` covers resolution, TCP connect, TLS and the HTTP handshake.
         let connect = async {
@@ -362,9 +406,12 @@ impl Transport {
             .map_err(|_| Error::ConnectionLimitReached)?;
             Joined(task).await?
         };
-        let (mut sender, connection) = tokio::time::timeout(connect_timeout, connect)
-            .await
-            .map_err(|_| Error::ConnectionTimeout)??;
+        let (mut sender, connection) = connect_within(
+            exchange.timing,
+            options.as_ref().and_then(|options| options.connect_timeout),
+            connect,
+        )
+        .await?;
         let driver = self.drivers.hold();
         let link: Shared<Link> = Arc::new(Mutex::new(Link {
             driver: true,
@@ -386,15 +433,14 @@ impl Transport {
                 .await
                 .map_err(|_| Error::ConnectionReadTimeout)?
                 .map_err(Error::from)?;
-            // Tokio refuses a zero interval; 1ns is effectively zero.
-            let between = between_bytes_timeout.max(Duration::from_nanos(1));
-            let mut timeout = tokio::time::interval(between);
-            timeout.reset();
-            Ok::<_, Error>(response.map(|incoming| Incoming {
-                incoming,
-                timeout,
-                link: body_link,
-                commands,
+            Ok::<_, Error>(response.map(|incoming| {
+                Incoming::new(
+                    incoming,
+                    first_byte_timeout,
+                    between_bytes_timeout,
+                    body_link,
+                    commands,
+                )
             }))
         };
         let mut send = pin!(send);
@@ -461,6 +507,26 @@ async fn establish(
         .map_err(Error::from)
 }
 
+/// Apply the request's connect option and the callback deadline while it is active.
+async fn connect_within<T>(
+    timing: crate::io::CallbackTiming,
+    guest: Option<Duration>,
+    connect: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    let guest = guest.map(|budget| tokio::time::sleep(budget).deadline().into_std());
+    let connect = async {
+        match guest {
+            Some(at) => crate::worker::within(at, connect)
+                .await
+                .ok_or(Error::ConnectionTimeout)?,
+            None => connect.await,
+        }
+    };
+    crate::worker::within_callback(timing.deadline, timing.remote, connect)
+        .await
+        .ok_or(Error::ConnectionTimeout)?
+}
+
 /// State shared by a response body and its connection driver.
 #[derive(Default)]
 struct Link {
@@ -468,8 +534,6 @@ struct Link {
     driver: bool,
     /// The body reached its end; there is nothing left to close.
     finished: bool,
-    /// The body was read at least once (it has an owning command).
-    owned: bool,
     /// Held from the body's drop until the driver's drop (teardown in progress).
     teardown: Option<Held>,
     /// Held from a close request (owning command ended or was cancelled) until the socket closed.
@@ -478,17 +542,61 @@ struct Link {
     waker: Option<Waker>,
 }
 
-/// Response body with upstream's between-bytes timeout; its first read assigns its owner.
+type Frame = Option<Result<http_body::Frame<Bytes>, Error>>;
+
+/// A direct response body whose first read assigns it to the current command.
 struct Incoming {
     incoming: hyper::body::Incoming,
-    timeout: tokio::time::Interval,
+    budget: Duration,
+    between_bytes: Duration,
+    waiting: Option<Pin<Box<tokio::time::Sleep>>>,
+    owned: bool,
+    timed_out: bool,
     link: Shared<Link>,
     commands: Commands,
 }
 
+impl Incoming {
+    /// Wrap the body without starting a read or a timer.
+    fn new(
+        incoming: hyper::body::Incoming,
+        first_byte: Duration,
+        between_bytes: Duration,
+        link: Shared<Link>,
+        commands: Commands,
+    ) -> Self {
+        Self {
+            incoming,
+            budget: first_byte,
+            between_bytes,
+            waiting: None,
+            owned: false,
+            timed_out: false,
+            link,
+            commands,
+        }
+    }
+
+    /// Keep a timer only while the current read lacks data.
+    fn poll_wait(&mut self, context: &mut Context<'_>) -> Poll<Frame> {
+        if !self.budget.is_zero() {
+            let timer = self
+                .waiting
+                .get_or_insert_with(|| Box::pin(tokio::time::sleep(self.budget)));
+            ready!(timer.as_mut().poll(context));
+        }
+        self.waiting = None;
+        self.timed_out = true;
+        Poll::Ready(Some(Err(Error::ConnectionReadTimeout)))
+    }
+}
+
 impl Drop for Incoming {
     fn drop(&mut self) {
-        let mut link = self.link.lock().expect("link");
+        let mut link = self
+            .link
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if link.driver && !link.finished {
             // Charged to the command that drops the body, which may be a later one.
             link.teardown = Some(self.commands.hold_current());
@@ -500,38 +608,48 @@ impl http_body::Body for Incoming {
     type Data = Bytes;
     type Error = Error;
 
-    fn poll_frame(
-        mut self: Pin<&mut Self>,
-        context: &mut Context<'_>,
-    ) -> Poll<Option<Result<http_body::Frame<Bytes>, Error>>> {
-        let first = !std::mem::replace(&mut self.link.lock().expect("link").owned, true);
-        if first {
+    fn poll_frame(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Frame> {
+        if self.timed_out {
+            return Poll::Ready(None);
+        }
+        if !self.owned {
+            if self.link.is_poisoned() {
+                return Poll::Ready(Some(Err(Error::InternalError(Some(
+                    "response body lock was poisoned".into(),
+                )))));
+            }
             self.commands.own(&self.link);
+            self.owned = true;
         }
         let frame = match Pin::new(&mut self.incoming).poll_frame(context) {
-            Poll::Ready(None) => Poll::Ready(None),
-            Poll::Ready(Some(Err(error))) => Poll::Ready(Some(Err(if error.is_timeout() {
-                Error::HttpResponseTimeout
-            } else {
-                Error::from(error)
-            }))),
-            Poll::Ready(Some(Ok(frame))) => {
-                self.timeout.reset();
-                Poll::Ready(Some(Ok(frame)))
+            Poll::Pending => return self.poll_wait(context),
+            Poll::Ready(Some(Ok(frame))) if frame.data_ref().is_some_and(Bytes::is_empty) => {
+                context.waker().wake_by_ref();
+                return self.poll_wait(context);
             }
-            Poll::Pending => {
-                ready!(self.timeout.poll_tick(context));
-                Poll::Ready(Some(Err(Error::ConnectionReadTimeout)))
-            }
+            Poll::Ready(frame) => frame,
         };
-        if matches!(frame, Poll::Ready(None)) || self.incoming.is_end_stream() {
-            self.link.lock().expect("link").finished = true;
+        self.waiting = None;
+        self.budget = self.between_bytes;
+        if frame.is_none() || self.incoming.is_end_stream() {
+            self.link
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .finished = true;
         }
-        frame
+        Poll::Ready(frame.map(|frame| {
+            frame.map_err(|error| {
+                if error.is_timeout() {
+                    Error::HttpResponseTimeout
+                } else {
+                    Error::from(error)
+                }
+            })
+        }))
     }
 
     fn is_end_stream(&self) -> bool {
-        self.incoming.is_end_stream()
+        self.timed_out || self.incoming.is_end_stream()
     }
 
     fn size_hint(&self) -> http_body::SizeHint {
@@ -573,7 +691,10 @@ impl std::task::Wake for Arming {
 
     fn wake_by_ref(self: &Arc<Self>) {
         {
-            let mut armed = self.armed.lock().expect("armed");
+            let mut armed = self
+                .armed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if armed.is_none() {
                 *armed = Some(self.commands.hold_current());
             }
@@ -586,7 +707,10 @@ impl Drop for Driver {
     fn drop(&mut self) {
         // Close the socket first; only then is teardown or a close acknowledged.
         drop(self.connection.take());
-        let mut link = self.link.lock().expect("link");
+        let mut link = self
+            .link
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         link.driver = false;
         link.teardown = None;
         link.close = None;
@@ -598,8 +722,14 @@ impl Driver {
     /// reported as a clean transmission.
     fn close(&mut self, error: Error) -> Poll<Result<(), Error>> {
         drop(self.connection.take());
-        self.armed.lock().expect("armed").take();
-        self.link.lock().expect("link").close = None;
+        self.armed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        self.link
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .close = None;
         Poll::Ready(Err(error))
     }
 }
@@ -624,7 +754,10 @@ impl Future for Driver {
             }
         }
         {
-            let mut link = this.link.lock().expect("link");
+            let mut link = this
+                .link
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if link.close.is_some() {
                 drop(link);
                 return this.close(Error::InternalError(Some(
@@ -634,7 +767,10 @@ impl Future for Driver {
             link.waker = Some(context.waker().clone());
         }
         // Any delivered handling result has been processed.
-        this.armed.lock().expect("armed").take();
+        this.armed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         let Some(connection) = this.connection.as_mut() else {
             return Poll::Ready(Ok(()));
         };
@@ -653,6 +789,232 @@ impl Future for Driver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use http_body::Body;
+    use http_body_util::BodyExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// Feed a response over an in-memory wire already past the header exchange.
+    async fn response(
+        first_byte: Duration,
+        between_bytes: Duration,
+    ) -> (Incoming, tokio::io::DuplexStream) {
+        let (client, mut server) = tokio::io::duplex(1024);
+        let (mut send, conn) = hyper::client::conn::http1::handshake(TokioIo::new(client))
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let request = http::Request::new(http_body_util::Empty::<Bytes>::new());
+        let server_head = async {
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(server.read_u8().await.unwrap());
+            }
+            server
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n")
+                .await
+                .unwrap();
+        };
+        let (response, ()) = tokio::join!(send.send_request(request), server_head);
+        let body = Incoming::new(
+            response.unwrap().into_body(),
+            first_byte,
+            between_bytes,
+            Arc::default(),
+            Transport::default().commands,
+        );
+        (body, server)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn immediate_headers_leave_the_first_body_byte_subject_to_its_own_budget() {
+        let first = Duration::from_secs(2);
+        let (mut body, _wire) = response(first, DEFAULT_IDLE_TIMEOUT).await;
+        tokio::time::advance(first * 2).await;
+        let mut next = pin!(body.frame());
+        assert!(futures::poll!(&mut next).is_pending());
+        tokio::time::advance(first).await;
+        assert!(matches!(
+            next.await,
+            Some(Err(Error::ConnectionReadTimeout))
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn first_read_accepts_buffered_data_after_a_pause() {
+        let first = Duration::from_secs(2);
+        let (mut body, mut wire) = response(first, DEFAULT_IDLE_TIMEOUT).await;
+        tokio::time::advance(first * 2).await;
+        wire.write_all(b"a").await.unwrap();
+        tokio::task::yield_now().await;
+        assert_eq!(
+            body.frame().await.unwrap().unwrap().into_data().unwrap(),
+            "a"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn zero_between_bytes_accepts_available_data_but_never_waits_for_another_chunk() {
+        let (mut body, mut wire) = response(DEFAULT_IDLE_TIMEOUT, Duration::ZERO).await;
+        wire.write_all(b"a").await.unwrap();
+        assert_eq!(
+            body.frame().await.unwrap().unwrap().into_data().unwrap(),
+            "a"
+        );
+        assert!(matches!(
+            body.frame().await,
+            Some(Err(Error::ConnectionReadTimeout))
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_body_fails_with_a_read_timeout() {
+        let (mut body, mut wire) = response(DEFAULT_IDLE_TIMEOUT, DEFAULT_IDLE_TIMEOUT).await;
+        wire.write_all(b"a").await.unwrap();
+        assert_eq!(
+            body.frame().await.unwrap().unwrap().into_data().unwrap(),
+            "a"
+        );
+        let mut next = std::pin::pin!(body.frame());
+        assert!(futures::poll!(&mut next).is_pending());
+        tokio::time::advance(DEFAULT_IDLE_TIMEOUT + Duration::from_secs(1)).await;
+        assert!(matches!(
+            next.await,
+            Some(Err(Error::ConnectionReadTimeout))
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_observed_frame_survives_after_the_idle_timer() {
+        let (mut body, mut wire) = response(DEFAULT_IDLE_TIMEOUT, DEFAULT_IDLE_TIMEOUT).await;
+        wire.write_all(b"a").await.unwrap();
+        body.frame().await.unwrap().unwrap();
+        let (woke, ready) = tokio::sync::oneshot::channel();
+        struct Notify(Mutex<Option<tokio::sync::oneshot::Sender<()>>>);
+        impl std::task::Wake for Notify {
+            fn wake(self: Arc<Self>) {
+                if let Some(woke) = self.0.lock().unwrap().take() {
+                    let _ = woke.send(());
+                }
+            }
+        }
+        let waker = Waker::from(Arc::new(Notify(Mutex::new(Some(woke)))));
+        assert!(
+            Pin::new(&mut body)
+                .poll_frame(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+        wire.write_all(b"b").await.unwrap();
+        ready.await.unwrap();
+        tokio::time::advance(DEFAULT_IDLE_TIMEOUT).await;
+        let bytes = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(bytes, "b");
+    }
+
+    #[tokio::test]
+    async fn dropping_a_poisoned_http_body_does_not_panic() {
+        let (mut body, _wire) = response(DEFAULT_IDLE_TIMEOUT, DEFAULT_IDLE_TIMEOUT).await;
+        let link = Arc::clone(&body.link);
+        let _ = std::panic::catch_unwind(|| {
+            let _guard = link.lock().unwrap();
+            panic!("poison response bookkeeping");
+        });
+        assert!(matches!(
+            body.frame().await,
+            Some(Err(Error::InternalError(_)))
+        ));
+        drop(body);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn steady_body_outlives_the_idle_budget() {
+        let (mut body, mut wire) = response(DEFAULT_IDLE_TIMEOUT, DEFAULT_IDLE_TIMEOUT).await;
+        for expected in *b"abcd" {
+            let mut next = std::pin::pin!(body.frame());
+            assert!(futures::poll!(&mut next).is_pending());
+            tokio::time::advance(DEFAULT_IDLE_TIMEOUT * 3 / 4).await;
+            wire.write_all(&[expected]).await.unwrap();
+            let frame = next.await.unwrap().unwrap().into_data().unwrap();
+            assert_eq!(frame.as_ref(), &[expected]);
+        }
+        assert!(body.frame().await.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_wait_uses_the_shorter_configured_or_guest_idle_limit() {
+        let configured = Duration::from_secs(8);
+        let engine = crate::Engine::new(crate::Limits::default())
+            .unwrap()
+            .http_idle_timeout(configured)
+            .unwrap();
+        let transport = Transport::new(engine.http_idle_timeout);
+        for (requested, expected) in [(None, 8), (Some(12), 8), (Some(3), 3)] {
+            let options = RequestOptions {
+                between_bytes_timeout: requested.map(Duration::from_secs),
+                ..Default::default()
+            };
+            let (mut body, mut wire) = response(
+                configured,
+                transport.read_budget(options.between_bytes_timeout),
+            )
+            .await;
+            wire.write_all(b"a").await.unwrap();
+            assert!(matches!(body.frame().await, Some(Ok(_))));
+            // The guest paused between reads for longer than either budget.
+            tokio::time::advance(configured * 2).await;
+            let mut next = std::pin::pin!(body.frame());
+            assert!(futures::poll!(&mut next).is_pending());
+            tokio::time::advance(Duration::from_secs(expected - 1)).await;
+            assert!(futures::poll!(&mut next).is_pending());
+            tokio::time::advance(Duration::from_secs(1)).await;
+            assert!(matches!(
+                next.await,
+                Some(Err(Error::ConnectionReadTimeout))
+            ));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn connection_setup_uses_the_earlier_callback_or_guest_deadline() {
+        for (requested, expected) in [(None, 8), (Some(12), 8), (Some(3), 3)] {
+            let started = tokio::time::Instant::now();
+            let callback = (started + Duration::from_secs(8)).into_std();
+            let mut connect = std::pin::pin!(connect_within(
+                crate::io::CallbackTiming {
+                    deadline: callback,
+                    remote: None
+                },
+                requested.map(Duration::from_secs),
+                std::future::pending::<Result<(), Error>>(),
+            ));
+            assert!(futures::poll!(&mut connect).is_pending());
+            tokio::time::advance(Duration::from_secs(expected - 1)).await;
+            assert!(futures::poll!(&mut connect).is_pending());
+            tokio::time::advance(Duration::from_secs(1)).await;
+            assert!(matches!(connect.await, Err(Error::ConnectionTimeout)));
+            assert!(tokio::time::Instant::now() - started < Duration::from_secs(expected + 1));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn publication_ends_the_opening_connect_deadline_but_keeps_the_request_option() {
+        let started = tokio::time::Instant::now();
+        let (remote, opening) = tokio::sync::watch::channel(false);
+        let mut connect = pin!(connect_within(
+            crate::io::CallbackTiming {
+                deadline: (started + Duration::from_secs(2)).into_std(),
+                remote: Some(opening),
+            },
+            Some(Duration::from_secs(4)),
+            std::future::pending::<Result<(), Error>>(),
+        ));
+        assert!(futures::poll!(&mut connect).is_pending());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let _published = crate::worker::RemoteStreamAdmission::hold(remote);
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert!(futures::poll!(&mut connect).is_pending());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(matches!(connect.await, Err(Error::ConnectionTimeout)));
+    }
 
     /// Later work (a body first read, dropped, or closed in a later command) is charged to the
     /// command current at that moment, never to the finished sending call, and a command's end
@@ -674,7 +1036,6 @@ mod tests {
         transport.commands.begin(Some(closer.clone()));
         let link: Shared<Link> = Arc::new(Mutex::new(Link {
             driver: true,
-            owned: true,
             ..Link::default()
         }));
         transport.commands.own(&link);
@@ -693,7 +1054,6 @@ mod tests {
         transport.commands.cancel();
         let late: Shared<Link> = Arc::new(Mutex::new(Link {
             driver: true,
-            owned: true,
             ..Link::default()
         }));
         transport.commands.own(&late);
@@ -711,7 +1071,6 @@ mod tests {
         transport.commands.begin(Some(closer.clone()));
         let fresh: Shared<Link> = Arc::new(Mutex::new(Link {
             driver: true,
-            owned: true,
             ..Link::default()
         }));
         transport.commands.own(&fresh);
@@ -723,7 +1082,6 @@ mod tests {
         transport.commands.begin(Some(closer.clone()));
         let finished: Shared<Link> = Arc::new(Mutex::new(Link {
             driver: true,
-            owned: true,
             finished: true,
             ..Link::default()
         }));

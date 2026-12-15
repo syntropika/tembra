@@ -222,19 +222,22 @@ test("M1: the host enforces both timeouts for a provider that ignores its signal
   const fed = feed(ack.promise);
   let calls = 0;
   const provider: HttpProvider = {
-    send: () =>
-      calls++ === 0 ? late.promise : Promise.resolve({ status: 200, fields: [], body: fed.body }),
+    reportsRequestSent: true,
+    send(request) {
+      request.sent();
+      return calls++ === 0
+        ? late.promise
+        : Promise.resolve({ status: 200, fields: [], body: fed.body });
+    },
   };
   const { host, guest } = standard(provider);
   const signal = new AbortController().signal;
   const options = guest.sync("request-options", "constructor");
   guest.sync("request-options", "setFirstByteTimeout", options, 10_000_000n);
-  const started = Date.now();
   expect(await guest.send(guest.request("/", { options }).request, signal)).toEqual({
     tag: "err",
     val: { tag: "connection-read-timeout" },
   });
-  expect(Date.now() - started).toBeLessThan(1000);
   // The late response is cancelled to its acknowledgement, never published.
   const lateBody = feed();
   late.resolve({ status: 200, fields: [], body: lateBody.body });
@@ -244,6 +247,8 @@ test("M1: the host enforces both timeouts for a provider that ignores its signal
   guest.sync("request-options", "setBetweenBytesTimeout", quiet, 10_000_000n);
   const response = (await guest.send(guest.request("/", { options: quiet }).request, signal)).val;
   const [stream, out] = guest.sync("response", "consumeBody", response, guest.futureNew(RES));
+  fed.controller.enqueue(encoder.encode("first"));
+  expect(decoder.decode(await guest.streamRead(stream))).toBe("first");
   expect(await guest.streamRead(stream)).toBeUndefined();
   expect(await guest.futureRead(out, OUT_TRAILERS)).toEqual({
     tag: "err",

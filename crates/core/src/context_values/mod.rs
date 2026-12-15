@@ -5,6 +5,7 @@ mod key;
 mod value;
 
 use crate::{Error, Reason, Result};
+pub use frames::ContextDeadline;
 pub(crate) use frames::{ContextFrame, FrameValue};
 pub use key::{ContextContract, ContextDatum, ContextKey, ContextKind};
 pub use value::{ContextValue, OpaqueContextValue};

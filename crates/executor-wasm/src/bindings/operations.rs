@@ -270,7 +270,10 @@ impl Environment {
                     known.as_deref(),
                     || Ok(value),
                 )?;
-                reply["portable"] = Value::Bool(true);
+                reply
+                    .as_object_mut()
+                    .ok_or_else(|| failure("expected a state snapshot object"))?
+                    .insert("portable".into(), Value::Bool(true));
                 Ok(reply)
             }
             Request::ResourceDeclare {
@@ -449,7 +452,13 @@ impl Environment {
             AsyncRequest::ReferenceReady { scope: owner, id } => {
                 let signal = Self::signal(scope, "readiness requires an active callback")?;
                 let (reference, _) = self.reference(scope, owner, id)?;
-                ready(&signal, &reference).await.map(|()| Value::Null)
+                match scope {
+                    Scope::Call(context) | Scope::Declaration(_, Some(context)) => {
+                        reference.ready_with_context(context).await?;
+                    }
+                    _ => ready(&signal, &reference).await?,
+                }
+                Ok(Value::Null)
             }
             AsyncRequest::ReferenceAcquire { .. } => Err(failure("acquisition was not forwarded")),
             // Forwarded above, where its reply can carry installed resources.
@@ -533,7 +542,7 @@ impl Environment {
         // Dropping an async import also drops this future while readiness is pending. The
         // root still owns the native claim, so dropping an Rc alone would leave it live.
         let mut pending = PendingAcquisition(Some(reference.clone()));
-        let ready = ready(&signal, &reference).await;
+        let ready = reference.ready_with_context(context).await;
         // The invocation or root may have ended while readiness was pending.
         if let Err(error) = ready.and_then(|()| context.check()) {
             return Err(pending.fail(error));

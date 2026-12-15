@@ -35,9 +35,16 @@ export interface Spec extends TurboModule {
     grants: string,
     cli: string,
   ): Promise<string>;
+  portClock(handle: string, port: string): string;
   portDescription(handle: string, port: string): string;
   portLogs(handle: string, port: string): string;
-  portBegin(handle: string, port: string, packet: string, declaration: boolean): boolean;
+  portBegin(
+    handle: string,
+    port: string,
+    packet: string,
+    declaration: boolean,
+    deadline?: string,
+  ): boolean;
   portReceive(handle: string, port: string): Promise<string>;
   portReply(handle: string, port: string, id: number, packet: string): boolean;
   portFinish(handle: string, port: string): boolean;
@@ -56,6 +63,7 @@ export interface Spec extends TurboModule {
     packet: string,
     head: string,
     fields: ArrayBuffer,
+    deadline?: string,
   ): boolean;
   /**
    * Resolve the next event's metadata. A `head`, `data`, `trailers` or `refused` event leaves one

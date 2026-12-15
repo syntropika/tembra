@@ -1,3 +1,4 @@
+import { checkHttpIdleTimeout, DEFAULT_HTTP_IDLE_TIMEOUT_MS } from "../runtime/deadlines.ts";
 import { BrowserNetwork, type BrowserNetworkProviders } from "./browser-network.ts";
 import type { FilesystemProvider } from "./filesystem.ts";
 import type { StandardMount } from "./standard-filesystem.ts";
@@ -18,8 +19,12 @@ export class BrowserCapabilities {
     providers: BrowserNetworkProviders & {
       filesystem?: Readonly<Record<string, FilesystemProvider>>;
     },
+    idleTimeoutMs = DEFAULT_HTTP_IDLE_TIMEOUT_MS,
   ): Promise<BrowserCapabilities> {
-    const capabilities = new BrowserCapabilities(new BrowserNetwork(grants, providers));
+    checkHttpIdleTimeout(idleTimeoutMs);
+    const capabilities = new BrowserCapabilities(
+      new BrowserNetwork(grants, providers, idleTimeoutMs ?? DEFAULT_HTTP_IDLE_TIMEOUT_MS),
+    );
     try {
       for (const grant of grants.filesystem ?? []) {
         const provider = providers.filesystem?.[grant.provider];

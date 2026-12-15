@@ -7,7 +7,7 @@ use tembra_mobile::{NativeArtifact, NativeInterpreter, NativePort};
 
 /// Run one exchange; the probe issues no scoped host requests.
 fn exchange(port: &Arc<NativePort>, command: Value, declaration: bool) -> Value {
-    port.begin(command.to_string(), declaration).unwrap();
+    port.begin(command.to_string(), declaration, None).unwrap();
     let event: Value = serde_json::from_str(&block_on(port.receive()).unwrap()).unwrap();
     assert_eq!(event["event"], "complete", "{event}");
     port.finish().unwrap();

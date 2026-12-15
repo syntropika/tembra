@@ -624,6 +624,25 @@ cancellation and host shutdown. Its `is_cancelled`, `check` and `cancelled().awa
 operations use the same signal mechanism as `ResourceSignal`. Checking a context still
 rejects expired invocation authority independently of cancellation observation.
 
+Use `Context::with_deadline` to derive an absolute monotonic deadline. A descendant
+inherits the earlier deadline, including an isolated callback's default deadline.
+`Context::deadline` reads it. When a callback has no deadline at Store admission, the
+executor applies `Limits::timeout_ms` (30 seconds by default). The runtime preserves
+a confirmed callback value through settlement. When an interrupted callback ends
+without a value, the first interruption determines its error. Expiry reports
+`expired/deadline`. Explicit cancellation reports `cancelled` with its cause.
+
+`Reference::ready_with_context` waits for shared factory completion under the same
+deadline and cancellation. The wait can end while the factory remains active.
+`Context::get` can acquire a reference while its factory is still loading.
+
+The native WASI HTTP transport connects within the callback deadline and defaults to
+a five-minute limit while awaiting response data. Configure the idle limit with
+`Engine::http_idle_timeout`. Guest connection timeouts apply only to connection setup. Shorter
+guest read timeouts, including zero, take precedence over the host idle limit. The first-byte
+budget covers the response headers and the first body byte. The between-bytes budget applies to
+subsequent body reads.
+
 `Declaration::task` starts a callback after scope activation. `TaskScope::signal`
 observes task cancellation; `TaskScope::root` issues a managed owner operation under
 the current published version, matching the kernel's task-root policy. Task ownership

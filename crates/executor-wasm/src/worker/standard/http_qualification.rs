@@ -679,13 +679,67 @@ fn abandoned_trailers_never_commit_a_truncated_upload() {
     }
 }
 
-/// Request options keep upstream timeout semantics.
 #[test]
-fn first_byte_timeout_is_an_error_code() {
+fn a_remote_producer_can_send_wasi_http_after_late_credit() {
     let _serial = serial();
     let (address, observed) = peer(|socket| {
         let mut reader = BufReader::new(socket);
+        let request = head(&mut reader);
+        reader
+            .get_mut()
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+            .unwrap();
+        request
+    });
+    let runtime = runtime();
+    let mut store = store(grant(&format!("http://{address}")), Transport::default());
+    let scope = store.data().callback_scope.clone();
+    runtime
+        .block_on(store.run_concurrent(async |access| {
+            let budget = Duration::from_millis(crate::Limits::default().timeout_ms);
+            let (remote, opening) = tokio::sync::watch::channel(false);
+            let (credit, read) = tokio::sync::oneshot::channel();
+            tokio::time::pause();
+            let at = tokio::time::Instant::now() + budget;
+            scope.begin_callback(at.into_std(), Some(opening.clone()));
+            let mut tasks = Tasks::default();
+            let mut producer = std::pin::pin!(crate::worker::within_callback(
+                at.into_std(),
+                Some(opening),
+                async {
+                    read.await.unwrap();
+                    let request = empty_request(access, &address.to_string(), "/after-credit");
+                    send(access, request, &mut tasks).await
+                },
+            ));
+            assert!(futures::poll!(&mut producer).is_pending());
+            let _published = crate::worker::RemoteStreamAdmission::hold(remote);
+            assert!(futures::poll!(&mut producer).is_pending());
+            tokio::time::advance(budget + Duration::from_millis(1)).await;
+            assert!(futures::poll!(&mut producer).is_pending());
+            tokio::time::resume();
+            credit.send(()).unwrap();
+            let response = producer.await.unwrap().unwrap();
+            sync(access, &P::op(DROP).u64(response)).unwrap();
+        }))
+        .unwrap();
+    assert!(
+        observed
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .starts_with("GET /after-credit ")
+    );
+}
+
+/// Request options keep upstream timeout semantics.
+#[test]
+fn delayed_headers_after_connect_fail_as_a_read_timeout() {
+    let _serial = serial();
+    let (seen, arrived) = tokio::sync::oneshot::channel();
+    let (address, observed) = peer(move |socket| {
+        let mut reader = BufReader::new(socket);
         let head = head(&mut reader);
+        seen.send(()).unwrap();
         // Never answer; the client times out and closes.
         let mut rest = Vec::new();
         let _ = reader.read_to_end(&mut rest);
@@ -696,7 +750,9 @@ fn first_byte_timeout_is_an_error_code() {
     runtime
         .block_on(store.run_concurrent(async |access| {
             let mut tasks = Tasks::default();
-            // Options are attached at construction: a 100ms first-byte budget.
+            // The handshake runs on the real I/O reactor. Advance the clock after the peer
+            // sees the request, with a guest budget below the default host idle timeout.
+            let first_byte = Duration::from_secs(30);
             let options =
                 id(&sync(access, &P::call(TYPES, "[constructor]request-options")).unwrap());
             sync(
@@ -704,7 +760,15 @@ fn first_byte_timeout_is_an_error_code() {
                 &P::call(TYPES, "[method]request-options.set-first-byte-timeout")
                     .u64(options)
                     .u8(1)
-                    .u64(100_000_000),
+                    .u64(first_byte.as_nanos().try_into().unwrap()),
+            )
+            .unwrap();
+            sync(
+                access,
+                &P::call(TYPES, "[method]request-options.set-connect-timeout")
+                    .u64(options)
+                    .u8(1)
+                    .u64(Duration::from_secs(5).as_nanos().try_into().unwrap()),
             )
             .unwrap();
             let trailers = future_new(access, TRAILERS).unwrap();
@@ -722,7 +786,13 @@ fn first_byte_timeout_is_an_error_code() {
             .unwrap();
             let timed = id(&reply);
             target(access, timed, &address.to_string(), "/slow");
-            assert_eq!(send(access, timed, &mut tasks).await, Err(READ_TIMEOUT));
+            let expire = async move {
+                arrived.await.unwrap();
+                tokio::time::pause();
+                tokio::time::advance(first_byte).await;
+            };
+            let (response, ()) = tokio::join!(send(access, timed, &mut tasks), expire);
+            assert_eq!(response, Err(READ_TIMEOUT));
         }))
         .unwrap();
     assert!(

@@ -4,6 +4,7 @@ import { preparedRegistry } from "./interpreter/component/prepared.ts";
 import { orb } from "./authoring/orb.ts";
 import type { HostOptions } from "./authoring/types.ts";
 import type { KernelPort } from "./bridge/kernel.ts";
+import { checkHttpIdleTimeout } from "./runtime/deadlines.ts";
 import { Host } from "./host.ts";
 
 export interface WasmModule {
@@ -20,6 +21,7 @@ export type BrowserHostOptions = Omit<HostOptions, "kernel"> & {
 
 /** Configure a browser host with lazily loaded isolated execution for Wasm Orbs. */
 export async function createHost(options: BrowserHostOptions = {}): Promise<Host> {
+  checkHttpIdleTimeout(options.isolated?.httpIdleTimeoutMs);
   // Refuse unprepared or foreign component registrations before any Orb is loaded.
   preparedRegistry(options.isolated?.components);
   let kernel = options.kernel;
@@ -141,3 +143,5 @@ export type {
   StdioInput,
   StdioOutput,
 } from "./interpreter/standard-cli.ts";
+
+export { readyWithContext } from "./runtime/readiness.ts";

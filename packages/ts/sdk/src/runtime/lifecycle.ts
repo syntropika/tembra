@@ -58,6 +58,7 @@ export class Lifecycle {
   /** Finish a call in one bounded kernel exchange: tick, finish, drain and next deadline. */
   finishCall(call: number): void {
     const session = this.session;
+    session.calls.finishCall(call);
     if (this.#flushing) {
       // The active flush drains these actions in order; do not dispatch them reentrantly.
       session.kernel.command(KernelOp.Tick, { now: session.now() });
@@ -96,6 +97,9 @@ export class Lifecycle {
         break;
       case ActionType.CancelRoot:
         session.controllers.get(action.id)?.abort(new TembraError(Errors.Cancelled.Root));
+        break;
+      case ActionType.CancelCall:
+        session.calls.cancelCall(action.id);
         break;
       case ActionType.CancelTask:
         session.activities.cancel(action.id);

@@ -7,21 +7,44 @@ use super::*;
 pub struct Cancellation(pub(super) Rc<CancellationState>);
 
 pub(super) struct CancellationState {
-    cancelled: Cell<bool>,
+    cancelled: Cell<Option<std::time::Instant>>,
     /// Why it was cancelled; an invocation's signal names its root or its own call.
     reason: Cell<&'static str>,
     send: RefCell<Option<oneshot::Sender<()>>>,
     wait: Shared<LocalBoxFuture<'static, ()>>,
+    call: Option<(std::rc::Weak<Inner>, core::Id)>,
 }
 
 /// Resource openers use the same cooperative signal as contexts and declared tasks.
 pub type ResourceSignal = Cancellation;
 
+impl Drop for CancellationState {
+    /// Remove the weak registry entry when the last signal handle goes away.
+    fn drop(&mut self) {
+        if let Some((host, call)) = &self.call
+            && let Some(host) = host.upgrade()
+        {
+            host.call_signals.borrow_mut().remove(call);
+        }
+    }
+}
+
 impl Cancellation {
+    /// Create a signal for an operation without a call registry entry.
     pub(super) fn new(reason: &'static str) -> Self {
+        Self::with_call(reason, None)
+    }
+
+    /// Create a signal that removes its own call registry entry on drop.
+    pub(super) fn for_call(host: &Host, call: core::Id) -> Self {
+        Self::with_call("root", Some((Rc::downgrade(&host.0), call)))
+    }
+
+    /// Initialize a cancellation signal with its optional registry identity.
+    fn with_call(reason: &'static str, call: Option<(std::rc::Weak<Inner>, core::Id)>) -> Self {
         let (send, receive) = oneshot::channel();
         Self(Rc::new(CancellationState {
-            cancelled: Cell::new(false),
+            cancelled: Cell::new(None),
             reason: Cell::new(reason),
             send: RefCell::new(Some(send)),
             wait: async move {
@@ -29,30 +52,48 @@ impl Cancellation {
             }
             .boxed_local()
             .shared(),
+            call,
         }))
     }
 
     pub(super) fn cancel(&self) {
-        self.0.cancelled.set(true);
-        if let Some(send) = self.0.send.borrow_mut().take() {
-            let _ = send.send(());
-        }
+        self.cancel_because(self.0.reason.get());
     }
 
     /// Cancel for `reason`, unless already cancelled for another one.
     pub(super) fn cancel_because(&self, reason: &'static str) {
-        if !self.0.cancelled.get() {
+        if self.0.cancelled.get().is_none() {
             self.0.reason.set(reason);
+            self.0.cancelled.set(Some(monotonic_now()));
+            if let Some(send) = self.0.send.borrow_mut().take() {
+                let _ = send.send(());
+            }
         }
-        self.0.cancelled.set(true);
-        if let Some(send) = self.0.send.borrow_mut().take() {
-            let _ = send.send(());
+    }
+
+    /// Report the first cause even if the driver observes both at the same time.
+    #[doc(hidden)]
+    pub fn check_deadline(&self, deadline: Option<std::time::Instant>) -> Result<()> {
+        if deadline.is_some_and(|at| {
+            monotonic_now() >= at
+                && self
+                    .0
+                    .cancelled
+                    .get()
+                    .is_none_or(|cancelled| cancelled >= at)
+        }) {
+            return Err(Error::new(
+                core::Code::Expired,
+                Reason::Deadline,
+                "the call deadline elapsed",
+            ));
         }
+        self.check()
     }
 
     /// Check whether cancellation has been requested.
     pub fn is_cancelled(&self) -> bool {
-        self.0.cancelled.get()
+        self.0.cancelled.get().is_some()
     }
 
     /// Reject work after cancellation was requested.

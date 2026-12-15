@@ -10,8 +10,8 @@
 //! response delivery rules and the same Store-side settlement. A carrier thread owns the
 //! response body between pulls and forwards each frame before recording the end of delivery, so
 //! the call's completion event can never overtake the last frame.
-use super::{Exchange, Head, IngressCall, RequestBody};
-use crate::worker::Event;
+use super::{Delivery, Exchange, Head, IngressCall, RequestBody};
+use crate::worker::{Event, EventSendError, EventSender};
 use bytes::Bytes;
 use futures::{StreamExt, channel::mpsc};
 use http_body::{Body, Frame};
@@ -24,6 +24,7 @@ use std::{
 };
 use tembra::Result;
 use tokio::sync::oneshot;
+use wasmtime_wasi_http::p3::bindings::http::types::ErrorCode;
 
 /// One field with its raw value bytes; order and duplicates are significant.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,9 +90,8 @@ pub enum IngressEvent {
     RequestPull,
     /// The answer to one [`IngressPort::pull_response`].
     Response(IngressResponseFrame),
-    /// The guest returned its `error-code` instead of a response: the WIT value in the
-    /// standard binary codec (`wasi:http/client#send`'s error type). Sent at most once, never
-    /// with a `Head`, on the call's own event channel before the call completes.
+    /// A terminal WIT HTTP error in the standard binary codec. Before the head this refuses
+    /// the response. After the head it fails response delivery.
     Refused(Vec<u8>),
 }
 
@@ -135,7 +135,7 @@ type Announcing = Pin<Box<dyn Future<Output = bool> + Send>>;
 /// The request body as the Store reads it: each read pulls one chunk from the platform.
 struct ForeignBody {
     supply: Arc<Mutex<Supply>>,
-    events: async_channel::Sender<Event>,
+    events: EventSender,
     /// The current pull's announcement, delayed by a full event queue. The queue wakes this
     /// read when it has room; nothing spins and nothing is buffered beyond this one event.
     announcing: Option<Announcing>,
@@ -158,7 +158,11 @@ impl Body for ForeignBody {
                 // The platform has not seen this pull yet; the queue wakes us with room, and a
                 // disconnect wakes us through the supply.
                 Poll::Pending => {
-                    let closed = self.supply.lock().expect("ingress supply").closed;
+                    let closed = self
+                        .supply
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .closed;
                     if !closed {
                         return Poll::Pending;
                     }
@@ -174,7 +178,10 @@ impl Body for ForeignBody {
                 }
             }
         }
-        let mut supply = self.supply.lock().expect("ingress supply");
+        let mut supply = self
+            .supply
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(answer) = supply.answer.take() {
             supply.pulled = false;
             let frame = match answer {
@@ -213,7 +220,7 @@ impl Body for ForeignBody {
                 .try_send(Event::Ingress(IngressEvent::RequestPull))
             {
                 Ok(()) => {}
-                Err(async_channel::TrySendError::Full(event)) => {
+                Err(EventSendError::Full(event)) => {
                     let events = self.events.clone();
                     let mut announcing: Announcing =
                         Box::pin(async move { events.send(event).await.is_ok() });
@@ -231,7 +238,7 @@ impl Body for ForeignBody {
                         }
                     }
                 }
-                Err(async_channel::TrySendError::Closed(_)) => {
+                Err(EventSendError::Closed(_) | EventSendError::Size { .. }) => {
                     drop(supply);
                     return self.stopped();
                 }
@@ -356,7 +363,7 @@ impl Drop for IngressPort {
 /// Build the call's typed payload from a platform head and start its response carrier.
 pub(crate) fn begin(
     head: IngressRequestHead,
-    events: async_channel::Sender<Event>,
+    events: EventSender,
 ) -> Result<(IngressCall, IngressPort)> {
     let method = http::Method::from_bytes(head.method.as_bytes())
         .map_err(|_| crate::failure("invalid request method"))?;
@@ -425,7 +432,7 @@ pub(crate) fn begin(
 
 /// Owns the response body between pulls and forwards its frames as events.
 struct Carrier {
-    events: async_channel::Sender<Event>,
+    events: EventSender,
     state: Arc<Mutex<Pulling>>,
 }
 
@@ -436,19 +443,30 @@ impl Carrier {
             return;
         };
         let (parts, body) = response.into_parts();
-        self.state.lock().expect("ingress pulling").headed = true;
         let head = IngressResponseHead {
             status: parts.status.as_u16(),
             fields: fields(&parts.headers),
         };
-        // An exchange nobody reads any more drops the body: a disconnect.
-        if self
+        // Mark the response pullable before publishing its head to the receiving thread.
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .headed = true;
+        match self
             .events
             .send(Event::Ingress(IngressEvent::Head(head)))
             .await
-            .is_err()
         {
-            return;
+            Ok(()) => {}
+            Err(EventSendError::Size { bytes }) => {
+                self.refuse_size(ErrorCode::HttpResponseHeaderSectionSize(
+                    u32::try_from(bytes).ok(),
+                ))
+                .await;
+                body.exchange.end(Delivery::HeadersTooLarge);
+                return;
+            }
+            Err(_) => return,
         }
         while let Some(Pull::Next) = pulls.next().await {
             let (frame, ended) = std::future::poll_fn(|cx| body.poll_deferred(cx)).await;
@@ -467,25 +485,50 @@ impl Carrier {
                 None => (IngressResponseFrame::End, true),
             };
             {
-                let mut state = self.state.lock().expect("ingress pulling");
+                let mut state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 state.pending = false;
                 state.ended = terminal;
             }
+            let trailers = matches!(frame, IngressResponseFrame::Trailers(_));
             let sent = self
                 .events
                 .send(Event::Ingress(IngressEvent::Response(frame)))
-                .await
-                .is_ok();
+                .await;
+            if let Err(EventSendError::Size { bytes }) = sent {
+                let code = if trailers {
+                    ErrorCode::HttpResponseTrailerSectionSize(u32::try_from(bytes).ok())
+                } else {
+                    ErrorCode::HttpResponseBodySize(u64::try_from(bytes).ok())
+                };
+                self.refuse_size(code).await;
+                body.exchange.end(if trailers {
+                    Delivery::TrailersTooLarge
+                } else {
+                    Delivery::BodyTooLarge
+                });
+                return;
+            }
             // Only now may the call complete: its last frame is already queued before it.
             if let Some(delivery) = ended {
                 body.delivered(delivery);
             }
-            if terminal || !sent {
+            if terminal || sent.is_err() {
                 return;
             }
         }
         // A disconnect, or a port dropped by the platform: dropping the body records it.
         drop(body);
+    }
+
+    /// Publish the size error before ending delivery, independently of ordinary credit.
+    async fn refuse_size(&self, code: ErrorCode) {
+        let _ = self
+            .events
+            .send_finalization(Event::Ingress(IngressEvent::refused(code)))
+            .await;
     }
 }
 
@@ -501,13 +544,13 @@ mod tests {
     }
 
     /// A port and the Store-side body it feeds, without a Store.
-    fn pair() -> (IngressPort, ForeignBody, async_channel::Receiver<Event>) {
+    fn pair() -> (IngressPort, ForeignBody, crate::worker::EventReceiver) {
         queued(4)
     }
 
     /// A pair whose event queue holds `capacity` events.
-    fn queued(capacity: usize) -> (IngressPort, ForeignBody, async_channel::Receiver<Event>) {
-        let (events, receive) = async_channel::bounded(capacity);
+    fn queued(capacity: usize) -> (IngressPort, ForeignBody, crate::worker::EventReceiver) {
+        let (events, receive) = crate::worker::EventBudget::slots(capacity).channel();
         let supply = Arc::new(Mutex::new(Supply::default()));
         let (pulls, _requested) = mpsc::unbounded();
         let port = IngressPort {
@@ -628,13 +671,75 @@ mod tests {
         }
     }
 
+    #[test]
+    fn large_response_headers_are_delivered_or_refused_with_the_wit_size_code() {
+        let cases = [
+            (24 * 1024, true),
+            (crate::Limits::default().packet_bytes, false),
+        ];
+        for (size, fits) in cases {
+            let (events, receive) = crate::worker::EventBudget::new(8192).channel();
+            let exchange = Exchange::new();
+            let (head, published) = oneshot::channel();
+            let (pulls, requested) = mpsc::unbounded();
+            let carrier = Carrier {
+                events,
+                state: Arc::default(),
+            };
+            let mut response = http::Response::new(Slow(0).boxed_unsync());
+            response.headers_mut().insert(
+                "x-large",
+                http::HeaderValue::from_bytes(&vec![b'x'; size]).unwrap(),
+            );
+            IngressCall::publish(&exchange, head, response);
+            let observe = async {
+                let event = receive.recv().await.unwrap();
+                if fits {
+                    let Event::Ingress(IngressEvent::Head(head)) = event else {
+                        panic!("expected response head");
+                    };
+                    assert_eq!(head.fields[0].value.len(), size);
+                    pulls.unbounded_send(Pull::Next).unwrap();
+                    assert!(matches!(
+                        receive.recv().await,
+                        Ok(Event::Ingress(IngressEvent::Response(
+                            IngressResponseFrame::End
+                        )))
+                    ));
+                    assert_eq!(exchange.delivered().await, Delivery::Eof);
+                } else {
+                    let Event::Ingress(IngressEvent::Refused(code)) = event else {
+                        panic!("expected typed size refusal");
+                    };
+                    let IngressEvent::Refused(expected) =
+                        IngressEvent::refused(ErrorCode::HttpResponseHeaderSectionSize(Some(
+                            (size + size_of::<IngressField>() + "x-large".len()) as u32,
+                        )))
+                    else {
+                        panic!("expected encoded size refusal");
+                    };
+                    assert_eq!(code, expected);
+                    assert_eq!(exchange.delivered().await, Delivery::HeadersTooLarge);
+                    assert!(matches!(
+                        exchange.transmission(async { Ok(()) }).await,
+                        Err(crate::ingress::HttpError::HttpResponseHeaderSectionSize(_))
+                    ));
+                }
+            };
+            futures::executor::block_on(async {
+                futures::join!(carrier.run(published, requested), observe);
+            });
+        }
+    }
+
     /// The end of delivery (which lets the Store publish the call's completion) is recorded only
     /// after the terminal frame is already queued on the same event stream, so completion can
     /// never overtake it, however the carrier and the Store are scheduled.
     #[test]
     fn the_terminal_frame_is_queued_before_delivery_ends() {
         for pending in [0, 1, 5] {
-            let (events, receive) = async_channel::bounded(8);
+            let (events, receive) =
+                crate::worker::EventBudget::new(crate::Limits::default().packet_bytes).channel();
             let exchange = Exchange::new();
             let (head, published) = oneshot::channel();
             let (pulls, requested) = mpsc::unbounded();
@@ -696,7 +801,7 @@ mod tests {
 
     /// An unrelated event that fills the queue.
     fn filler() -> Event {
-        Event::Done(Ok("null".into()))
+        Event::Ingress(IngressEvent::RequestPull)
     }
 
     fn is_pull(event: Option<Event>) -> bool {
@@ -711,7 +816,10 @@ mod tests {
         // The pull waits for room instead of failing the body.
         assert!(poll_with(&mut body, &wakes).is_pending());
         assert!(poll_with(&mut body, &wakes).is_pending());
-        assert!(matches!(events.try_recv(), Ok(Event::Done(_))));
+        assert!(matches!(
+            events.try_recv(),
+            Ok(Event::Ingress(IngressEvent::RequestPull))
+        ));
         // Room wakes the read, which announces its one pull.
         assert!(wakes.0.load(std::sync::atomic::Ordering::SeqCst) >= 1);
         assert!(poll_with(&mut body, &wakes).is_pending());
@@ -785,7 +893,8 @@ mod tests {
 
     #[test]
     fn scheme_and_authority_are_supplied_together_or_not_at_all() {
-        let (events, _receive) = async_channel::bounded(4);
+        let (events, _receive) =
+            crate::worker::EventBudget::new(crate::Limits::default().packet_bytes).channel();
         for (scheme, authority) in [(Some("https"), None), (None, Some("example.test"))] {
             let error = begin(head(scheme, authority), events.clone())
                 .err()

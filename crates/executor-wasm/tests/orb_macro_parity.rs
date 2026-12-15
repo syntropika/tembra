@@ -131,62 +131,11 @@ impl From<tembra::Result<Value>> for Outcome {
     }
 }
 
-/// A scenario: what it checks, the feature it covers, its steps, which run in order in one root of
-/// `alice` on each host, and the difference the builds have in it today, if any.
+/// A scenario runs its steps in order in one root of `alice` on each host.
 struct Scenario {
     feature: Feature,
     name: &'static str,
     steps: Vec<Step>,
-    differs: Option<Difference>,
-}
-
-impl Scenario {
-    /// Mark a difference the builds have today: where a step differs, the native build fails with
-    /// the code and reason `native` and the component with `component`, for the reason `why`.
-    /// No scenario differs today; a difference found later marks its row with it.
-    #[allow(dead_code)]
-    fn differs(
-        self,
-        native: (Code, &'static str),
-        component: (Code, &'static str),
-        why: &'static str,
-    ) -> Self {
-        Self {
-            differs: Some(Difference {
-                native,
-                component,
-                why,
-            }),
-            ..self
-        }
-    }
-}
-
-/// A difference the builds have today, which a fix removes with its mark: the code and reason of
-/// each build's error, and why they differ.
-#[derive(Clone, Copy)]
-struct Difference {
-    native: (Code, &'static str),
-    component: (Code, &'static str),
-    why: &'static str,
-}
-
-impl Difference {
-    /// Whether the two answers of a step differ as marked: they reached the same objects, and
-    /// failed with the codes and reasons of the mark.
-    fn explains(&self, native: &Answer, component: &Answer) -> bool {
-        native.reached == component.reached
-            && failure(native) == Some(self.native)
-            && failure(component) == Some(self.component)
-    }
-}
-
-/// The code and reason of an answer that is an error.
-fn failure(answer: &Answer) -> Option<(Code, &str)> {
-    match &answer.outcome {
-        Outcome::Error(error) => Some((error.code, error.reason.as_str())),
-        Outcome::Value(_) | Outcome::Missing(_) => None,
-    }
 }
 
 /// Every scenario, by feature. A new one is a module of the fixture, or a function of one, and a
@@ -198,7 +147,6 @@ fn scenarios() -> Vec<Scenario> {
         feature,
         name,
         steps,
-        differs: None,
     };
     vec![
         row(
@@ -875,10 +823,8 @@ fn component() -> Vec<u8> {
 /// identities and answer every scenario alike: each step reaches the same objects of the provider,
 /// by service, key and principal, and answers the same value, or an error of the same code and
 /// reason. The native side of the macro keeps the guarantees a component gives for imports and
-/// views, cancellation, states, WIT resources and failed calls. In a scenario marked with a
-/// difference the builds have today, a step may differ only as marked, and at least one must: the
-/// fix that makes them agree removes the mark. Every difference is reported, a handle or a service
-/// one build lacks included, before the test fails.
+/// views, cancellation, states, WIT resources and failed calls. The test reports every
+/// difference, including missing handles and services.
 #[test]
 #[ignore = "requires TEMBRA_WASM_ORB_PARITY"]
 fn the_native_build_and_the_component_answer_alike() {
@@ -905,16 +851,9 @@ fn the_native_build_and_the_component_answer_alike() {
     for scenario in scenarios() {
         let natively = native.run(scenario.steps.clone());
         let as_component = compiled.run(scenario.steps.clone());
-        let mut marked = 0;
         let mut differences = Vec::new();
         for (step, (native, component)) in natively.iter().zip(&as_component).enumerate() {
             if native.agrees(component) {
-                continue;
-            }
-            if let Some(difference) = scenario.differs
-                && difference.explains(native, component)
-            {
-                marked += 1;
                 continue;
             }
             differences.push(format!(
@@ -924,14 +863,6 @@ fn the_native_build_and_the_component_answer_alike() {
         let title = format!("{:?}: {}", scenario.feature, scenario.name);
         if !differences.is_empty() {
             failures.push(format!("{title}\n{}", differences.join("\n")));
-        }
-        match scenario.differs {
-            Some(difference) if marked == 0 => failures.push(format!(
-                "{title}\n  no step differs as marked now, so drop its mark: {}",
-                difference.why
-            )),
-            Some(difference) => eprintln!("{title}\n  differs as marked: {}", difference.why),
-            None => {}
         }
     }
     native.close();

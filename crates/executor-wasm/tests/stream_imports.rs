@@ -346,11 +346,8 @@ fn cancelling_the_root_ends_the_import_and_both_orbs_settle() {
         }));
         // The root's cancellation cancels the delivered end and revokes the consumer callback's
         // epoch; either ends its pump, so the guest's read sees the writer dropped without data.
-        // A compiled callback stops cooperatively: it may still return what it read.
-        match outcome.unwrap() {
-            Ok(read) => assert_eq!(read, (0, 0), "{interpreted}"),
-            Err(error) => assert_eq!(error.code, core::Code::Cancelled, "{interpreted}: {error}"),
-        }
+        assert_eq!(outcome.unwrap().unwrap(), (0, 0), "{interpreted}");
+
         assert!(started.elapsed() < Duration::from_secs(5), "{interpreted}");
         pair.settled();
         assert_eq!(pair.producer_ping().unwrap(), 2, "{interpreted}");
@@ -364,16 +361,16 @@ fn an_idle_producer_ends_both_calls_at_their_terminal_timeout() {
     engines(|producer, consumer, interpreted| {
         let mut pair = compiled(producer, consumer, interpreted, 1000);
         let started = Instant::now();
-        // Both Orbs have the same timeout, and the consumer's call starts first. Its guest reads
-        // until the producer's later deadline ends the stream, so it answers past its own
-        // deadline: the call fails with its timeout, whichever timer the machine runs first.
+        // Both Orbs share the same deadline, so neither can return success when its peer
+        // reaches that deadline.
         let error = pair.sum(0, 0, IDLE, u64::MAX).unwrap_err();
         assert!(
             started.elapsed() >= Duration::from_millis(900),
             "{interpreted}"
         );
-        assert!(
-            error.message.contains("timed out"),
+        assert_eq!(
+            (error.code, error.reason.as_str()),
+            (core::Code::Expired, "deadline"),
             "{interpreted}: {error}"
         );
         pair.wait(|pair| pair.calls() == 0);

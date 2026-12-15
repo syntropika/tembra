@@ -58,6 +58,7 @@ impl Host {
         Err(error)
     }
 
+    /// Reserve a reference and start activation when the kernel admits a new object.
     pub(super) fn acquire(
         &self,
         service: &str,
@@ -171,6 +172,7 @@ impl Host {
             host: self.clone(),
             id: acquired.reference,
             object: acquired.object,
+            native_ready: self.object_readiness(acquired.object),
             foreign_ready,
             released: Rc::new(crate::readable::ReadLifetime::default()),
         })

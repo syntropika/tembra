@@ -1,3 +1,4 @@
+import { interruption } from "../runtime/deadlines.ts";
 import { Buffer } from "node:buffer";
 import { refusal, reply } from "./codec.ts";
 import { failure as fault } from "../error.ts";
@@ -12,6 +13,7 @@ import type { HttpField } from "./http-provider.ts";
 import { ingressPacket, NativeIngress, type CarrierEvent } from "./native-ingress.ts";
 import {
   answer,
+  platformDeadline,
   type ExecutionScope,
   type IngressDispatch,
   type InterpreterPort,
@@ -34,11 +36,14 @@ export class NodePort implements InterpreterPort {
 
   /** Keep factory calls synchronous while decoding each host request once. */
   declare(packet: string, scope: ExecutionScope): unknown {
-    return answer(
-      this.transport.declare(packet, (request) =>
-        respond(() => scope.sync(decodeHostRequest(request))),
-      ),
+    const result = this.transport.declare(
+      packet,
+      (request) => respond(() => scope.sync(decodeHostRequest(request))),
+      platformDeadline(scope, this.transport),
     );
+    const cause = interruption(scope.signal, scope.deadline);
+    if (cause !== undefined) throw cause;
+    return answer(result);
   }
 
   /** Finish the native ticket only after admitted host operations physically settle. */
@@ -49,67 +54,76 @@ export class NodePort implements InterpreterPort {
       // A cancelled caller ends the native callback scope, which also revokes pending standard
       // WASI calls that never pass through `scope.async`. Retained descriptors are unaffected.
       const signal = scope.signal;
-      const cancel = () => this.transport.cancel();
-      this.transport.dispatch(packet, (raw) => {
-        try {
-          const event = JSON.parse(raw);
-          if (event.event === "complete") {
-            signal?.removeEventListener("abort", cancel);
-            scope.cancel();
-            Promise.allSettled([...pending])
-              .then(() => {
-                try {
-                  this.transport.finish();
-                  if (failure !== undefined) throw failure;
-                  if (!Object.hasOwn(event.result, "ok")) throw fault(event.result.error);
-                  if (typeof event.result.ok !== "string")
-                    throw new Error("Invalid guest result packet");
-                  resolve(event.result.ok);
-                } catch (error) {
-                  reject(error);
-                }
-              })
-              .catch(reject);
-          } else if (event.event === "host") {
-            if (!event.asynchronous)
-              this.transport.reply(
-                event.id,
-                respond(() => scope.sync(decodeHostRequest(event.packet))),
-              );
-            else {
-              let request!: ReturnType<typeof decodeAsyncHostRequest>;
-              const operation = Promise.resolve()
+      const cancel = () => {
+        scope.cancel();
+        this.transport.cancel();
+      };
+      this.transport.dispatch(
+        packet,
+        (raw) => {
+          try {
+            const event = JSON.parse(raw);
+            if (event.event === "complete") {
+              signal?.removeEventListener("abort", cancel);
+              const cause = interruption(signal, scope.deadline);
+              scope.cancel();
+              Promise.allSettled([...pending])
                 .then(() => {
-                  request = decodeAsyncHostRequest(event.packet);
-                  return scope.async(request);
+                  try {
+                    this.transport.finish();
+                    if (cause !== undefined) throw cause;
+                    if (failure !== undefined) throw failure;
+                    if (!Object.hasOwn(event.result, "ok")) throw fault(event.result.error);
+                    if (typeof event.result.ok !== "string")
+                      throw new Error("Invalid guest result packet");
+                    resolve(event.result.ok);
+                  } catch (error) {
+                    reject(cause ?? error);
+                  }
                 })
-                .then(
-                  (value) =>
-                    scope.deliver(request, value, (value) =>
+                .catch(reject);
+            } else if (event.event === "host") {
+              if (!event.asynchronous)
+                this.transport.reply(
+                  event.id,
+                  respond(() => scope.sync(decodeHostRequest(event.packet))),
+                );
+              else {
+                let request!: ReturnType<typeof decodeAsyncHostRequest>;
+                const operation = Promise.resolve()
+                  .then(() => {
+                    request = decodeAsyncHostRequest(event.packet);
+                    return scope.async(request);
+                  })
+                  .then(
+                    (value) =>
+                      scope.deliver(request, value, (value) =>
+                        this.transport.reply(
+                          event.id,
+                          respond(() => value),
+                        ),
+                      ),
+                    (error) =>
                       this.transport.reply(
                         event.id,
-                        respond(() => value),
+                        respond(() => {
+                          throw error;
+                        }),
                       ),
-                    ),
-                  (error) =>
-                    this.transport.reply(
-                      event.id,
-                      respond(() => {
-                        throw error;
-                      }),
-                    ),
-                )
-                .catch((error) => {
-                  failure = error;
-                });
-              pending.add(operation);
-              operation.finally(() => pending.delete(operation));
-            }
-          } else throw new Error("Unknown interpreter event");
-        } catch (error) {
-          failure = error;
-        }
-      });
+                  )
+                  .catch((error) => {
+                    failure = error;
+                  });
+                pending.add(operation);
+                operation.finally(() => pending.delete(operation));
+              }
+            } else throw new Error("Unknown interpreter event");
+          } catch (error) {
+            failure = error;
+          }
+        },
+        platformDeadline(scope, this.transport),
+      );
       if (signal?.aborted) cancel();
       else signal?.addEventListener("abort", cancel, { once: true });
     });
@@ -162,6 +176,7 @@ export class NodePort implements InterpreterPort {
             carrier.fail(error);
           }
         },
+        platformDeadline(scope, transport),
       );
     } catch (error) {
       // Refused before admission (an invalid head, a closed port): nothing native began.

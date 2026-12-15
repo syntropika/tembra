@@ -20,9 +20,8 @@ export interface HttpTimeouts {
 }
 
 /**
- * One outgoing request. The host enforces `firstByte` (until the response promise settles) and
- * `betweenBytes` (per response body read) for every provider; `connect` is the provider's to
- * honor or refuse.
+ * One outgoing request. When the provider reports send, the host applies `firstByte` from
+ * send through the first body byte. The host applies `betweenBytes` to other body reads.
  */
 export interface HttpProviderRequest {
   /**
@@ -51,8 +50,10 @@ export interface HttpProviderRequest {
    */
   readonly trailers: Promise<readonly HttpField[] | undefined>;
   readonly timeouts: HttpTimeouts;
+  /** Mark the request sent, after handing its upload to the transport and before the headers. */
+  sent(): void;
   /**
-   * Aborts when the originating callback is cancelled or the first-byte timeout expires before
+   * Aborts when the originating callback is cancelled or a phase timeout expires before
    * the response promise settled, and when the host releases the response early (dropped before
    * its end, a body failure, or retirement before its end). A cleanly ended response body does
    * not abort it. Retirement still errors any unfinished upload body and its trailers.
@@ -66,10 +67,10 @@ export interface HttpProviderResponse {
   readonly status: number;
   readonly fields: readonly HttpField[];
   /**
-   * The response contents, or `null` for none. Empty chunks are allowed. The host reads it only
+   * The response contents, or `null` for none. Empty chunks are allowed. The host pulls chunks
    * as the guest reads, enforces a declared `Content-Length` (except for `HEAD`, 1xx, 204 and
-   * 304), and cancels it once when it releases the response early; that cancel promise is the
-   * physical acknowledgement the host waits for.
+   * 304), and cancels it once when it releases the response early. The cancel promise acknowledges
+   * physical settlement.
    */
   readonly body: ReadableStream<Uint8Array> | null;
   /** Trailers, read after the body ended; absent means none. */
@@ -78,6 +79,9 @@ export interface HttpProviderResponse {
 
 /** A host HTTP transport. The promise is physical work: the host tracks it until it settles. */
 export interface HttpProvider {
+  /** If true, call `request.sent()` to start the first-byte phase. The browser host refuses
+   * explicit connect timeouts for every provider and first-byte timeouts without this capability. */
+  readonly reportsRequestSent?: boolean;
   send(request: HttpProviderRequest): Promise<HttpProviderResponse>;
 }
 

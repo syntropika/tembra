@@ -48,7 +48,9 @@ try {
 
 Factories finish synchronously. Methods and resource callbacks can be asynchronous.
 `host.get()` waits until the object is ready.
-A method call without an explicit context starts its own root.
+Use `readyWithContext(reference, ctx)` to observe activation under a caller's deadline
+and cancellation. Set a deadline with `ctx.withDeadline(performance.now() + milliseconds)`
+and read it with `ctx.deadline()`. A method call without an explicit context starts its own root.
 Pass an existing context as the last argument to join that operation.
 Returning a context or copying an opaque token does not keep its issuing call alive.
 See [context lifetime](context.md) before sharing a binding beyond a method return.
@@ -132,8 +134,10 @@ host exposes them. `await response.trailers()` reads trailers after the body. Un
 can survive a callback boundary; call `close()` when a response is no longer needed. Iteration
 closes its active body on EOF or early return. Browser Fetch retains its platform restrictions;
 an injected host transport supplies the implementation. The convenience is not a complete
-WHATWG Fetch implementation. The host's `timeoutMs` bounds an active callback, so configure it
-for the expected duration of an SSE operation. A streamed upload and its trailers must finish
+WHATWG Fetch implementation. The callback deadline bounds an active SSE operation.
+`isolated.httpIdleTimeoutMs` defaults to 300,000 milliseconds and applies while awaiting
+response data. Shorter guest first-byte and between-bytes timeouts take precedence on routes
+that can observe those phases. A streamed upload and its trailers must finish
 within the callback that starts them; callback end abandons unfinished producers. Pass an already
 percent-encoded absolute URL. Request `timeouts` are nanoseconds; a transport may refuse an
 unsupported timeout. Standard failures throw `HttpError`, whose `code` preserves the HTTP,
@@ -153,10 +157,12 @@ await host.load("online.wasm", {
 ```
 
 The default Fetch adapter buffers request bodies up to 8 MiB, combines duplicate response
-headers and cannot supply trailers or a separate connect timeout. An application-owned
-`HttpProvider.send` can expose raw byte fields, pull-based request and response streams and
-trailers. Its request includes the validated raw `pathWithQuery`; `url` is the normalized URL
-used by Fetch. Tembra checks the Orb's origin grant before invoking either implementation.
+headers and cannot supply trailers. Fetch owns connection setup and request transmission.
+Explicit connect and first-byte timeouts return `configuration-error` before sending.
+An application-owned `HttpProvider.send` can expose raw byte fields, pull-based request and
+response streams and trailers. Its request includes the validated raw `pathWithQuery`. The
+normalized `url` is used by Fetch. Tembra checks the Orb's origin grant before invoking either
+implementation.
 Providers, including mocks, must consume or cancel each request body. Returning a canned
 response while ignoring an upload leaves `text()`/`json()` waiting for that upload until the
 callback timeout. A clean response EOF permits a duplex upload to continue; it does not cancel it.
@@ -268,14 +274,17 @@ The interpreter is loaded from `@syntropika/tembra-engine-node` when the first s
 installed. Hosts that install only compiled components never load it. `isolated.onLog` receives
 console records attributed to the source Orb.
 
-Both hosts accept these `isolated.limits` options:
+The browser, Node and React Native hosts accept these `isolated.limits` options.
 
-| Option        | Default | Purpose                                         |
-| ------------- | ------: | ----------------------------------------------- |
-| `memoryBytes` | 128 MiB | Maximum Wasm linear memory per instance         |
-| `packetBytes` |   8 MiB | Maximum packet size across the interpreter seam |
-| `timeoutMs`   |  10,000 | Callback deadline in milliseconds               |
+| Option        |   Default | Purpose                                         |
+| ------------- | --------: | ----------------------------------------------- |
+| `memoryBytes` |   128 MiB | Maximum Wasm linear memory per instance         |
+| `packetBytes` |     8 MiB | Maximum packet size across the interpreter seam |
+| `timeoutMs`   | 30,000 ms | Fallback callback deadline                      |
 
+An inherited deadline takes precedence over the fallback. The effective deadline and
+caller cancellation propagate to imports and descendant calls. Factory waiters
+observe shared activation under their own context.
 Node accepts `fuel` (default 100,000,000 Wasmtime units). Browser source Orbs use
 `instructionTicks` (default 10,000 interpreter interrupt checks); prepared components use
 `fuel` (default 100,000,000 instrumented core ticks). These are different execution budgets,

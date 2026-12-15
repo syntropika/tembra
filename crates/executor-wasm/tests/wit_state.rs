@@ -34,13 +34,13 @@ fn reference(pool: &mut LocalPool, host: &Host, name: &str, key: &str) -> Rc<Ref
     reference
 }
 
-fn call(
+fn call_result(
     pool: &mut LocalPool,
     host: &Host,
     reference: &Rc<Reference>,
     method: &'static str,
     arguments: Value,
-) -> Value {
+) -> tembra::Result<Value> {
     let called = reference.clone();
     pool.run_until(host.root("host", move |context| {
         async move {
@@ -50,7 +50,17 @@ fn call(
         }
         .boxed_local()
     }))
-    .unwrap_or_else(|error| panic!("{method}: {error}"))
+}
+
+fn call(
+    pool: &mut LocalPool,
+    host: &Host,
+    reference: &Rc<Reference>,
+    method: &'static str,
+    arguments: Value,
+) -> Value {
+    call_result(pool, host, reference, method, arguments)
+        .unwrap_or_else(|error| panic!("{method}: {error}"))
 }
 
 #[test]
@@ -122,7 +132,8 @@ fn native_and_compiled_wit_state_keep_exact_values_for_the_same_operations() {
                 other_expected
             );
         }
-        let compiled_answer = call(&mut pool, &host, &compiled, method, arguments);
+        let compiled_answer = call_result(&mut pool, &host, &compiled, method, arguments)
+            .unwrap_or_else(|error| panic!("{method}: {error}"));
         assert_eq!(compiled_answer, native_answer, "{method}");
         if matches!(method, "cancel" | "cancel-refused") {
             assert_eq!(

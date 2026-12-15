@@ -136,10 +136,10 @@ still experimental upstream.
 
 ## Limits and failure
 
-`Limits` bounds memory, fuel, packet size and callback wall time for each Store.
-Exceeding fuel or wall time terminates the callback. A trapped instance is
-quarantined and reports `unavailable`; this does not change kernel object health.
-Factory admission waits at most half the callback timeout.
+`Limits` bounds memory, fuel, packet size and default callback wall time for each
+Store. Fuel exhaustion or a trap quarantines the Store and reports
+`unavailable/wasm_executor`. A deadline overrun reports `expired/deadline`.
+The kernel retains the object's lifecycle state when its Store is quarantined.
 
 ## Value profile
 
@@ -461,21 +461,46 @@ does not follow redirects, use proxy settings, or load custom/system CA stores.
 The browser host accepts a typed `HttpProvider.send` adapter with raw byte fields, pull-based
 bodies and trailers. `fetchHttpProvider()` adapts Fetch to that contract, preserving CORS and
 other platform rules. The Fetch adapter buffers uploads up to 8 MiB, combines duplicate
-response fields, cannot provide trailers or a separate connect timeout, and normalizes the URL
-path. A custom provider also receives the validated raw `pathWithQuery`.
-Fetch redirects are refused. Raw TCP has a separate optional socket-provider
-interface and no ambient browser implementation.
+response fields, and normalizes the URL path. It exposes no response trailers.
+Every browser provider rejects an explicit `connect-timeout` with WASI
+`configuration-error` before sending. A provider with `reportsRequestSent` calls
+`request.sent()` after handing the upload to the transport. This starts the budget
+for waiting on the response head. Providers without this capability, including Fetch,
+reject an explicit `first-byte-timeout` before sending. A custom provider also receives
+the validated raw `pathWithQuery`. Fetch redirects are refused. Raw TCP has a separate optional
+socket-provider interface and no ambient browser implementation.
 
-SSE stays within its admitted callback and the configured callback/read deadlines.
-Long-running operations need an appropriate host `timeoutMs`; cancellation closes
-the connection promptly. Exceeding the callback deadline quarantines the Orb,
-as with any other callback. WASI HTTP bodies use the standard bindings; domain
-byte-stream results use the separate native capability transport described above.
+Native HTTP connects within its callback's deadline or a shorter guest
+`connect-timeout`. After the RPC header is published, a producer's requests follow
+the stream lifetime and their own request options. The Rust host sets the maximum
+response idle time with `Engine::http_idle_timeout`. It defaults to five minutes.
+Read deadlines measure how long the guest waits for data. The response head and
+the first pending body read each use the shorter of the host idle limit and the
+guest's `first-byte-timeout`, where supported. Later pending reads use the shorter
+of the idle limit and `between-bytes-timeout`. Providers without a send
+notification use that budget starting with the first body read. A read accepts
+data already buffered when the guest asks for it. Empty chunks leave a read pending
+under its original budget. A stalled body read reports `connection-read-timeout`
+through the WASI trailers. A steady SSE stream remains subject to its enclosing
+callback or stream lifetime.
+
+A blocked JavaScript event loop delays both provider continuations and timers.
+The SDK classifies the outcome by observation order, including provider rejections.
 
 Compiled components run on the same session owner as source Orbs: one Store per Orb
 revision on a dedicated Wasmtime worker, admitted one callback at a time, without
-occupying the libuv pool. They answer the same private host requests, so native, Node
-and mobile adapters use one port type for both kinds. Callbacks can cancel while
-waiting for admission; admitted callbacks retain physical ownership until their WASI
-work and dependency calls settle. A terminal failure quarantines that Orb and refuses
-its queued calls only after the Store and blocking WASI operations have stopped.
+occupying the libuv pool. Node and mobile stamp callbacks on the native monotonic
+clock so bridge delivery spends the original budget. Rust callers can attach an
+absolute monotonic deadline with `Context::with_deadline`. Descendant calls inherit it
+and may shorten it. When a callback has no propagated deadline, the native executor
+uses `Limits::timeout_ms` from admission, with a default of 30 seconds. An admitted
+callback that exceeds its deadline returns `expired/deadline` and quarantines the Orb.
+Each Store queues up to two configured packets of ordinary event credit, with
+one packet each reserved for authority checks and finalization. Each event also
+spends credit for its envelope so empty operations still have a bounded queue.
+
+Factory admission waits for the Store's availability. `Reference::ready_with_context`
+waits for shared activation under the caller's deadline and cancellation. A factory
+failure keeps its typed error. Admitted callbacks retain physical ownership until
+their WASI work settles. A terminal failure quarantines the Orb and releases queued
+callers after the Store and blocking WASI operations have stopped.

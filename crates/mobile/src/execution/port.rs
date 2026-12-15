@@ -223,27 +223,35 @@ impl NativePort {
         self.command(|state| Ok(state.port.description().to_string()))
     }
 
+    /// Sample the executor's monotonic clock without contacting the Store worker.
+    pub fn clock(&self) -> String {
+        tembra_executor_wasm::InterpreterPort::platform_clock()
+    }
+
     /// Drain the bounded diagnostic batch owned by this revision.
     pub fn take_logs(&self) -> String {
         self.logs.take()
     }
 
     /// Start a synchronous guest declaration or an admitted callback through the same event path.
-    pub fn begin(&self, packet: String, declaration: bool) -> Result<(), MobileError> {
+    pub fn begin(
+        &self,
+        packet: String,
+        declaration: bool,
+        deadline: Option<String>,
+    ) -> Result<(), MobileError> {
         let mut active = self.exchange.lock().map_err(error)?;
         if active.is_some() {
             return Err(error("An interpreter exchange is already active"));
         }
         let begun = self.command(move |state| {
-            Ok(if declaration {
-                state.port.begin_declaration(packet)
-            } else {
-                state.port.begin(packet)
-            }
-            .map(|(ticket, events)| {
-                state.ticket = Some(ticket);
-                events
-            }))
+            Ok(state
+                .port
+                .begin_packet(packet, declaration, deadline.as_deref())
+                .map(|(ticket, events)| {
+                    state.ticket = Some(ticket);
+                    events
+                }))
         })?;
         let events = match begun {
             Ok(events) => events,
@@ -268,10 +276,10 @@ impl NativePort {
     pub async fn receive(&self) -> Result<String, MobileError> {
         let exchange = self.active()?;
         if let Some(refused) = exchange.refused.lock().map_err(error)?.take() {
-            return Ok(serde_json::to_string(&Event::Complete {
+            return serde_json::to_string(&Event::Complete {
                 result: Reply::from(Err::<String, _>(refused)),
             })
-            .expect("serializable completion"));
+            .map_err(error);
         }
         super::deliver(async move {
             let events = exchange.events.as_ref().ok_or(MobileError::Closed)?;
@@ -291,19 +299,19 @@ impl NativePort {
                         return Err(MobileError::Closed);
                     }
                     replies.insert(id, reply);
-                    Ok(serde_json::to_string(&Event::Host {
+                    serde_json::to_string(&Event::Host {
                         id,
                         asynchronous,
                         packet,
                     })
-                    .expect("serializable host event"))
+                    .map_err(error)
                 }
                 PortEvent::Complete(value) => {
                     exchange.replies.lock().map_err(error)?.clear();
-                    Ok(serde_json::to_string(&Event::Complete {
+                    serde_json::to_string(&Event::Complete {
                         result: Reply::from(value),
                     })
-                    .expect("serializable completion"))
+                    .map_err(error)
                 }
                 PortEvent::Ingress(_) => Err(error(
                     "Incoming HTTP exchanges are received with receive_ingress",
@@ -321,6 +329,7 @@ impl NativePort {
         &self,
         packet: String,
         head: MobileRequestHead,
+        deadline: Option<String>,
     ) -> Result<(), MobileError> {
         let mut active = self.exchange.lock().map_err(error)?;
         if active.is_some() {
@@ -336,7 +345,7 @@ impl NativePort {
         let begun = self.command(move |state| {
             Ok(state
                 .port
-                .begin_ingress(packet, head)
+                .begin_ingress_packet(packet, head, deadline.as_deref())
                 .map(|(ticket, events, carrier)| {
                     state.ticket = Some(ticket);
                     (events, carrier)
@@ -367,7 +376,7 @@ impl NativePort {
         if let Some(refused) = exchange.refused.lock().map_err(error)?.take() {
             return Ok(MobileIngressEvent::Complete {
                 result: serde_json::to_string(&Reply::from(Err::<String, _>(refused)))
-                    .expect("serializable completion"),
+                    .map_err(error)?,
             });
         }
         super::deliver(async move {
@@ -397,8 +406,7 @@ impl NativePort {
                 PortEvent::Complete(value) => {
                     exchange.replies.lock().map_err(error)?.clear();
                     MobileIngressEvent::Complete {
-                        result: serde_json::to_string(&Reply::from(value))
-                            .expect("serializable completion"),
+                        result: serde_json::to_string(&Reply::from(value)).map_err(error)?,
                     }
                 }
                 PortEvent::Ingress(IngressEvent::Head(head)) => MobileIngressEvent::Head {

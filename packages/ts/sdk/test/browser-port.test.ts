@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import { DEFAULT_CALLBACK_TIMEOUT_MS } from "../src/runtime/deadlines.ts";
 import { BrowserPort } from "../src/interpreter/browser-port.ts";
 import type { Guest } from "../src/interpreter/core.ts";
 import { memoryFilesystem } from "../src/interpreter/filesystem.ts";
@@ -558,4 +559,88 @@ test("a callback keeps only its most recent 64 refusals", async () => {
   const kept = await port.execute("{}", refused).catch((error: unknown) => error);
   expect(kept).toBe(refusals[1]);
   await port.close();
+});
+
+test("a successful guest result after revocation retains the caller's cancellation", async () => {
+  const exited = deferred<void>();
+  const entered = deferred<void>();
+  const revoked = deferred<void>();
+  const controller = new AbortController();
+  const port = new BrowserPort(
+    30_000,
+    async () => {},
+    () => {},
+  );
+  port.guest = guest({
+    start: () => ({
+      effects: [{ id: 1, packet: JSON.stringify({ operation: "wait", milliseconds: 1 }) }],
+    }),
+    resume: () => ({ outcome: { ok: true, value: "42", interrupted: false }, effects: [] }),
+  });
+  const call = port.execute(
+    "{}",
+    scope({
+      signal: controller.signal,
+      cancel: () => revoked.resolve(),
+      async: async () => {
+        entered.resolve();
+        await exited.promise;
+        return null;
+      },
+    }),
+  );
+  await entered.promise;
+  controller.abort(new TembraError({ code: Code.Cancelled, reason: "root", message: "Cancelled" }));
+  await revoked.promise;
+  await expect(port.close()).rejects.toThrow("physical work");
+  exited.resolve();
+  await expect(call).rejects.toMatchObject({ code: "cancelled", reason: "root" });
+  port.guest = guest({});
+  expect(await port.execute("{}", scope())).toBe("42");
+  await port.close();
+});
+
+test("the browser callback fallback allows more than ten seconds", async () => {
+  let now = 100;
+  const clock = spyOn(performance, "now").mockImplementation(() => now);
+  const port = new BrowserPort(
+    DEFAULT_CALLBACK_TIMEOUT_MS,
+    async () => {},
+    () => {},
+  );
+  port.guest = guest({
+    start: () => {
+      now += 12_000;
+      return { outcome: { ok: true, value: "42", interrupted: false }, effects: [] };
+    },
+  });
+  try {
+    expect(await port.execute("{}", scope())).toBe("42");
+    const start = now;
+    await expect(port.execute("{}", scope({ deadline: start + 11_000 }))).rejects.toMatchObject({
+      code: "expired",
+      reason: "deadline",
+    });
+  } finally {
+    clock.mockRestore();
+    await port.close();
+  }
+});
+
+test("a plain browser source factory failure carries a Tembra code and reason", () => {
+  const port = new BrowserPort(
+    10000,
+    async () => {},
+    () => {},
+  );
+  port.guest = guest({
+    declare: () => ({ ok: false, value: "factory failed", interrupted: false }),
+  });
+  expect(() => port.declare("{}", scope())).toThrow(
+    expect.objectContaining({
+      code: "unavailable",
+      reason: "callback",
+      message: "factory failed",
+    }),
+  );
 });

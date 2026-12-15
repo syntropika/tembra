@@ -28,8 +28,10 @@ function manual() {
   const requests: HttpProviderRequest[] = [];
   const answers: ((response: HttpProviderResponse | Promise<never>) => void)[] = [];
   const provider: HttpProvider = {
+    reportsRequestSent: true,
     send(request) {
       requests.push(request);
+      request.sent();
       return new Promise((resolve) => answers.push(resolve));
     },
   };

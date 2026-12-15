@@ -29,7 +29,7 @@ import {
   type AdaptedOrb,
   type AdaptedService,
 } from "#tembra-adapters";
-import { Context } from "../../runtime/context.ts";
+import { deriveContext, type Context } from "../../runtime/context.ts";
 import type { Environment } from "../../runtime/records.ts";
 import { check, checkedResult, encode, VALUE_LIMIT, Encoded } from "../codec.ts";
 import { Gate } from "../gate.ts";
@@ -141,10 +141,8 @@ export function compiledDescription(
 
 /** The admitted call's execution context for one guest entry. */
 function entered(context: Context): Context {
-  return new Context(
-    context.session,
-    context.root,
-    context.invocation,
+  return deriveContext(
+    context,
     context.session.kernel.command(KernelOp.EnterExecution, {
       call: context.invocation!.id,
       context: context.frame || undefined,
@@ -202,7 +200,7 @@ export class ComponentRevision implements ScopeOwner {
     retain?: (physical: Promise<void>) => void,
     arguments_?: CapturedArguments,
   ): Promise<Encoded | CapturedDelivery> {
-    const unlock = await this.gate.enter(undefined, scope.signal);
+    const unlock = await this.gate.enter(scope);
     let released = false;
     const release = () => {
       if (released) return;
@@ -394,7 +392,7 @@ export class ComponentRevision implements ScopeOwner {
           const scope = environment.exchange(entered(context));
           let failure: unknown = new Error("the HTTP handler callback ended");
           let physical: Promise<void> | undefined;
-          const release = await this.gate.enter(undefined, scope.signal);
+          const release = await this.gate.enter(scope);
           try {
             const task = this.port.start(BigInt(environment.id), scope, async () => {
               const handle = this.port.exports?.[HTTP_HANDLER]?.[method];
@@ -519,7 +517,7 @@ export class ComponentRevision implements ScopeOwner {
         await this.kernel.declare(scope, declaration, service, contract);
         return scope;
       };
-    const admit = () => this.gate.enter(Math.max(1, Math.floor(this.timeout / 2)));
+    const admit = () => this.gate.enter();
     const services: Record<string, ServiceDefinition> = {};
     for (const service of checked.services) {
       const { interface: binding, alias } = service;

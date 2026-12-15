@@ -16,9 +16,13 @@ pub struct Reference {
     pub(super) host: Host,
     pub(super) id: core::Id,
     pub(super) object: core::Id,
+    /// Keep a factory's result available even after its failed object is disposed.
+    pub(super) native_ready: Option<Readiness>,
     pub(super) foreign_ready: Option<Shared<LocalBoxFuture<'static, Result<()>>>>,
     pub(super) released: Rc<crate::readable::ReadLifetime>,
 }
+
+pub(super) type Readiness = Shared<LocalBoxFuture<'static, Result<()>>>;
 
 impl Reference {
     /// Encode the provider's current state through its portable boundary while this claim is live.
@@ -76,26 +80,50 @@ impl Reference {
 
     /// Waits for the kernel's activation program, including every resource opener.
     pub async fn ready(&self) -> Result<()> {
-        self.activation().await?;
+        self.ready_in(None).await
+    }
+
+    /// Wait for readiness under the caller's deadline and cancellation.
+    /// Other references continue to share the same activation.
+    pub async fn ready_with_context(&self, context: &Context) -> Result<()> {
+        if !self.host.same(&context.host) {
+            return Err(Error::invalid(Reason::Context, "foreign host context"));
+        }
+        if self.released.released.get() {
+            return Err(Error::new(
+                core::Code::Released,
+                Reason::Reference,
+                "the reference was released",
+            ));
+        }
+        context.check()?;
+        self.ready_in(Some(context)).await
+    }
+
+    /// Confirm the object is still live after activation.
+    async fn ready_in(&self, context: Option<&Context>) -> Result<()> {
+        self.activation(context).await?;
         match self.host.kernel().status(self.id)? {
             core::Status::Live => Ok(()),
             _ => Err(Error::invalid(Reason::NotReady, "object is not live")),
         }
     }
 
-    async fn activation(&self) -> Result<()> {
-        let ready = self
-            .host
-            .0
-            .objects
-            .borrow()
-            .get(&self.object)
-            .and_then(|object| object.activation.clone());
-        let ready = ready.or_else(|| self.foreign_ready.clone());
-        if let Some(ready) = ready {
-            ready.await?;
+    /// Await the activation result retained by this claim.
+    async fn activation(&self, context: Option<&Context>) -> Result<()> {
+        let Some(ready) = self.native_ready.as_ref().or(self.foreign_ready.as_ref()) else {
+            return Ok(());
+        };
+        if let Some(result) = ready.peek() {
+            return result.clone();
         }
-        Ok(())
+        if let Some(context) = context {
+            self.host
+                .kernel()
+                .check_factory_reentry(context.root, context.frame(), self.object)?;
+            return context.wait(ready.clone()).await;
+        }
+        ready.clone().await
     }
 
     /// Execute a typed local Rust call without requiring portable value traits.
@@ -184,8 +212,7 @@ impl Reference {
             return Err(Error::invalid(Reason::Context, "foreign host context"));
         }
         context.check()?;
-        self.activation().await?;
-        context.check()?;
+        self.activation(Some(context)).await?;
         let call = self.host.kernel().begin_call_with_context(
             self.id,
             context.root,
@@ -209,19 +236,32 @@ impl Reference {
         );
         let method_name = method.to_owned();
         let host = self.host.clone();
-        let entered = host.context(call.root, Some(call.clone()))?;
+        let mut entered = host.context(call.root, Some(call.clone()))?;
+        // Only the stream-opening root gives its own invocation an opening phase.
+        if context.issuer().is_none() {
+            entered.opening.clone_from(&context.opening);
+        }
+        let signal = entered.signal();
+        let deadline = entered.deadline()?;
+        #[cfg(feature = "rpc")]
+        let rpc_request = context.rpc_request;
+        #[cfg(not(feature = "rpc"))]
+        let rpc_request = false;
         let receive = self.host.spawn_managed_settling(call.id, async move {
+            if rpc_request && let Err(error) = signal.check_deadline(deadline) {
+                return (Err(error), None);
+            }
             let result = match (route, boundary) {
                 (Route::Portable(environment, handle, issuer), Some((encode, decode))) => {
                     let (arguments, receiver) = match encode(arguments)
                         .and_then(|payload| payload.for_call(&issuer))
                     {
                         Ok(prepared) => prepared,
-                        Err(error) => return (Err(error), None),
+                        Err(error) => return (completion(&signal, deadline, Err(error)), None),
                     };
                     let (head, physical) = match handle(environment, entered, arguments).await {
                         Ok(outcome) => outcome.into_parts(),
-                        Err(error) => return (Err(error), None),
+                        Err(error) => return (completion(&signal, deadline, Err(error)), None),
                     };
                     // The values the head issued become the object version's here, before the
                     // head is bound and decoded, and published. A refused head is dropped,
@@ -230,7 +270,7 @@ impl Reference {
                     // receiver pin below are never lost with it.
                     let head = head.map(|payload| payload.issued_by(&issuer));
                     let head = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        head.and_then(|payload| {
+                        completion(&signal, deadline, head).and_then(|payload| {
                             payload.bind_streams(&origin)?;
                             decode(payload, &origin)
                         })
@@ -280,7 +320,7 @@ impl Reference {
                 )),
                 _ => Err(Error::invalid(Reason::NativeMethod, method_name)),
             };
-            (result, None)
+            (completion(&signal, deadline, result), None)
         })?;
         let result = async move {
             let result = receive.await.map_err(|_| {
@@ -326,6 +366,27 @@ impl Reference {
                 })
         }
     }
+}
+
+/// Preserve a confirmed value and classify an interrupted callback by its first cause.
+fn completion<T>(
+    signal: &Cancellation,
+    deadline: Option<std::time::Instant>,
+    result: Result<T>,
+) -> Result<T> {
+    result.map_err(|error| {
+        // The executor owns its default deadline and already classified that expiry.
+        if deadline.is_none() && error.code == core::Code::Expired {
+            return error;
+        }
+        // Keep the callback's reason when it already reported the same interruption.
+        if let Err(interruption) = signal.check_deadline(deadline)
+            && interruption.code != error.code
+        {
+            return interruption;
+        }
+        error
+    })
 }
 
 /// A dependency call as its caller issued it: the caller may cancel exactly this invocation,
@@ -379,6 +440,11 @@ enum Route {
 }
 
 impl Host {
+    /// Share the object's pending readiness or its terminal activation result.
+    pub(super) fn object_readiness(&self, object: core::Id) -> Option<Readiness> {
+        self.0.objects.borrow().get(&object)?.activation.clone()
+    }
+
     /// A second claim with exactly the same admission as `reference`, owned by the caller.
     pub(crate) fn duplicate_reference(
         &self,
@@ -390,6 +456,7 @@ impl Host {
             host: self.clone(),
             id,
             object,
+            native_ready: self.object_readiness(object),
             foreign_ready: None,
             released: Rc::new(crate::readable::ReadLifetime::default()),
         })
@@ -431,5 +498,95 @@ impl Reference {
             crate::Readable::wit(self.host.clone(), self.object, Some(self.released.clone()));
         view.value()?;
         Ok(view)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_native_callback_preserves_returned_values_and_orders_interruptions() {
+        use crate::{Code, Service};
+        use futures::channel::oneshot;
+        use futures::executor::LocalPool;
+        use std::{
+            cell::Cell,
+            time::{Duration, Instant},
+        };
+
+        struct ResetClock;
+        impl Drop for ResetClock {
+            fn drop(&mut self) {
+                TEST_CLOCK.set(None);
+            }
+        }
+        let _reset = ResetClock;
+        let start = Instant::now();
+
+        for (cancel_first, completed) in
+            [(true, false), (false, false), (true, true), (false, true)]
+        {
+            TEST_CLOCK.set(Some(start));
+            let (entered, started) = oneshot::channel();
+            let (finish, settling) = oneshot::channel();
+            let (entered, settling) = (Cell::new(Some(entered)), Cell::new(Some(settling)));
+            let mut pool = LocalPool::new();
+            let host = Host::new(pool.spawner());
+            host.install(vec![Orb::new("late", 1).service(
+                Service::new("late::test", |_| Ok(())).method("finish", move |_, _, (): ()| {
+                    let settling = settling.take().unwrap();
+                    entered.take().unwrap().send(()).unwrap();
+                    async move {
+                        settling.await.unwrap();
+                        if completed {
+                            Ok(42_u32)
+                        } else {
+                            Err(Error::invalid("callback", "callback stopped"))
+                        }
+                    }
+                }),
+            )])
+            .unwrap();
+            let reference = host
+                .get("late::test", vec!["main".into()], "caller")
+                .unwrap();
+            pool.run_until(reference.ready()).unwrap();
+
+            pool.run_until(host.root("caller", move |root| {
+                async move {
+                    let at = start + Duration::from_secs(1);
+                    let context = root.with_deadline(at)?;
+                    let settle = async {
+                        started.await.unwrap();
+                        if cancel_first {
+                            root.cancel().unwrap();
+                        }
+                        TEST_CLOCK.set(Some(at + Duration::from_millis(1)));
+                        if !cancel_first {
+                            root.cancel().unwrap();
+                        }
+                        finish.send(()).unwrap();
+                    };
+                    let (result, ()) =
+                        futures::join!(reference.call::<_, u32>(&context, "finish", ()), settle);
+                    if completed {
+                        assert_eq!(result?, 42);
+                        return reference.release();
+                    }
+                    let error = result.unwrap_err();
+                    let expected = if cancel_first {
+                        (Code::Cancelled, "root")
+                    } else {
+                        (Code::Expired, "deadline")
+                    };
+                    assert_eq!((error.code, error.reason.as_str()), expected);
+                    reference.release()
+                }
+                .boxed_local()
+            }))
+            .unwrap();
+            pool.run_until(host.close()).unwrap();
+        }
     }
 }

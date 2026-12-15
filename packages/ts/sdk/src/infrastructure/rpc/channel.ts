@@ -54,6 +54,15 @@ export interface Wire {
   error?: { code: Code; reason: string; message: string };
   event?: RpcEvent | typeof STREAM_END;
 }
+/** Capture arguments before queueing a request whose wire fields will change. */
+export function capture(channel: Channel, message: Wire): Uint8Array {
+  if (channel.closed) throw new TembraError(Errors.Gone.Connection);
+  const frame = channel.codec.serialize(message);
+  if (frame[0] === CHUNK_TAG) throw new TembraError(Errors.Invalid.RpcFrame);
+  // A custom codec can reuse its output buffer while a frame waits or is being written.
+  return channel.codec === jsonCodec ? frame : new Uint8Array(frame);
+}
+
 /** Produce the portable fields of a structured error. */
 export function errorValue(error: unknown) {
   const value = failure(error);
@@ -140,14 +149,11 @@ export class Channel {
     return this.#sendLimit;
   }
 
-  /** Capture encoded bytes before a request waits, so later mutations cannot change its arguments. */
+  /** Encode and validate a frame whose wire fields are final. */
   prepare(message: Wire): Uint8Array {
-    if (this.closed) throw new TembraError(Errors.Gone.Connection);
-    const frame = this.codec.serialize(message);
+    const frame = capture(this, message);
     if (frame.length > this.#sendLimit) throw new TembraError(Errors.Exhausted.FrameSize);
-    if (frame[0] === CHUNK_TAG) throw new TembraError(Errors.Invalid.RpcFrame);
-    // A custom codec can reuse its output buffer while a frame waits or is being written.
-    return this.codec === jsonCodec ? frame : new Uint8Array(frame);
+    return frame;
   }
 
   /** Recheck a captured frame and use the selected output capacity through write settlement. */

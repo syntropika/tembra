@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { Buffer } from "node:buffer";
 import { createHost } from "../src/node.ts";
 import type { Context } from "../src/runtime/context.ts";
@@ -105,6 +105,41 @@ test("stream reservations cover pending heads, cancellation settlement and initi
     await expect((await afterRefusal).next()).resolves.toMatchObject({ done: true });
   } finally {
     wire.remote.close();
+  }
+});
+
+test("stream headers end the caller deadline while the consumer still controls cancellation", async () => {
+  const wire = await peer({ maxStreams: 1 });
+  const host = createHost({ now: () => 0 });
+  let now = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => now);
+  try {
+    await host.root(async (context) => {
+      const opening = wire.call(context.withDeadline(20));
+      const { id } = wire.sent.at(-1)!;
+      expect(wire.sent.at(-1)).toMatchObject({ op: "call", payload: { timeoutMs: 20 } });
+      wire.frame({ id, ok: { stream: id } });
+      const stream = await opening;
+
+      now = 21;
+      const reading = stream.next();
+      expect(wire.sent.at(-1)).toMatchObject({ op: "pull", payload: { id } });
+      wire.chunk(id);
+      await expect(reading).resolves.toEqual({ done: false, value: new Uint8Array([42]) });
+      const queued = wire.call();
+      expect(wire.sent.filter(({ op }) => op === "call")).toHaveLength(1);
+      context.cancel();
+      expect(wire.sent.at(-1)).toMatchObject({ op: "cancel", payload: { id } });
+      wire.frame({ event: "stream-end", payload: { id } });
+      const replacement = wire.sent.at(-1)!.id;
+      wire.frame({ id: replacement, ok: { stream: replacement } });
+      wire.frame({ event: "stream-end", payload: { id: replacement } });
+      await expect((await queued).next()).resolves.toMatchObject({ done: true });
+    });
+  } finally {
+    clock.mockRestore();
+    wire.remote.close();
+    await host.close();
   }
 });
 

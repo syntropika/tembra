@@ -2,6 +2,14 @@
 
 use super::{ContextContract, ContextValue, invalid};
 use crate::{Code, Error, Host, Id, Reason, Result};
+use std::{cell::Cell, rc::Rc, time::Instant};
+
+/// Allow up to 64 bindings and private frames on a branch to bound ancestry lookup cost.
+/// This is the kernel's original context-frame depth limit.
+const MAX_DEPTH: usize = 64;
+
+/// Allow 64 full-depth branches' worth of live frames per root to bound retained metadata.
+const MAX_ROOT_FRAMES: usize = 4096;
 
 pub(crate) struct ContextFrame {
     pub root: Id,
@@ -15,9 +23,29 @@ pub(crate) struct ContextFrame {
 pub(crate) enum FrameValue {
     Binding(ContextContract, ContextValue),
     Execution(Id),
+    Deadline(ContextDeadline),
+}
+
+/// A monotonic deadline that can be scoped to RPC stream opening.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct ContextDeadline {
+    at: Instant,
+    opening: Option<Rc<Cell<bool>>>,
+}
+
+impl ContextDeadline {
+    /// Read the deadline while its phase still applies.
+    pub fn active(&self) -> Option<Instant> {
+        self.opening
+            .as_ref()
+            .is_none_or(|opening| opening.get())
+            .then_some(self.at)
+    }
 }
 
 impl crate::host::Inner {
+    /// Append an immutable frame within the per-branch and per-root budgets.
     fn push_frame(
         &mut self,
         root: Id,
@@ -25,12 +53,20 @@ impl crate::host::Inner {
         call: Option<Id>,
         value: FrameValue,
     ) -> Result<Id> {
-        let depth = if parent == 0 {
-            1
+        let parent_depth = if parent == 0 {
+            0
         } else {
-            self.context_frames[&parent].depth + 1
+            self.context_frames
+                .get(&parent)
+                .ok_or_else(|| invalid("context parent has ended"))?
+                .depth
         };
-        if depth > 64 || self.roots[&root].contexts.len() >= 4096 {
+        let depth = parent_depth + 1;
+        let root_record = self
+            .roots
+            .get(&root)
+            .ok_or_else(|| invalid("context root has ended"))?;
+        if depth > MAX_DEPTH || root_record.contexts.len() >= MAX_ROOT_FRAMES {
             return Err(Error::new(
                 Code::Exhausted,
                 Reason::Context,
@@ -38,7 +74,12 @@ impl crate::host::Inner {
             ));
         }
         let id = self.id()?;
-        self.retain_frame(parent);
+        if parent != 0 {
+            self.context_frames
+                .get_mut(&parent)
+                .ok_or_else(|| invalid("context parent has ended"))?
+                .references += 1;
+        }
         if let Some(call) = call {
             self.call_contexts.entry(call).or_default().push(id);
         }
@@ -54,7 +95,7 @@ impl crate::host::Inner {
         );
         self.roots
             .get_mut(&root)
-            .expect("checked root")
+            .ok_or_else(|| invalid("context root has ended"))?
             .contexts
             .insert(id);
         self.context_peak = self.context_peak.max(self.context_frames.len());
@@ -62,13 +103,14 @@ impl crate::host::Inner {
     }
 
     /// Retain a nonempty frame for a call or child frame.
-    pub(crate) fn retain_frame(&mut self, frame: Id) {
+    pub(crate) fn retain_frame(&mut self, frame: Id) -> Result<()> {
         if frame != 0 {
             self.context_frames
                 .get_mut(&frame)
-                .expect("validated frame")
+                .ok_or_else(|| invalid("context frame has expired"))?
                 .references += 1;
         }
+        Ok(())
     }
 
     /// Return opaque leases for destruction after the kernel borrow is released.
@@ -77,18 +119,17 @@ impl crate::host::Inner {
         mut id: Id,
         leases: &mut Vec<crate::OpaqueContextValue>,
     ) {
-        while id != 0 {
-            let frame = self.context_frames.get_mut(&id).expect("retained frame");
+        while let Some(frame) = self.context_frames.get_mut(&id) {
             frame.references -= 1;
             if frame.references != 0 {
                 break;
             }
-            let frame = self.context_frames.remove(&id).expect("unreferenced frame");
-            self.roots
-                .get_mut(&frame.root)
-                .expect("frame retains root")
-                .contexts
-                .remove(&id);
+            let Some(frame) = self.context_frames.remove(&id) else {
+                break;
+            };
+            if let Some(root) = self.roots.get_mut(&frame.root) {
+                root.contexts.remove(&id);
+            }
             if let FrameValue::Binding(_, ContextValue::Opaque(lease)) = frame.value {
                 leases.push(lease);
             }
@@ -106,6 +147,33 @@ impl crate::host::Inner {
         {
             return Err(invalid(
                 "context frame belongs to another root or has expired",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Find a private value in the validated frame's ancestry.
+    fn find_frame<T>(&self, mut frame: Id, find: impl Fn(&FrameValue) -> Option<T>) -> Option<T> {
+        while let Some(node) = self.context_frames.get(&frame) {
+            if let Some(value) = find(&node.value) {
+                return Some(value);
+            }
+            frame = node.parent;
+        }
+        None
+    }
+
+    /// Refuse a wait or call into a revision already on this execution chain.
+    fn check_reentry(&self, frame: Id, orb: Id) -> Result<()> {
+        if self
+            .find_frame(frame, |value| match value {
+                FrameValue::Execution(id) if *id == orb => Some(()),
+                _ => None,
+            })
+            .is_some()
+        {
+            return Err(invalid(
+                "causal reentry into the same interpreter is unsupported",
             ));
         }
         Ok(())
@@ -182,17 +250,68 @@ impl Host {
         {
             return Err(invalid("execution requires an isolated revision"));
         }
-        let mut current = parent;
-        while current != 0 {
-            let frame = &inner.context_frames[&current];
-            if matches!(frame.value, FrameValue::Execution(id) if id == realm) {
-                return Err(invalid(
-                    "causal reentry into the same interpreter is unsupported",
-                ));
-            }
-            current = frame.parent;
-        }
+        inner.check_reentry(parent, realm)?;
         inner.push_frame(root, parent, Some(call), FrameValue::Execution(realm))
+    }
+
+    /// Refuse a factory readiness wait on a revision in the caller's execution ancestry.
+    #[doc(hidden)]
+    pub fn check_factory_reentry(&self, root: Id, frame: Id, object: Id) -> Result<()> {
+        let inner = self.inner.borrow();
+        inner.check_root(root)?;
+        inner.check_frame(root, frame)?;
+        if let Some(record) = inner.objects.get(&object)
+            && record.phase == crate::Status::Loading
+        {
+            inner.check_reentry(frame, record.orb)?;
+        }
+        Ok(())
+    }
+
+    /// Retain the earlier monotonic deadline for this context and its descendants.
+    #[doc(hidden)]
+    pub fn derive_deadline(
+        &self,
+        root: Id,
+        parent: Id,
+        call: Option<Id>,
+        deadline: Instant,
+        opening: Option<Rc<Cell<bool>>>,
+    ) -> Result<(Id, ContextDeadline)> {
+        if let Some(inherited) = self.context_deadline(root, parent)?
+            && inherited.at <= deadline
+        {
+            return Ok((parent, inherited));
+        }
+        let mut inner = self.inner.borrow_mut();
+        if let Some(call) = call {
+            inner.check_uncancelled(call)?;
+            if inner
+                .calls
+                .get(&call)
+                .is_none_or(|value| value.root != root)
+            {
+                return Err(invalid("originating invocation has ended"));
+            }
+        }
+        let deadline = ContextDeadline {
+            at: deadline,
+            opening,
+        };
+        let frame = inner.push_frame(root, parent, call, FrameValue::Deadline(deadline.clone()))?;
+        Ok((frame, deadline))
+    }
+
+    /// Read the nearest deadline while its context remains valid.
+    #[doc(hidden)]
+    pub fn context_deadline(&self, root: Id, frame: Id) -> Result<Option<ContextDeadline>> {
+        let inner = self.inner.borrow();
+        inner.check_root(root)?;
+        inner.check_frame(root, frame)?;
+        Ok(inner.find_frame(frame, |value| match value {
+            FrameValue::Deadline(deadline) if deadline.active().is_some() => Some(deadline.clone()),
+            _ => None,
+        }))
     }
 
     /// Read the nearest binding and refuse a mismatched contract.
@@ -206,7 +325,10 @@ impl Host {
         inner.check_root(root)?;
         inner.check_frame(root, frame)?;
         while frame != 0 {
-            let node = &inner.context_frames[&frame];
+            let node = inner
+                .context_frames
+                .get(&frame)
+                .ok_or_else(|| invalid("context frame has ended"))?;
             if let FrameValue::Binding(contract, value) = &node.value
                 && contract.name == key.name
                 && contract.version == key.version

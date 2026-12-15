@@ -38,8 +38,18 @@ export class RequestWindow {
       );
   }
 
-  /** Adopt the receiving window after its response has been applied to local state. */
-  configure(limit: number): void {
+  /** Refuse frames captured before negotiation before offering any request credit. */
+  configure(limit: number, maxFrame: number, refuse: (id: symbol) => void): void {
+    for (const [id, { frame }] of this.#waiting) {
+      if (frame.length <= maxFrame) continue;
+      this.#takeQueued(id);
+      refuse(id);
+    }
+    for (const [id, { frame }] of this.#blocked) {
+      if (frame.length <= maxFrame) continue;
+      this.#blocked.delete(id);
+      refuse(id);
+    }
     this.limit = limit;
     this.#drain();
   }

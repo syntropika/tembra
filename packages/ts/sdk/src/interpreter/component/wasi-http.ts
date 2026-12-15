@@ -9,14 +9,12 @@
  * by the revision; guest-stream reads are bounded by its retirement. Incoming `wasi:http/handler`
  * requests and responses use the same resources through the private `ingress` bridge.
  */
+import { DEFAULT_HTTP_IDLE_TIMEOUT_MS } from "../../runtime/deadlines.ts";
+import { HttpBodyReader, httpReadBudget, httpSend } from "../http-timeouts.ts";
+import type { HttpClient } from "../standard-http.ts";
+export type { HttpClient } from "../standard-http.ts";
 import type { ErrorCode } from "wasi:http/types@0.3.0";
-import {
-  type HttpField,
-  type HttpProvider,
-  HttpProviderError,
-  type HttpProviderRequest,
-  type HttpProviderResponse,
-} from "../http-provider.ts";
+import { type HttpField, HttpProviderError, type HttpProviderResponse } from "../http-provider.ts";
 import {
   CONNECTION_TERMINATED,
   type HttpHandlerResponse,
@@ -51,12 +49,6 @@ import {
 /** Compiled transport contents and trailers, consumed or dropped once. */
 interface Body extends HttpBody {
   consume(res: unknown): [AsyncIterable<Uint8Array> | object, Promise<Trailers>];
-}
-
-/** Grant-checked selection of the host transport. */
-export interface HttpClient {
-  /** The provider granted for exactly this URL's origin, or `undefined` to deny. */
-  provider(url: URL): HttpProvider | undefined;
 }
 
 /**
@@ -133,13 +125,6 @@ function errorCode(error: unknown, fallback: (message: string) => ErrorCode = in
   return fallback(error instanceof Error ? error.message : String(error));
 }
 
-/** Nanoseconds to timer milliseconds; a duration beyond the timer range means no timer. */
-function millis(duration: bigint | undefined): number | undefined {
-  if (duration === undefined) return undefined;
-  const ms = (duration + 999_999n) / 1_000_000n;
-  return ms > 0x7fffffffn ? undefined : Number(ms);
-}
-
 /** Read a guest `future<T>` (a thenable or a JCO reader), bounded by `retired`. */
 async function readFuture<T>(future: unknown, retired: AbortSignal): Promise<T> {
   const value = future as { then?: unknown; read?: () => Promise<unknown> };
@@ -154,37 +139,6 @@ async function readFuture<T>(future: unknown, retired: AbortSignal): Promise<T> 
     ) as T;
   }
   throw new TypeError("expected a guest future");
-}
-
-/** Wait for `pending` until `signal` aborts or `ms` passes. */
-function deadline<T>(
-  pending: Promise<T>,
-  signal: AbortSignal | undefined,
-  ms: number | undefined,
-): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const stop = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", abort);
-    };
-    const abort = () => {
-      stop();
-      reject(cancelled());
-    };
-    // Observe the physical promise even if cancellation already happened before this wait.
-    pending.then(
-      (value) => (stop(), resolve(value)),
-      (error) => (stop(), reject(error)),
-    );
-    if (signal?.aborted) return abort();
-    signal?.addEventListener("abort", abort, { once: true });
-    if (ms !== undefined)
-      timer = setTimeout(() => {
-        stop();
-        reject(new HttpProviderError({ tag: "connection-read-timeout" } as never));
-      }, ms);
-  });
 }
 
 /** A response's framed body length; `undefined` where HTTP defines no body or none was declared. */
@@ -258,7 +212,10 @@ export function httpImports(
         }
       }
       if (this.#trailersTaken) return;
-      const trailers = this.trailers as { then?: unknown; read?: unknown } | null;
+      const trailers = this.trailers as {
+        then?: unknown;
+        read?: unknown;
+      } | null;
       if (typeof trailers?.then !== "function" && typeof trailers?.read !== "function") {
         this.#trailersTaken = true;
         return;
@@ -392,10 +349,9 @@ export function httpImports(
     #released = false;
     readonly #retire = () => this.#release();
     constructor(
-      readonly reader: ReadableStreamDefaultReader<Uint8Array> | undefined,
+      readonly reader: HttpBodyReader | undefined,
       readonly trailers: Promise<readonly HttpField[] | undefined> | undefined,
       readonly length: bigint | undefined,
-      readonly between: number | undefined,
       readonly exchange: AbortController,
       readonly abortUpload: (reason: unknown) => void,
     ) {
@@ -414,30 +370,25 @@ export function httpImports(
       const reader = this.reader;
       const stream = hostBytes(
         async () => {
-          for (;;) {
-            const next = reader
-              ? await host.physical(() =>
-                  deadline(reader.read(), this.exchange.signal, this.between),
-                )
-              : { done: true as const, value: undefined };
-            if (next.done) {
-              if (this.length !== undefined && received !== this.length)
-                throw new HttpProviderError({ tag: "HTTP-response-incomplete" } as never);
-              return undefined;
-            }
-            if (!(next.value instanceof Uint8Array))
-              throw new HttpProviderError(
-                internal("the HTTP provider produced a non-byte chunk") as never,
-              );
-            if (!next.value.byteLength) continue;
-            received += BigInt(next.value.byteLength);
-            if (this.length !== undefined && received > this.length)
+          const next = reader ? await host.physical(() => reader.read()) : undefined;
+          if (!next || next.done) {
+            if (this.length !== undefined && received !== this.length)
               throw new HttpProviderError({
-                tag: "HTTP-response-body-size",
-                val: received,
+                tag: "HTTP-response-incomplete",
               } as never);
-            return next.value;
+            return undefined;
           }
+          if (!(next.value instanceof Uint8Array))
+            throw new HttpProviderError(
+              internal("the HTTP provider produced a non-byte chunk") as never,
+            );
+          received += BigInt(next.value.byteLength);
+          if (this.length !== undefined && received > this.length)
+            throw new HttpProviderError({
+              tag: "HTTP-response-body-size",
+              val: received,
+            } as never);
+          return next.value;
         },
         (end, failure) => {
           if (end !== "eof") {
@@ -536,6 +487,7 @@ export function httpImports(
     const body = request.take() as GuestBody;
     const method = request.methodName;
     const timeouts = Object.freeze({ ...request.options });
+    const idle = client?.idleTimeoutMs ?? DEFAULT_HTTP_IDLE_TIMEOUT_MS;
     const target = request.target();
     // A refusal before any provider call releases the unread body, so the guest's writers finish
     // and the refusal stays a recoverable `err`.
@@ -553,7 +505,7 @@ export function httpImports(
     const declared = request.headers.get("content-length")[0];
     const upload = body.upload(declared && BigInt(digits(declared)));
     const exchange = new AbortController();
-    const outgoing: HttpProviderRequest = Object.freeze({
+    const outgoing = {
       url: target.val.url,
       pathWithQuery: target.val.pathWithQuery,
       method,
@@ -562,7 +514,7 @@ export function httpImports(
       trailers: upload.trailers,
       timeouts,
       signal: exchange.signal,
-    });
+    };
     const fail = (code: ErrorCode) => {
       exchange.abort();
       body.settle(err(code));
@@ -573,21 +525,17 @@ export function httpImports(
     upload.completed.catch((error) => fail(errorCode(error)));
     const signal = host.signal();
     if (signal.aborted) return fail(internal("request was cancelled"));
-    let pending!: Promise<HttpProviderResponse>;
     let response: HttpProviderResponse;
     try {
-      response = await deadline(
-        host.physical(() => {
-          if (signal.aborted) return Promise.reject(cancelled());
-          return (pending = provider.send(outgoing));
-        }),
+      response = await httpSend(
+        provider,
+        outgoing,
         signal,
-        millis(timeouts.firstByte),
+        idle,
+        (send) => host.physical(send),
+        discard,
       );
     } catch (error) {
-      // The provider's late result still belongs to the revision, although the caller stopped
-      // waiting. Release its body when it arrives instead of leaking the unread connection.
-      pending?.then(discard, () => {});
       if (signal.aborted) {
         // The caller observes cancellation separately. Let the guest finish this standard
         // result import cooperatively; throwing here would turn cancellation into a trap.
@@ -597,7 +545,7 @@ export function httpImports(
     }
     let fields: HttpFields;
     let length: bigint | undefined;
-    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    let reader: HttpBodyReader | undefined;
     try {
       const status = response?.status;
       if (!Number.isInteger(status) || status < 100 || status > 999)
@@ -610,7 +558,16 @@ export function httpImports(
         throw new HttpProviderError(
           internal("the HTTP provider returned an invalid body") as never,
         );
-      reader = response.body?.getReader();
+      if (response.body)
+        reader = new HttpBodyReader(
+          response.body,
+          exchange.signal,
+          httpReadBudget(
+            idle,
+            provider.reportsRequestSent ? timeouts.firstByte : timeouts.betweenBytes,
+          ),
+          httpReadBudget(idle, timeouts.betweenBytes),
+        );
     } catch (error) {
       discard(response);
       return fail(errorCode(error));
@@ -621,14 +578,7 @@ export function httpImports(
       () => body.settle(done),
       () => {},
     );
-    const received = new ReceivedBody(
-      reader,
-      response.trailers,
-      length,
-      millis(timeouts.betweenBytes),
-      exchange,
-      upload.abort,
-    );
+    const received = new ReceivedBody(reader, response.trailers, length, exchange, upload.abort);
     return ok(new Response(fields, received, response.status));
   }
 

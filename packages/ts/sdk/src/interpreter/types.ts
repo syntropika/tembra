@@ -103,6 +103,9 @@ export interface ContractPort {
 /** Host-issued authority stays local while only data crosses the Wasm boundary. */
 export interface ExecutionScope {
   readonly signal?: AbortSignal;
+  readonly deadline?: number | undefined;
+  /** Apply the fallback after Store admission. */
+  start?(timeout: number): void;
   check(): void;
   cancel(): void;
   sync(request: import("./host-protocol.ts").HostRequest): unknown;
@@ -114,6 +117,20 @@ export interface ExecutionScope {
     publish: (value: unknown) => boolean,
   ): void;
 }
+/** Stamp the callback on the native monotonic clock so bridge delay spends its original budget. */
+export function platformDeadline(
+  scope: ExecutionScope,
+  native: { clock(): string },
+): string | undefined {
+  const deadline = scope.deadline;
+  if (deadline === undefined) return;
+  const nativeNow = BigInt(native.clock());
+  // Sampling JS after native makes bridge sampling latency count against the deadline.
+  // JS milliseconds convert to the native epoch's microseconds before crossing the bridge.
+  const remaining = Math.max(0, Math.floor((deadline - performance.now()) * 1_000));
+  return (nativeNow + BigInt(remaining)).toString();
+}
+
 /**
  * One exported WIT interface in the interpreter Load's function table. Each function is listed
  * as `[id, JavaScript spelling]`, where the id is the export slot `ContractPort.bind` returns;

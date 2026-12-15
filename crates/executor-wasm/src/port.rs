@@ -10,9 +10,10 @@ use serde_json::Value;
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
+    time::Instant,
 };
 use tembra::Result;
 
@@ -192,7 +193,35 @@ impl Engine {
     }
 }
 
+/// Keep the same monotonic epoch for the SDK sample and every native callback deadline.
+fn platform_epoch() -> Instant {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    *EPOCH.get_or_init(Instant::now)
+}
+
+/// Convert a foreign deadline sampled against the native monotonic epoch.
+fn platform_deadline(deadline: Option<&str>) -> Result<Option<Instant>> {
+    deadline
+        .map(|deadline| {
+            let at = deadline.parse().map(std::time::Duration::from_micros).ok();
+            at.and_then(|at| platform_epoch().checked_add(at))
+                .ok_or_else(|| {
+                    tembra::Error::invalid(
+                        tembra::core::Reason::Deadline,
+                        "invalid platform deadline",
+                    )
+                })
+        })
+        .transpose()
+}
+
 impl InterpreterPort {
+    /// Sample the same epoch without reaching the Store worker.
+    #[doc(hidden)]
+    pub fn platform_clock() -> String {
+        platform_epoch().elapsed().as_micros().to_string()
+    }
+
     /// Queue pure guest-map cleanup after the kernel releases the environment's physical owners.
     pub fn release(&self, environment: u64) {
         self.session.release_environment(environment);
@@ -213,14 +242,44 @@ impl InterpreterPort {
             .blocking(Operation::Declare, packet.to_string(), host)
     }
 
+    /// Execute a synchronous declaration received over the platform transport.
+    #[doc(hidden)]
+    pub fn declare_packet(
+        &self,
+        packet: String,
+        deadline: Option<&str>,
+        host: impl FnMut(&str, bool) -> Result<Value>,
+    ) -> Result<Value> {
+        let deadline = platform_deadline(deadline)?;
+        self.session
+            .blocking_with_deadline(Operation::Declare, packet, deadline, host)
+    }
+
     /// Split a platform exchange into a local owner ticket and a Send event receiver.
     pub fn begin(&self, packet: String) -> Result<(PortTicket, PortEvents)> {
-        self.begin_operation(packet, Operation::Start)
+        self.begin_operation(packet, Operation::Start, None)
     }
 
     /// Suspend synchronous guest factories at host requests without calling into a foreign JS stack.
     pub fn begin_declaration(&self, packet: String) -> Result<(PortTicket, PortEvents)> {
-        self.begin_operation(packet, Operation::Declare)
+        self.begin_operation(packet, Operation::Declare, None)
+    }
+
+    /// Start one foreign callback with the original packet and optional deadline.
+    #[doc(hidden)]
+    pub fn begin_packet(
+        &self,
+        packet: String,
+        declaration: bool,
+        deadline: Option<&str>,
+    ) -> Result<(PortTicket, PortEvents)> {
+        let deadline = platform_deadline(deadline)?;
+        let operation = if declaration {
+            Operation::Declare
+        } else {
+            Operation::Start
+        };
+        self.begin_operation(packet, operation, deadline)
     }
 
     /// Start an incoming HTTP exchange of this revision's host-local handler.
@@ -237,6 +296,28 @@ impl InterpreterPort {
         packet: String,
         head: crate::ingress::IngressRequestHead,
     ) -> Result<(PortTicket, PortEvents, crate::ingress::IngressPort)> {
+        self.begin_ingress_with(packet, head, None)
+    }
+
+    /// Start one foreign HTTP callback with an optional native deadline.
+    #[doc(hidden)]
+    pub fn begin_ingress_packet(
+        &self,
+        packet: String,
+        head: crate::ingress::IngressRequestHead,
+        deadline: Option<&str>,
+    ) -> Result<(PortTicket, PortEvents, crate::ingress::IngressPort)> {
+        let deadline = platform_deadline(deadline)?;
+        self.begin_ingress_with(packet, head, deadline)
+    }
+
+    /// Enter one typed ingress exchange under the supplied deadline.
+    fn begin_ingress_with(
+        &self,
+        packet: String,
+        head: crate::ingress::IngressRequestHead,
+        deadline: Option<Instant>,
+    ) -> Result<(PortTicket, PortEvents, crate::ingress::IngressPort)> {
         if self.ingress.is_none() {
             return Err(failure("this revision serves no incoming HTTP handler"));
         }
@@ -247,7 +328,7 @@ impl InterpreterPort {
         }
         serde_json::from_str::<Control>(&packet)
             .map_err(|_| failure("an incoming HTTP exchange needs an ingress control packet"))?;
-        let (events, port) = self.session.begin_ingress(packet, head)?;
+        let (events, port) = self.session.begin_ingress(packet, head, deadline)?;
         let (ticket, events) = self.exchange(events);
         Ok((ticket, events, port))
     }
@@ -257,24 +338,31 @@ impl InterpreterPort {
         &self,
         packet: String,
         operation: Operation,
+        deadline: Option<Instant>,
     ) -> Result<(PortTicket, PortEvents)> {
-        let events = self.session.begin(operation, packet)?;
+        let events =
+            self.session
+                .begin_with(operation, packet, crate::worker::Carrier::None, deadline)?;
         Ok(self.exchange(events))
     }
 
     /// Split one submitted exchange into its owner ticket and its event receiver.
-    fn exchange(&self, events: async_channel::Receiver<Event>) -> (PortTicket, PortEvents) {
+    fn exchange(&self, events: crate::worker::EventReceiver) -> (PortTicket, PortEvents) {
         let done = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::new(OnceLock::new());
         (
             PortTicket {
                 session: self.session.clone(),
                 events: events.clone(),
                 done: done.clone(),
+                cancelled: cancelled.clone(),
                 finished: false,
             },
             PortEvents {
                 events,
                 done,
+                cancelled,
+                deadline: self.session.scope().deadline(),
                 packet_bytes: self.packet_bytes,
                 scope: self.session.scope(),
                 refused: Arc::default(),
@@ -286,8 +374,9 @@ impl InterpreterPort {
 /// The embedding thread retains this ticket until its receiver observes actual guest completion.
 pub struct PortTicket {
     session: Session,
-    events: async_channel::Receiver<Event>,
+    events: crate::worker::EventReceiver,
     done: Arc<AtomicBool>,
+    cancelled: Arc<OnceLock<Instant>>,
     finished: bool,
 }
 impl PortTicket {
@@ -299,6 +388,7 @@ impl PortTicket {
     /// callback.
     pub fn cancel(&self) {
         if !self.finished && !self.done.load(Ordering::Acquire) {
+            let _ = self.cancelled.set(Instant::now());
             self.session.scope().end_callback();
         }
     }
@@ -324,8 +414,10 @@ impl Drop for PortTicket {
 
 /// This receiver contains no thread-affine kernel, callback or interpreter owner.
 pub struct PortEvents {
-    events: async_channel::Receiver<Event>,
+    events: crate::worker::EventReceiver,
     done: Arc<AtomicBool>,
+    cancelled: Arc<OnceLock<Instant>>,
+    deadline: Option<Instant>,
     packet_bytes: usize,
     /// The callback's epoch ends here, before the embedding awaits pending host requests.
     scope: crate::io::CallbackScope,
@@ -344,7 +436,11 @@ impl PortEvents {
     /// Forward an actual host request or physical completion to the embedding event loop.
     pub fn receive(&self) -> Result<PortEvent> {
         loop {
-            if let Some(event) = self.event(self.events.recv_blocking().map_err(failure)?) {
+            if let Some(event) = self.event(
+                self.events
+                    .recv_blocking()
+                    .map_err(|error| self.interruption().err().unwrap_or_else(|| failure(error)))?,
+            ) {
                 return Ok(event);
             }
         }
@@ -353,10 +449,34 @@ impl PortEvents {
     /// Await the next event without blocking an embedding runtime thread.
     pub async fn receive_async(&self) -> Result<PortEvent> {
         loop {
-            if let Some(event) = self.event(self.events.recv().await.map_err(failure)?) {
+            if let Some(event) = self.event(
+                self.events
+                    .recv()
+                    .await
+                    .map_err(|error| self.interruption().err().unwrap_or_else(|| failure(error)))?,
+            ) {
                 return Ok(event);
             }
         }
+    }
+
+    /// Classify cancellation and expiry by which occurred first.
+    fn interruption(&self) -> Result<()> {
+        let cancelled = self.cancelled.get();
+        if self
+            .deadline
+            .is_some_and(|at| Instant::now() >= at && cancelled.is_none_or(|&when| at <= when))
+        {
+            return Err(worker::callback_expired());
+        }
+        if cancelled.is_some() {
+            return Err(tembra::Error::new(
+                tembra::core::Code::Cancelled,
+                tembra::core::Reason::Call,
+                "the platform caller cancelled the callback",
+            ));
+        }
+        Ok(())
     }
 
     /// Mark physical completion before allowing the embedding owner to finish.
@@ -384,8 +504,17 @@ impl PortEvents {
                 self.done.store(true, Ordering::Release);
                 // A refusal the worker made keeps its code, and a callback that failed with the
                 // embedding's refusal answers it, as the native facade does.
-                let named = self.refused.lock().expect("refusals").answer(&result);
-                let result = result.map_err(|failed| named.unwrap_or_else(|| failed.error()));
+                let result = match result {
+                    Ok(value) => Ok(value),
+                    failure_result => self.interruption().and_then(|()| {
+                        let named = self
+                            .refused
+                            .lock()
+                            .map_err(failure)?
+                            .answer(&failure_result);
+                        failure_result.map_err(|failed| named.unwrap_or_else(|| failed.error()))
+                    }),
+                };
                 Some(PortEvent::Complete(result))
             }
             Event::Ingress(event) => Some(PortEvent::Ingress(event)),
@@ -426,13 +555,13 @@ pub struct PortReply {
 }
 impl PortReply {
     /// Publish to the original observer. A rejected delivery leaves ownership with the host.
-    pub fn complete(self, result: Result<String>) -> bool {
+    pub fn complete(self, mut result: Result<String>) -> bool {
         if let Err(error) = &result {
             let (request, refused) = &self.refused;
-            refused
-                .lock()
-                .expect("refusals")
-                .insert(*request, error.clone());
+            match refused.lock() {
+                Ok(mut refused) => refused.insert(*request, error.clone()),
+                Err(error) => result = Err(failure(error)),
+            }
         }
         self.reply
             .send(worker::encode_reply(result, self.limit, self.coded))

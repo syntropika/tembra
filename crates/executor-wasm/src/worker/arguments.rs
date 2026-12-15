@@ -19,10 +19,16 @@ impl Moves {
         std::mem::take(&mut self.slots)
     }
 
-    pub(crate) fn push(&mut self, slot: u32) -> u32 {
-        let index = u32::try_from(self.slots.len()).expect("argument count fits u32");
+    /// Retain the slot even when its index cannot be represented in the packet.
+    pub(crate) fn push(&mut self, slot: u32) -> Result<u32, std::num::TryFromIntError> {
+        let index = u32::try_from(self.slots.len());
         self.slots.push(slot);
         index
+    }
+
+    /// Account for carried slot identifiers in the Store event budget.
+    pub(crate) fn bytes(&self) -> usize {
+        size_of_val(self.slots.as_slice())
     }
 
     pub(crate) fn is_empty(&self) -> bool {

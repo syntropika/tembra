@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { ComponentPort, type Callback } from "../src/interpreter/component/port.ts";
 import type { CallbackScope } from "../src/interpreter/component/scope.ts";
+import { TembraError } from "../src/error.ts";
+import { Errors } from "../src/errors.ts";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -356,5 +358,36 @@ test("a destructor timeout quarantines promptly but retains cleanup until actual
   await expect(destruction).rejects.toThrow("wall time limit");
   expect(completed).toBe(true);
   await port.settled();
+  await port.close();
+});
+
+test("cancellation during a compiled callback stays typed through physical exit", async () => {
+  const { port, exit } = harness();
+  const caller = new AbortController();
+  const effect = deferred<number>();
+  const scope = {
+    signal: caller.signal,
+    check() {},
+    cancel() {},
+  } as unknown as CallbackScope;
+  const call = port.start(1n, scope, () => {
+    port.observer.taskStarted({ id: 1, entry: "callback", isAsync: true });
+    return effect.promise;
+  });
+  const first = new TembraError(Errors.Cancelled.Root);
+  caller.abort(first);
+  expect(port.current().ended.signal.aborted).toBe(true);
+  effect.resolve(42);
+  await expect(call.result).rejects.toBe(first);
+  let settled = false;
+  const physical = call.physical.catch((error: unknown) => {
+    expect(error).toBe(first);
+    settled = true;
+  });
+  await Promise.resolve();
+  expect(settled).toBe(false);
+  exit(1);
+  await physical;
+  expect(port.usable).toBe(true);
   await port.close();
 });

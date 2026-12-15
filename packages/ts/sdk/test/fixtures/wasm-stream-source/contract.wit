@@ -7,5 +7,7 @@ interface relay {
     summarize: async func(count: u32, size: u32) -> summary;
     bytewise: async func(count: u32, size: u32) -> summary;
     forward: async func(count: u32, size: u32) -> stream<u8>;
+    // Fill the transport pipe before opening the dependency stream.
+    forward-after-credit: async func() -> stream<u8>;
 }
 world consumer { import frames; export relay; }

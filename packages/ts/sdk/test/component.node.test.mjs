@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createHost, directoryFilesystem } from "../dist/node.js";
 import { signature } from "../dist/runtime/adapters.js";
+import { Errors, TembraError } from "../dist/index.js";
 import { verifyWitState } from "./component-state-scenario.mjs";
 import { dependencies } from "./component-dependencies.mjs";
 
@@ -298,10 +299,10 @@ test(
         JSON.stringify(plan.bindings),
         JSON.stringify(grants),
       );
-      const created = port.declare(
-        JSON.stringify({ kind: "create", environment: 1, service: "probe" }),
-        () => '{"ok":null}',
-      );
+      const declaration = JSON.stringify({ kind: "create", environment: 1, service: "probe" });
+      const expired = port.declare(declaration, () => '{"ok":null}', port.clock());
+      assert.equal(JSON.parse(expired).error.reason, "deadline");
+      const created = port.declare(declaration, () => '{"ok":null}');
       assert.ok("ok" in JSON.parse(created), created);
       /** Dispatch one call; resolves with its completion once the port finished it. */
       const call = (method, args) =>
@@ -394,8 +395,29 @@ test(
       const host = createHost();
       let native;
       try {
-        await host.install([...dependencies(signatures, signature), { artifact: bytes, requires }]);
+        const observed = [];
+        let reject = false;
+        const providers = dependencies(signatures, signature, (_environment, context, value) => {
+          if (reject) throw new TembraError(Errors.Released.Reference);
+          observed.push(context.deadline());
+          return value * 2;
+        });
+        await host.install([...providers, { artifact: bytes, requires }]);
         const reference = await host.get(`pipeline::${pipeline}`, "main");
+        const before = performance.now();
+        assert.equal(await reference.quadruple(1), 4);
+        const after = performance.now();
+        assert.equal(observed.length, 2);
+        assert.equal(observed[0], observed[1]);
+        assert.ok(observed[0] >= before + 30_000 && observed[0] <= after + 30_000);
+        observed.length = 0;
+        const earlier = performance.now() + 2_000;
+        await host.root(async (context) => {
+          const scoped = context.withDeadline(earlier).withDeadline(earlier + 100);
+          assert.equal(await reference.quadruple(1, scoped), 4);
+        });
+        assert.deepEqual(observed, [earlier, earlier]);
+        reject = true;
         native = [
           await refused(() => reference.quadruple(1)),
           await refused(() => reference.quadruple(1)),

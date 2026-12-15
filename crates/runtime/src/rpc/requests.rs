@@ -1,7 +1,13 @@
 //! Reserve connection claims in frame order, then use ordinary managed native admission.
 use super::*;
+use crate::host::{StreamOpening, monotonic_now};
 use crate::portable::{ByteStream, Payload};
 use resources::Profile;
+use std::time::{Duration, Instant};
+
+/// ECMA-262 defines `Number.MAX_SAFE_INTEGER` as 2⁵³ − 1. Limit wire milliseconds to the
+/// consecutive integers a JavaScript peer can represent without rounding.
+const MAX_TIMEOUT_MS: u64 = (1_u64 << f64::MANTISSA_DIGITS) - 1;
 
 /// Retire request IDs for the connection's lifetime. Releases can overtake queued IDs.
 #[derive(Default)]
@@ -41,6 +47,45 @@ pub(super) struct PreparedCall {
     arguments: Value,
     payload: Option<Payload>,
     stream: bool,
+    deadline: Option<Instant>,
+}
+
+/// Keep the first cause while a received request waits for dispatch.
+pub(super) struct RequestState {
+    deadline: Option<Instant>,
+    stopped: Option<Stopped>,
+}
+
+#[derive(Clone, Copy)]
+enum Stopped {
+    Cancelled,
+    Expired,
+}
+
+impl Stopped {
+    /// Encode the request's recorded interruption.
+    fn error(self) -> Error {
+        match self {
+            Self::Cancelled => Error::new(Code::Cancelled, "request", "request cancelled"),
+            Self::Expired => Error::new(Code::Expired, "deadline", "the call deadline elapsed"),
+        }
+    }
+}
+
+impl RequestState {
+    /// Find a recorded interruption or an elapsed wire deadline.
+    fn cause(&self) -> Option<Stopped> {
+        self.stopped.or_else(|| {
+            self.deadline
+                .filter(|&at| monotonic_now() >= at)
+                .map(|_| Stopped::Expired)
+        })
+    }
+
+    /// Record cancellation at receipt, preserving an earlier expiration.
+    pub(super) fn cancel(&mut self) {
+        self.stopped = Some(self.cause().unwrap_or(Stopped::Cancelled));
+    }
 }
 
 struct CallRegistration<'a> {
@@ -63,6 +108,33 @@ impl Drop for CallRegistration<'_> {
 }
 
 impl Inner {
+    /// Check the first interruption before entering a request or its root.
+    pub(super) fn check_request(&self, id: u64) -> Result<()> {
+        if self.closed.get() {
+            return Err(Error::new(Code::Cancelled, "request", "request cancelled"));
+        }
+        self.requests
+            .borrow()
+            .get(&id)
+            .and_then(RequestState::cause)
+            .map(Stopped::error)
+            .map_or(Ok(()), Err)
+    }
+
+    /// Track the request before buffered admission or task dispatch can suspend it.
+    pub(super) fn register_request(&self, id: u64, prepared: Option<&Result<PreparedCall>>) {
+        let deadline = prepared
+            .and_then(|call| call.as_ref().ok())
+            .and_then(|call| call.deadline);
+        self.requests.borrow_mut().insert(
+            id,
+            RequestState {
+                deadline,
+                stopped: None,
+            },
+        );
+    }
+
     /// Admit ordinary requests in receipt order when the carrier can begin a write.
     pub(super) fn admit_buffered(
         self: &Rc<Self>,
@@ -177,8 +249,19 @@ impl Inner {
             arguments: Option<Vec<Value>>,
             input: Option<String>,
             capabilities: Option<Capabilities>,
+            #[serde(rename = "timeoutMs")]
+            timeout_ms: Option<u64>,
         }
         let input: Call = serde_json::from_value(payload).map_err(invalid)?;
+        let deadline = input
+            .timeout_ms
+            .map(|ms| {
+                (ms <= MAX_TIMEOUT_MS)
+                    .then(|| monotonic_now().checked_add(Duration::from_millis(ms)))
+                    .flatten()
+                    .ok_or_else(|| invalid("invalid call timeout"))
+            })
+            .transpose()?;
         let target = {
             let claims = self.claims.borrow();
             let claim = claims
@@ -254,7 +337,7 @@ impl Inner {
         let payload = match input.capabilities {
             Some(capabilities) => Some(self.prepare_resources(
                 &target,
-                profile.as_ref().expect("checked profile"),
+                profile.as_ref().ok_or_else(resources::unsupported)?,
                 &input.method,
                 arguments.clone(),
                 capabilities,
@@ -269,6 +352,7 @@ impl Inner {
             arguments,
             payload,
             stream,
+            deadline,
         })
     }
 
@@ -276,40 +360,39 @@ impl Inner {
     pub(super) async fn call(self: &Rc<Self>, id: u64, prepared: PreparedCall) -> Result<Reply> {
         let state = self.clone();
         self.host
-            .root(&self.options.principal, move |ctx| {
+            .root(&self.options.principal, move |mut ctx| {
                 async move {
-                    if state.closed.get() || state.requests.borrow().get(&id) == Some(&true) {
-                        return Err(Error::new(Code::Cancelled, "request", "request cancelled"));
-                    }
+                    state.check_request(id)?;
+                    ctx.rpc_request = true;
                     state.calls.borrow_mut().insert(id, ctx.clone());
                     let _registration = CallRegistration { state: &state, id };
-                    match prepared.payload {
-                        Some(payload) if prepared.stream => {
-                            state
-                                .call_stream(
-                                    id,
-                                    prepared.reference,
-                                    prepared.profile.expect("checked profile"),
-                                    &prepared.method,
-                                    payload,
-                                    &ctx,
-                                )
-                                .await
+                    if prepared.stream {
+                        // Only stream requests need to retain the opening and transfer state.
+                        return Box::pin(state.call_stream(id, prepared, &ctx)).await;
+                    }
+                    let scoped;
+                    let opening = match prepared.deadline {
+                        Some(at) => {
+                            scoped = ctx.with_deadline(at)?;
+                            &scoped
                         }
+                        None => &ctx,
+                    };
+                    match prepared.payload {
                         Some(payload) => state
                             .call_resources(
                                 id,
                                 prepared.target,
-                                prepared.profile.expect("checked profile"),
+                                prepared.profile.ok_or_else(resources::unsupported)?,
                                 &prepared.method,
                                 payload,
-                                &ctx,
+                                opening,
                             )
                             .await
                             .map(Reply::Value),
                         None => prepared
                             .reference
-                            .rpc_call(&ctx, &prepared.method, prepared.arguments)
+                            .rpc_call(opening, &prepared.method, prepared.arguments)
                             .await
                             .map(Reply::Value),
                     }
@@ -325,12 +408,19 @@ impl Inner {
     async fn call_stream(
         &self,
         id: u64,
-        reference: Rc<Reference>,
-        profile: Profile,
-        method: &str,
-        payload: Payload,
+        prepared: PreparedCall,
         context: &Context,
     ) -> Result<Reply> {
+        let PreparedCall {
+            reference,
+            profile,
+            method,
+            payload,
+            deadline,
+            ..
+        } = prepared;
+        let profile = profile.ok_or_else(resources::unsupported)?;
+        let payload = payload.ok_or_else(resources::unsupported)?;
         let current = self
             .host
             .rpc_contract(&reference)?
@@ -340,37 +430,56 @@ impl Inner {
         }
         let credit = self.reserve_stream(id)?;
         let head = self.encode(&json!({"id": id, "ok": {"stream": id}}))?;
-        let (issued, receive) = reference
-            .issue_portable::<_, ByteStream>(context, method, payload)
-            .await?;
-        let stream = match receive.await {
+        // The producer and its opening descendants inherit the wire deadline until publication.
+        let phase = Rc::new(StreamOpening::new());
+        let mut opening = context.clone();
+        opening.opening = Some(phase.clone());
+        if let Some(at) = deadline {
+            opening = opening.with_callback_deadline(at)?;
+        }
+        let mut issued = None;
+        let stream = opening
+            .wait(async {
+                let (call, receive) = reference
+                    .issue_portable::<_, ByteStream>(&opening, &method, payload)
+                    .await?;
+                issued = Some(call);
+                receive.await
+            })
+            .await;
+        let stream = match stream {
             Ok(stream) => stream,
             Err(error) => {
-                issued.settled().await;
+                if let Some(issued) = issued {
+                    issued.cancel();
+                    issued.settled().await;
+                }
                 return Err(error);
             }
         };
-        if let Err(error) = context
-            .signal()
-            .check()
-            .and_then(|()| stream.start_remote())
-        {
-            drop(stream);
-            issued.settled().await;
-            return Err(error);
-        }
+        let Some(issued) = issued else {
+            return Err(Error::invalid("stream", "missing stream invocation"));
+        };
         let outcome = match self
-            .write(FrameKind::Ordinary, head, || {
-                // A stream occupies its own slot once the head enters the transport.
+            .write_until(FrameKind::Ordinary, head, Some(&opening), || {
+                // Change phase before delivery because the reader can grant credit reentrantly.
+                stream.start_remote()?;
+                phase.publish();
                 self.requests.borrow_mut().remove(&id);
                 credit.open.set(true);
+                Ok(())
             })
             .await
         {
             Ok(()) => self.transfer(id, stream, &credit, context).await,
             Err(error) => {
-                self.close(Some(error.clone()));
                 drop(stream);
+                issued.cancel();
+                if !credit.open.get() {
+                    issued.settled().await;
+                    return Err(error);
+                }
+                self.close(Some(error.clone()));
                 Err(error)
             }
         };
@@ -380,27 +489,4 @@ impl Inner {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn out_of_order_ids_compact_the_bounded_history() {
-        let mut ids = RequestIds::default();
-        let limit = RequestIds::MAX_RANGES as u64;
-        for id in (1..=limit).map(|id| id * 2) {
-            ids.insert(id).unwrap();
-        }
-        let next_sparse = (limit + 1) * 2;
-        let error = ids.insert(next_sparse).unwrap_err();
-        assert_eq!(
-            (error.code, error.reason.as_str()),
-            (Code::Exhausted, "request_ids")
-        );
-        for id in (1..=limit).map(|id| id * 2 - 1) {
-            ids.insert(id).unwrap();
-        }
-        assert_eq!(ids.0, BTreeMap::from([(1, limit * 2)]));
-        assert_eq!(ids.insert(limit).unwrap_err().code, Code::Invalid);
-        ids.insert(next_sparse).unwrap();
-    }
-}
+mod tests;

@@ -121,12 +121,14 @@ pub(crate) async fn destroy<T: Send + 'static>(
         let destroyed = store.run_concurrent(async move |accessor| {
             resource.resource_drop_concurrent(accessor).await
         });
-        crate::worker::within(
+        let deadline = crate::worker::callback_deadline(
             std::time::Duration::from_millis(engine.limits.timeout_ms),
-            destroyed,
+            None,
         )
-        .await
-        .ok_or_else(|| wasmtime::Error::msg("resource destructor timed out"))???;
+        .map_err(wasmtime::Error::new)?;
+        crate::worker::within(deadline, destroyed)
+            .await
+            .ok_or_else(|| wasmtime::Error::new(crate::worker::callback_expired()))???;
     }
     Ok(())
 }

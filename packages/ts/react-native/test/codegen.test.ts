@@ -15,7 +15,7 @@ interface Schema {
         methods: {
           name: string;
           typeAnnotation: {
-            params: { typeAnnotation: Annotation }[];
+            params: { optional: boolean; typeAnnotation: Annotation }[];
             returnTypeAnnotation: Annotation;
           };
         }[];
@@ -51,9 +51,14 @@ test("Codegen accepts the binary carrier with a synchronous buffer take", () => 
   };
   const strings = (count: number) => Array<string>(count).fill("StringTypeAnnotation");
   expect(signature("portBeginIngress")).toEqual({
-    parameters: [...strings(4), "ArrayBufferTypeAnnotation"],
+    parameters: [...strings(4), "ArrayBufferTypeAnnotation", ...strings(1)],
     result: "BooleanTypeAnnotation",
   });
+  for (const name of ["portBegin", "portBeginIngress"])
+    expect(methods.get(name)!.params.at(-1)).toMatchObject({
+      optional: true,
+      typeAnnotation: { type: "StringTypeAnnotation" },
+    });
   expect(signature("portSupplyRequest")).toEqual({
     parameters: [...strings(3), "ArrayBufferTypeAnnotation"],
     result: "BooleanTypeAnnotation",

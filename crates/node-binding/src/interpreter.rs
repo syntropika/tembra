@@ -73,6 +73,7 @@ type LogCallback = ThreadsafeFunction<String, (), String, Status, false, true>;
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 struct Configuration {
     limits: Limits,
+    http_idle_timeout_ms: Option<u64>,
     filesystem: BTreeMap<String, String>,
     network: Vec<String>,
 }
@@ -93,9 +94,15 @@ impl NodeInterpreter {
             Engine::new(configuration.limits)
                 .map_err(js_error)?
                 .on_log(move |record| {
-                    let packet = serde_json::to_string(record).expect("serializable log record");
-                    let _ = log.call(packet, ThreadsafeFunctionCallMode::NonBlocking);
+                    if let Ok(packet) = serde_json::to_string(record) {
+                        let _ = log.call(packet, ThreadsafeFunctionCallMode::NonBlocking);
+                    }
                 });
+        if let Some(milliseconds) = configuration.http_idle_timeout_ms {
+            engine = engine
+                .http_idle_timeout(std::time::Duration::from_millis(milliseconds))
+                .map_err(js_error)?;
+        }
         for (name, path) in configuration.filesystem {
             engine = engine.filesystem(name, path).map_err(js_error)?;
         }
@@ -209,35 +216,48 @@ impl NodeInterpreterPort {
         Ok(self.port()?.description().to_string())
     }
 
+    /// Sample the executor's monotonic clock without contacting the Store worker.
+    #[napi]
+    pub fn clock(&self) -> String {
+        tembra_executor_wasm::InterpreterPort::platform_clock()
+    }
+
     /// Execute a synchronous factory while the caller services only issued declaration operations.
     #[napi]
     pub fn declare(
         &self,
         packet: String,
         callback: Function<'_, String, String>,
+        deadline: Option<String>,
     ) -> napi::Result<String> {
         if self.active() {
             return Err(js_error("interpreter exchange is already active"));
         }
-        let packet = serde_json::from_str(&packet).map_err(js_error)?;
-        let result = self.port()?.declare(packet, |packet, asynchronous| {
-            if asynchronous {
-                return Err(tembra::Error::invalid(
-                    "factory",
-                    "factories must be synchronous",
-                ));
-            }
-            let answer = callback
-                .call(packet.to_owned())
-                .map_err(|error| tembra::Error::invalid("platform_callback", error.to_string()))?;
-            decode(&answer)
-        });
+        let result =
+            self.port()?
+                .declare_packet(packet, deadline.as_deref(), |packet, asynchronous| {
+                    if asynchronous {
+                        return Err(tembra::Error::invalid(
+                            "factory",
+                            "factories must be synchronous",
+                        ));
+                    }
+                    let answer = callback.call(packet.to_owned()).map_err(|error| {
+                        tembra::Error::invalid("platform_callback", error.to_string())
+                    })?;
+                    decode(&answer)
+                });
         Ok(envelope(result).to_string())
     }
 
     /// Dispatch callbacks without blocking Node's event loop or moving a local kernel to another thread.
     #[napi]
-    pub fn dispatch(&self, packet: String, callback: EventCallback) -> napi::Result<()> {
+    pub fn dispatch(
+        &self,
+        packet: String,
+        callback: EventCallback,
+        deadline: Option<String>,
+    ) -> napi::Result<()> {
         let port = self.port()?;
         if self.active() {
             return Err(js_error("interpreter exchange is already active"));
@@ -250,14 +270,14 @@ impl NodeInterpreterPort {
         let replies = self.replies.clone();
         let sequence = self.sequence.clone();
         let bridge = events::spawn(callback, receive, replies, sequence).map_err(js_error)?;
-        let (ticket, events) = match port.begin(packet) {
+        let (ticket, events) = match port.begin_packet(packet, false, deadline.as_deref()) {
             Ok(exchange) => exchange,
             // A refused entry, such as one into a quarantined revision, completes the exchange
             // with its code and reason; `finish` then joins the bridge that delivered it.
             Err(refused) => {
-                if let Err(unsent) = start.send(Err(refused)) {
+                if start.send(Err(refused.clone())).is_err() {
                     let _ = bridge.join();
-                    return Err(js_error(unsent.0.err().expect("the refusal")));
+                    return Err(js_error(refused));
                 }
                 *self.bridge.borrow_mut() = Some(bridge);
                 self.refused.set(true);
@@ -285,6 +305,7 @@ impl NodeInterpreterPort {
         packet: String,
         head: NodeIngressHead,
         callback: IngressCallback,
+        deadline: Option<String>,
     ) -> napi::Result<()> {
         let port = self.port()?;
         if self.active() {
@@ -300,18 +321,20 @@ impl NodeInterpreterPort {
             path_with_query: head.path_with_query,
             fields: ingress_fields(head.fields),
         };
-        let (ticket, events, carrier) = match port.begin_ingress(packet, head) {
-            Ok(exchange) => exchange,
-            // A refused entry completes the exchange with its code and reason, as in `dispatch`.
-            Err(refused) => {
-                let refusal = events::ingress_complete(Err::<String, _>(refused));
-                if callback.call(refusal, ThreadsafeFunctionCallMode::NonBlocking) != Status::Ok {
-                    return Err(js_error("the Node callback is closing"));
+        let (ticket, events, carrier) =
+            match port.begin_ingress_packet(packet, head, deadline.as_deref()) {
+                Ok(exchange) => exchange,
+                // A refused entry completes the exchange with its code and reason, as in `dispatch`.
+                Err(refused) => {
+                    let refusal = events::ingress_complete(Err::<String, _>(refused));
+                    if callback.call(refusal, ThreadsafeFunctionCallMode::NonBlocking) != Status::Ok
+                    {
+                        return Err(js_error("the Node callback is closing"));
+                    }
+                    self.refused.set(true);
+                    return Ok(());
                 }
-                self.refused.set(true);
-                return Ok(());
-            }
-        };
+            };
         let carrier = Arc::new(carrier);
         let bridge = events::spawn_ingress(
             callback,
@@ -431,7 +454,13 @@ pub(super) fn envelope<T: Serialize>(result: tembra::Result<T>) -> Value {
             message: error.message,
         }),
     };
-    serde_json::to_value(reply).expect("serializable platform reply")
+    serde_json::to_value(reply).unwrap_or_else(|error| {
+        serde_json::json!({"error": {
+            "code": "unavailable",
+            "reason": "platform_reply",
+            "message": error.to_string(),
+        }})
+    })
 }
 
 #[derive(Serialize, Deserialize)]

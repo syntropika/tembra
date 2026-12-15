@@ -10,6 +10,7 @@ function fixture(events: unknown[]) {
   let finished = false;
   let cancelled = false;
   const port: MobilePort = {
+    clock: () => "0",
     description: () => "{}",
     begin() {},
     receive: async () => JSON.stringify(events.shift()),
@@ -177,7 +178,7 @@ test("mobile cancellation reaches native standard calls during their active exch
     f.port.cancel = () => cancellations++;
     const result = f.driver.execute("{}", { ...f.scope, signal: controller.signal });
     if (!alreadyCancelled) controller.abort();
-    await result;
+    await expect(result).rejects.toMatchObject({ code: "cancelled", reason: "root" });
     expect(cancellations).toBe(1);
   }
 });

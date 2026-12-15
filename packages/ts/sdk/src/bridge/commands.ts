@@ -48,8 +48,10 @@ export const KernelOp = Object.freeze({
   CleanupRoot: "cleanup-root",
   RootPrincipal: "root-principal",
   EnterExecution: "enter-execution",
+  CheckFactoryReentry: "check-factory-reentry",
   CheckContext: "check-context",
   CheckRoot: "check-root",
+  CancelCall: "cancel-call",
   EndRoot: "end-root",
   EndRootBatch: "end-root-batch",
   CancelRoot: "cancel-root",
@@ -782,6 +784,13 @@ export interface EnterExecutionInput {
   context?: number | null | undefined;
 }
 
+/** Refuse a readiness wait that would enter a Store already on the call chain. */
+export interface CheckFactoryReentryInput {
+  root: number;
+  context?: number | null | undefined;
+  object: number;
+}
+
 /** Recheck a root and, when supplied, that an invocation belongs to it. */
 export interface CheckContextInput {
   root: number;
@@ -791,6 +800,11 @@ export interface CheckContextInput {
 /** Reject a cancelled or ended root. */
 export interface CheckRootInput {
   root: number;
+}
+
+/** Revoke one invocation and its descendants while physical ownership remains live. */
+export interface CancelCallInput {
+  call: number;
 }
 
 /** End a root. */
@@ -1066,8 +1080,10 @@ export interface KernelCommands {
   "cleanup-root": { input: CleanupRootInput; output: number };
   "root-principal": { input: RootPrincipalInput; output: string };
   "enter-execution": { input: EnterExecutionInput; output: number };
+  "check-factory-reentry": { input: CheckFactoryReentryInput; output: null };
   "check-context": { input: CheckContextInput; output: null };
   "check-root": { input: CheckRootInput; output: null };
+  "cancel-call": { input: CancelCallInput; output: null };
   "end-root": { input: EndRootInput; output: null };
   "end-root-batch": { input: EndRootBatchInput; output: CallSettlement };
   "cancel-root": { input: CancelRootInput; output: null };

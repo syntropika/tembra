@@ -8,11 +8,14 @@ import type {
 import { Code, Reason, Status } from "../bridge/identifiers.ts";
 import type { Acquisition, KernelOrb } from "../bridge/kernel.ts";
 import { KernelOp } from "../bridge/protocol.ts";
-import { refuse, TembraError } from "../error.ts";
+import { failure, refuse, TembraError } from "../error.ts";
 import { Errors } from "../errors.ts";
+import { waitWithin } from "./deadlines.ts";
 import { Context, context, isContext } from "./context.ts";
 import type { Address, OrbRecord, ObjectRecord, ReferenceRecord } from "./records.ts";
+import { bindReadiness, readyWithContext } from "./readiness.ts";
 import { deferred } from "./records.ts";
+import { combinedSignal } from "./signals.ts";
 import type { Session } from "./session.ts";
 
 const references = new WeakMap<object, { session: Session; record: ReferenceRecord }>();
@@ -59,13 +62,13 @@ export class References {
       const record = object;
       session.track(
         session.scopes.activate(record, acquired).then(activation.resolve, (error) => {
-          record.error = error;
+          record.error = failure(error);
           try {
             session.kernel.command(KernelOp.Fail, { object: record.id });
           } catch {
             // Concurrent shutdown can already have retired the reserved object.
           }
-          activation.reject(error);
+          activation.reject(record.error);
           session.lifecycle.flush();
         }),
       );
@@ -140,13 +143,13 @@ export class References {
       queueMicrotask(() => {
         session.track(
           session.scopes.activate(record, acquired).then(activation.resolve, (error) => {
-            record.error = error;
+            record.error = failure(error);
             try {
               session.kernel.command(KernelOp.Fail, { object: record.id });
             } catch {
               /* A concurrent close may already retire activation. */
             }
-            activation.reject(error);
+            activation.reject(record.error);
             session.lifecycle.flush();
           }),
         );
@@ -258,8 +261,34 @@ export class References {
       },
     }) as DynamicReference;
     references.set(proxy, { session: session, record });
+    bindReadiness(proxy, async (caller) => {
+      await this.waitForActivation(record, caller);
+      const status = session.kernel.command(KernelOp.Status, { reference: record.id });
+      if (status === Status.Released) throw new TembraError(Errors.Released.Reference);
+      if (status === Status.Gone) throw new TembraError(Errors.Gone.Reference);
+      if (status !== Status.Live) throw new TembraError(Errors.Unavailable.NotReady);
+    });
     finalizer?.register(proxy, { session: new WeakRef(session), id: record.id }, record);
     return proxy;
+  }
+
+  /** Wait for shared activation without taking ownership of the factory. */
+  async waitForActivation(
+    record: ReferenceRecord,
+    caller: Context,
+    ended?: AbortSignal,
+  ): Promise<void> {
+    const ctx = context(caller, this.session);
+    if (record.released) throw new TembraError(Errors.Released.Reference);
+    this.session.kernel.command(KernelOp.CheckFactoryReentry, {
+      object: record.object,
+      root: ctx.root,
+      context: ctx.frame || undefined,
+    });
+    const signal = ended ? combinedSignal(ctx.signal, ended) : ctx.signal;
+    await waitWithin(record.ready, signal, ctx.deadline());
+    ctx.check();
+    if (record.released) throw new TembraError(Errors.Released.Reference);
   }
 
   /** The canonical service name and effective options of an acquisition. */
@@ -357,12 +386,13 @@ export class References {
           () => {},
           () => {},
         );
-        if (ctx) await this.session.calls.observe(settled, ctx.signal);
+        if (ctx) await waitWithin(settled, ctx.signal, ctx.deadline());
         else await settled;
       }
     }
     try {
-      await reference.ready;
+      if (ctx) await readyWithContext(reference, ctx);
+      else await reference.ready;
       return reference;
     } catch (error) {
       reference.release();

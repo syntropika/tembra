@@ -889,19 +889,20 @@ fn the_terminal_timeout_fails_the_read_and_quarantines_the_revision() {
         let mode = fixture.mode();
         let published = match outcome {
             Err(error) => {
-                assert!(error.message.contains("wall time"), "{mode}: {error:?}");
+                assert_eq!(
+                    (error.code, error.reason.as_str()),
+                    (tembra::Code::Expired, "deadline"),
+                    "{mode}: {error:?}"
+                );
                 false
             }
             Ok(Err((prefix, error))) => {
                 // The deadline may precede the first write or follow its complete chunk.
                 assert!(matches!(prefix.len(), 0 | 1024), "{mode}");
                 assert!(exact(&prefix, 1 << 10), "{mode}");
-                // Dropping the Store can fail the pipe before publishing its wall-time cause.
-                assert!(
-                    error.message.contains("wall time")
-                        || error
-                            .message
-                            .contains("ended before its stream was delivered"),
+                assert_eq!(
+                    (error.code, error.reason.as_str()),
+                    (tembra::Code::Expired, "deadline"),
                     "{mode}: {error:?}"
                 );
                 true
@@ -919,7 +920,11 @@ fn the_terminal_timeout_fails_the_read_and_quarantines_the_revision() {
         let errors = fixture.host.errors();
         if published {
             assert_eq!(errors.len(), 1, "{mode}: {errors:?}");
-            assert_eq!(errors[0].message, refused.message, "{mode}: {errors:?}");
+            assert_eq!(
+                (errors[0].code, errors[0].reason.as_str()),
+                (tembra::Code::Expired, "deadline"),
+                "{mode}: {errors:?}"
+            );
         } else {
             assert!(
                 errors.is_empty(),

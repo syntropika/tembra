@@ -429,7 +429,7 @@ fn cancellation_and_disconnect_end_the_carrier_and_late_answers_own_nothing() {
                 .supply_request(IngressRequestChunk::Data(b"late".to_vec()))
                 .unwrap_or(false)
         );
-        completion.unwrap();
+        assert_eq!(completion.unwrap(), "null");
         exchange.ticket.take().unwrap().finish().unwrap();
         assert!(last_exit(&port).starts_with("request-ended"));
 

@@ -42,7 +42,7 @@ globalThis.__tembraOrb = {services:{checks:{
       return results.length;
     }
     if (mode === "wait") { await tembra.wait(10); return 1; }
-    if (mode === "long-wait") { await tembra.wait(80); return 1; }
+    if (mode === "factory-overlap") { console.log("factory-overlap"); return 1; }
     if (mode === "state-checks") {
       const before = environment.state.value;
       for (const invalid of [NaN,undefined,new Date(0),1001,-0]) {
@@ -71,13 +71,23 @@ globalThis.__tembraOrb = {services:{checks:{
 fn scope_cleanup_and_termination() {
     let component =
         std::fs::read(std::env::var_os("TEMBRA_WASM_ENGINE").expect("TEMBRA_WASM_ENGINE")).unwrap();
+    let (entered, running) = futures::channel::oneshot::channel();
+    let entered = std::sync::Mutex::new(Some(entered));
+    let (resume, wait) = std::sync::mpsc::channel();
+    let wait = std::sync::Mutex::new(wait);
     let engine = Engine::new(Limits {
         timeout_ms: 500,
         ..Limits::default()
     })
     .unwrap()
     .interpreter(&component)
-    .unwrap();
+    .unwrap()
+    .on_log(move |record| {
+        if record.message == "factory-overlap" {
+            entered.lock().unwrap().take().unwrap().send(()).unwrap();
+            let _ = wait.lock().unwrap().recv();
+        }
+    });
     let contract = Contract::from_source("safety.wit", WIT, None).unwrap();
     let mut pool = LocalPool::new();
     let host = Host::new(pool.spawner());
@@ -166,19 +176,22 @@ fn scope_cleanup_and_termination() {
     let creating_host = host.clone();
     pool.run_until(host.root("alice", move |context| {
         async move {
-            let running = calls.call::<_, Value>(&context, "run", json!(["long-wait"]));
+            let calling = calls.call::<_, Value>(&context, "run", json!(["factory-overlap"]));
             let creating = async move {
-                futures_timer::Delay::new(Duration::from_millis(10)).await;
+                running.await.unwrap();
                 let reference = creating_host.get(
                     "safe::example:safety/checks",
                     vec!["during-call".into()],
                     "alice",
                 )?;
-                reference.ready().await?;
+                let mut ready = std::pin::pin!(reference.ready());
+                assert!(futures::poll!(&mut ready).is_pending());
+                resume.send(()).unwrap();
+                ready.await?;
                 reference.release()?;
                 Ok::<(), tembra::Error>(())
             };
-            let (called, created) = futures::join!(running, creating);
+            let (called, created) = futures::join!(calling, creating);
             assert_eq!(called?, 1);
             created?;
             Ok(())
@@ -218,7 +231,15 @@ fn scope_cleanup_and_termination() {
                     .call::<_, Value>(&context, "run", json!([mode]))
                     .await
                     .unwrap_err();
-                assert!(error.to_string().contains("interpreter trap"));
+                if mode == "hang" {
+                    assert_eq!(
+                        (error.code, error.reason.as_str()),
+                        (tembra::core::Code::Expired, "deadline"),
+                        "{error}"
+                    );
+                } else {
+                    assert!(error.message.contains("interpreter trap"), "{error}");
+                }
                 let error = called
                     .call::<_, Value>(&context, "run", json!(["read"]))
                     .await
@@ -238,7 +259,7 @@ fn scope_cleanup_and_termination() {
 /// Creating a new object on a causally occupied interpreter fails without quarantining that VM.
 #[test]
 #[ignore = "requires TEMBRA_WASM_ENGINE"]
-fn causal_factory_wait_is_bounded_and_recoverable() {
+fn causal_factory_wait_is_refused_and_recoverable() {
     let component =
         std::fs::read(std::env::var_os("TEMBRA_WASM_ENGINE").expect("TEMBRA_WASM_ENGINE")).unwrap();
     let engine = Engine::new(Limits {
@@ -260,7 +281,6 @@ globalThis.__tembraOrb.services.checks.methods.run=(e,c,mode) => mode === "reent
     );
     let mut pool = LocalPool::new();
     let host = Host::new(pool.spawner());
-    let creating = host.clone();
     let bridge = tembra::Orb::new("bridge", 1).service(
         tembra::Service::new("bridge::example:safety/bridge", |_| Ok(()))
             .signature(
@@ -273,17 +293,14 @@ globalThis.__tembraOrb.services.checks.methods.run=(e,c,mode) => mode === "reent
                     .remove(0)
                     .signature,
             )
-            .method("bounce", move |_, _, _: Vec<Value>| {
-                let host = creating.clone();
-                async move {
-                    let next = host.get(
-                        "safe::example:safety/checks",
-                        vec!["reentrant".into()],
-                        "alice",
-                    )?;
-                    next.ready().await?;
-                    Ok(0_u32)
-                }
+            .method("bounce", move |_, context, _: Vec<Value>| async move {
+                let next = context.get(
+                    "safe::example:safety/checks",
+                    vec!["reentrant".into()],
+                    Default::default(),
+                )?;
+                next.ready_with_context(&context).await?;
+                Ok(0_u32)
             }),
     );
     host.install(vec![
@@ -308,7 +325,7 @@ globalThis.__tembraOrb.services.checks.methods.run=(e,c,mode) => mode === "reent
                 .call::<_, Value>(&context, "run", json!(["reentry"]))
                 .await
                 .unwrap_err();
-            assert!(error.to_string().contains("factory admission"), "{error}");
+            assert!(error.to_string().contains("causal reentry"), "{error}");
             assert_eq!(
                 called
                     .call::<_, Value>(&context, "run", json!(["read"]))
@@ -325,30 +342,20 @@ globalThis.__tembraOrb.services.checks.methods.run=(e,c,mode) => mode === "reent
     assert_eq!(engine.instances(), 0);
 }
 
-/// A source callback that answers only after its deadline fails with the wall time limit and
-/// quarantines its Orb, even when its Store's thread runs the timer late. The host's log sink
-/// holds that thread past the deadline on `late`; the guest answers as soon as the log returns.
+/// A callback whose deadline already elapsed must finish without waiting for guest entry.
 #[test]
 #[ignore = "requires TEMBRA_WASM_ENGINE"]
-fn an_answer_after_the_deadline_is_a_timeout() {
+fn an_expired_call_finishes_before_the_guest_enters() {
     let component =
         std::fs::read(std::env::var_os("TEMBRA_WASM_ENGINE").expect("TEMBRA_WASM_ENGINE")).unwrap();
-    let engine = Engine::new(Limits {
-        timeout_ms: 500,
-        ..Limits::default()
-    })
-    .unwrap()
-    .interpreter(&component)
-    .unwrap()
-    .on_log(|record| {
-        if record.message == "late" {
-            std::thread::sleep(Duration::from_millis(1_000));
-        }
-    });
+    let engine = Engine::new(Limits::default())
+        .unwrap()
+        .interpreter(&component)
+        .unwrap();
     let wit = "package example:late; interface answers { answer: func() -> u32; } world test { export answers; }";
     let contract = Contract::from_source("late.wit", wit, None).unwrap();
     let source = r#"globalThis.__tembraOrb = {services:{answers:{methods:{
-  answer() { console.log("late"); return 7; },
+  answer() { return 7; },
 }}}};"#;
     let mut pool = LocalPool::new();
     let host = Host::new(pool.spawner());
@@ -361,23 +368,33 @@ fn an_answer_after_the_deadline_is_a_timeout() {
             .unwrap(),
     ])
     .unwrap();
-    let late = Rc::new(
+    let reference = Rc::new(
         host.get("late::example:late/answers", vec!["main".into()], "alice")
             .unwrap(),
     );
-    pool.run_until(late.ready()).unwrap();
-    let answer = |pool: &mut LocalPool| {
-        let called = late.clone();
-        pool.run_until(host.root("alice", move |context| {
-            async move { called.call::<_, Value>(&context, "answer", json!([])).await }
-                .boxed_local()
-        }))
-    };
-    let error = answer(&mut pool).unwrap_err();
-    assert!(error.message.contains("wall time limit"), "{error}");
-    let refused = answer(&mut pool).unwrap_err();
-    assert_eq!(refused.reason, "wasm_executor_quarantined", "{refused}");
-    late.release().unwrap();
+    pool.run_until(reference.ready()).unwrap();
+    let called = reference.clone();
+    pool.run_until(host.root("alice", move |context| {
+        async move {
+            let expired = context.with_deadline(Instant::now())?;
+            let result = called.call::<_, Value>(&expired, "answer", json!([])).await;
+            let error = result.unwrap_err();
+            assert_eq!(
+                (error.code, error.reason.as_str()),
+                (tembra::core::Code::Expired, "deadline")
+            );
+            assert_eq!(
+                called
+                    .call::<_, Value>(&context, "answer", json!([]))
+                    .await?,
+                7
+            );
+            Ok(())
+        }
+        .boxed_local()
+    }))
+    .unwrap();
+    reference.release().unwrap();
     pool.run_until(host.close()).unwrap();
     assert_eq!(engine.instances(), 0);
 }

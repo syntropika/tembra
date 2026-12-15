@@ -33,7 +33,8 @@ function fixture(options: { ingress?: boolean } = {}) {
   const waiting: ((event: MobileIngressEvent) => void)[] = [];
   let failReceive: ((error: unknown) => void) | undefined;
   const carrier: MobileIngressCarrier = {
-    beginIngress(packet, head) {
+    beginIngress(packet, head, deadline) {
+      expect(deadline).toBeUndefined();
       journal.push(["begin", JSON.parse(packet), head]);
     },
     receiveIngress: () =>
@@ -55,6 +56,7 @@ function fixture(options: { ingress?: boolean } = {}) {
     },
   };
   const port: MobilePort = {
+    clock: () => "0",
     description: () => "{}",
     begin() {
       throw new Error("ordinary begin is not used for ingress");
@@ -315,9 +317,9 @@ test("signal cancellation reaches the native call; the body and trailers fail, t
     }),
   });
   const failure = await pending.catch((error) => error);
-  expect(String(failure)).toContain("callback cancelled");
+  expect(failure).toMatchObject({ code: "cancelled", reason: "root" });
   await expect(response.trailers).rejects.toBe(failure);
-  expect(String(await ended)).toContain("callback cancelled");
+  expect(await ended).toMatchObject({ code: "cancelled", reason: "root" });
   expect(f.kinds().at(-1)).toBe("finish");
   // A cancellation after completion never reaches the next exchange.
   controller.abort();
@@ -481,6 +483,25 @@ test("malformed refused bytes are a transport failure, never a guessed code", as
   f.emit({ kind: "complete", result: '{"ok":"null"}' });
   expect(String(await ended)).toContain("cannot have a head");
   await expect(response.trailers).rejects.toThrow("cannot have a head");
+});
+
+test("a typed carrier size refusal after the head fails the pending read and trailers", async () => {
+  const f = fixture();
+  const served = exchange();
+  const { ended } = serve(f, served);
+  f.emit({ kind: "head", status: 200, fields: [] });
+  const response = await served.head;
+  const code = { tag: "HTTP-response-body-size", val: 9_000_000n } as const;
+  const reader = response.body[Symbol.asyncIterator]();
+  const failure = reader.next().catch((error: unknown) => error);
+  await tick();
+  expect(f.kinds()).toContain("pull");
+  f.emit({ kind: "refused", code: codeBytes(code) });
+  f.emit({ kind: "complete", result: '{"ok":"null"}' });
+  expect(await failure).toMatchObject({ code });
+  await expect(response.trailers).rejects.toMatchObject({ code });
+  expect(await ended).toBe("resolved");
+  expect(f.kinds()).not.toContain("disconnect");
 });
 
 test("an application body that never settles cannot hold the call", async () => {

@@ -7,10 +7,11 @@
 //! speaks the same private host protocol (see `component::worker`).
 use crate::protocol::GuestCommand;
 use crate::{Engine, abi::Operation, failure};
-use async_channel::{Receiver, Sender};
+pub(crate) use events::{EventBudget, EventReceiver, EventSendError, EventSender};
 use futures::{FutureExt, StreamExt, stream::FuturesUnordered};
 use serde_json::Value;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -22,9 +23,18 @@ use tokio::sync::oneshot;
 
 pub(crate) mod arguments;
 pub(crate) mod diagnostics;
+mod events;
 
-/// Blocking threads of one Store's runtime, used by upstream WASI filesystem calls.
+/// Allow two upstream WASI filesystem operations to make progress independently per Store.
+/// This keeps a spare worker for a filesystem call while bounding thread use across revisions.
 const STORE_BLOCKING_THREADS: usize = 2;
+/// Retain the existing Wasmtime interval of 10,000 fuel per scheduler turn.
+/// At the default fuel limit this divides a full callback into 10,000 fuel intervals.
+/// Batching fuel gives timers and I/O a polling opportunity during guest computation.
+pub(crate) const STORE_FUEL_YIELD_INTERVAL: u64 = 10_000;
+
+#[cfg(test)]
+mod deadlines;
 mod runtime;
 mod standard;
 mod steps;
@@ -33,18 +43,112 @@ pub(crate) mod wasi;
 pub(crate) use runtime::check;
 pub(crate) use standard::{Pipe, PipeConsumer, StreamAdapter, adapter as stream_adapter};
 
-/// Await `work` for at most `timeout`; `None` is a timeout. A result after the deadline is a
-/// timeout too: a thread held past it, as a busy machine or a slow host callback holds it, runs
-/// the timer late, and `tokio::time::timeout` still returns a result that is ready by then.
-pub(crate) async fn within<F: std::future::Future>(
-    timeout: std::time::Duration,
-    work: F,
-) -> Option<F::Output> {
-    let started = tokio::time::Instant::now();
-    match tokio::time::timeout(timeout, work).await {
-        Ok(output) if started.elapsed() <= timeout => Some(output),
+/// Reject a result after the absolute deadline even if a busy worker ran the timer late.
+pub(crate) async fn within<F: Future>(deadline: Instant, work: F) -> Option<F::Output> {
+    let deadline = tokio::time::Instant::from_std(deadline);
+    if tokio::time::Instant::now() >= deadline {
+        return None;
+    }
+    match tokio::time::timeout_at(deadline, work).await {
+        Ok(output) if tokio::time::Instant::now() < deadline => Some(output),
         _ => None,
     }
+}
+
+/// Keep the opening deadline until the RPC carrier takes over a published producer.
+pub(crate) async fn within_callback<F: Future>(
+    deadline: Instant,
+    remote: Option<tokio::sync::watch::Receiver<bool>>,
+    work: F,
+) -> Option<F::Output> {
+    let Some(mut remote) = remote else {
+        return within(deadline, work).await;
+    };
+    let deadline = tokio::time::Instant::from_std(deadline);
+    if tokio::time::Instant::now() >= deadline && !*remote.borrow() {
+        return None;
+    }
+    let mut work = std::pin::pin!(work);
+    let outcome = tokio::select! {
+        biased;
+        true = async { remote.wait_for(|&held| held).await.is_ok() } => return Some(work.await),
+        outcome = tokio::time::timeout_at(deadline, work.as_mut()) => outcome,
+    };
+    // Publication can race the timer on the host thread while this worker polls the guest.
+    let streaming = *remote.borrow();
+    match outcome {
+        Ok(output) if streaming || tokio::time::Instant::now() < deadline => Some(output),
+        Err(_) if streaming => Some(work.await),
+        _ => None,
+    }
+}
+
+/// Apply the host's fallback only when a caller did not propagate a deadline.
+pub(crate) fn callback_deadline(timeout: Duration, propagated: Option<Instant>) -> Result<Instant> {
+    match propagated {
+        Some(at) => Ok(at),
+        None => Instant::now().checked_add(timeout).ok_or_else(|| {
+            tembra::Error::invalid(
+                tembra::core::Reason::Deadline,
+                "callback deadline exceeds the monotonic clock",
+            )
+        }),
+    }
+}
+
+/// Report expiration with a stable code across both execution modes.
+pub(crate) fn callback_expired() -> tembra::Error {
+    tembra::Error::new(
+        tembra::core::Code::Expired,
+        tembra::core::Reason::Deadline,
+        "callback timed out at its wall time limit",
+    )
+}
+
+/// Preserve the cancellation cause when the deadline elapsed after cancellation.
+fn callback_cause(
+    signal: Option<&tembra::Cancellation>,
+    deadline: Option<Instant>,
+) -> Option<tembra::Error> {
+    match signal {
+        Some(signal) => signal.check_deadline(deadline).err(),
+        None => deadline
+            .filter(|at| Instant::now() >= *at)
+            .map(|_| callback_expired()),
+    }
+}
+
+/// Report cancellation during callback admission.
+fn callback_cancelled() -> tembra::Error {
+    tembra::Error::new(
+        tembra::core::Code::Cancelled,
+        tembra::core::Reason::Context,
+        "the callback was cancelled",
+    )
+}
+
+/// Record the first reason before closing the command or event channel.
+pub(crate) fn quarantine(state: &Mutex<Option<String>>, cause: impl ToString) {
+    state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_or_insert_with(|| cause.to_string());
+}
+
+/// Report a quarantined Store with its retained reason, including after mutex poisoning.
+fn quarantine_error(state: &Mutex<Option<String>>) -> Option<tembra::Error> {
+    let (state, poisoned) = match state.lock() {
+        Ok(state) => (state, false),
+        Err(error) => (error.into_inner(), true),
+    };
+    let cause = state
+        .as_deref()
+        .or(poisoned.then_some("the quarantine lock was poisoned"))?;
+    Some(tembra::Error::new(
+        tembra::core::Code::Unavailable,
+        "wasm_executor_quarantined",
+        cause,
+    ))
 }
 
 /// Why a callback failed, as its worker reports it. Only the worker's own code builds a variant
@@ -61,6 +165,16 @@ pub(crate) enum Failed {
     Host { request: u64, text: String },
 }
 
+impl std::fmt::Display for Failed {
+    /// Format the cause for quarantine diagnostics.
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Text(text) | Self::Host { text, .. } => out.write_str(text),
+            Self::Coded(error) => error.fmt(out),
+        }
+    }
+}
+
 impl Failed {
     /// The failure of a value a lift refused: the refusal itself when its code is not the
     /// executor's own, such as a result's `invalid/result`.
@@ -69,14 +183,6 @@ impl Failed {
             Self::Coded(error)
         } else {
             Self::Text(error.to_string())
-        }
-    }
-
-    /// The text of this failure, for an embedding that carries text only.
-    pub(crate) fn text(self) -> String {
-        match self {
-            Self::Text(text) | Self::Host { text, .. } => text,
-            Self::Coded(error) => error.to_string(),
         }
     }
 
@@ -239,7 +345,8 @@ impl Release {
     }
 }
 
-/// Stream imports one callback may have outstanding (requested, or delivered and being read).
+/// Bound pending and delivered stream imports to 16 per callback, since each import can pin
+/// an upstream invocation and its buffers. This leaves room for fan-out within one callback.
 const STREAM_IMPORTS: usize = 16;
 
 /// One answer to a guest's host request.
@@ -268,11 +375,15 @@ impl From<Value> for Reply {
 pub(crate) struct Command {
     pub(crate) operation: Operation,
     pub(crate) packet: String,
-    pub(crate) events: Sender<Event>,
+    pub(crate) events: EventSender,
+    /// Absolute deadline of an admitted call. Queued cleanup starts its own budget on entry.
+    pub(crate) deadline: Option<Instant>,
     /// The typed request and head channel of an incoming HTTP call; never serialized.
     pub(crate) ingress: Option<crate::ingress::IngressCall>,
     /// The host-created end of a compiled call's byte-stream result; never serialized.
     pub(crate) stream: Option<StreamCall>,
+    /// Once the RPC carrier owns the producer, it also owns the wait for consumer credit.
+    pub(crate) remote_stream: Option<tokio::sync::watch::Receiver<bool>>,
     pub(crate) arguments: Option<arguments::Arguments>,
 }
 
@@ -300,23 +411,30 @@ pub(crate) struct StreamCall {
 }
 
 /// Terminal completions that must wait until the Store and its runtime have stopped.
-pub(crate) type Terminal = Vec<(Sender<Event>, String)>;
+pub(crate) type Terminal = Vec<(EventSender, Failed)>;
+
+/// Keep the Store's permit together with the caller's deadline through dispatch.
+pub(crate) struct Admitted {
+    _permit: tokio::sync::OwnedSemaphorePermit,
+    pub(crate) deadline: Instant,
+}
 
 struct Owner {
     commands: Option<mpsc::Sender<Command>>,
     thread: Option<thread::JoinHandle<()>>,
     busy: Cell<bool>,
     /// Cleanups queued during a callback stay with that driver's physical settlement.
-    cleanups: std::cell::RefCell<std::collections::VecDeque<Receiver<Event>>>,
+    cleanups: std::cell::RefCell<std::collections::VecDeque<EventReceiver>>,
+    event_budget: EventBudget,
     packet_bytes: usize,
-    admission: Arc<futures::lock::Mutex<()>>,
+    admission: Arc<tokio::sync::Semaphore>,
     remote_stream: tokio::sync::watch::Sender<bool>,
     poison: Arc<Mutex<Option<String>>>,
     /// Published only after Store, runtime and blocking work have physically exited.
     stopped: Arc<std::sync::atomic::AtomicBool>,
     heap_bytes: usize,
     diagnostics: diagnostics::Diagnostics,
-    admission_ms: u64,
+    callback_timeout: Duration,
     io: crate::io::SourceIo,
 }
 
@@ -329,14 +447,11 @@ impl Owner {
 
     /// Release buffered replies and refuse future calls; the first recorded reason wins.
     /// The abandoned callback's epoch ends first, so its pending standard work is revoked.
-    fn abandon(&self, events: &Receiver<Event>, reason: &str) {
+    fn abandon(&self, events: &EventReceiver, reason: &str) {
         self.io.scope().end_callback();
         close_replies(events);
         self.close_cleanups();
-        self.poison
-            .lock()
-            .expect("poison state")
-            .get_or_insert_with(|| reason.into());
+        quarantine(&self.poison, reason);
     }
 }
 
@@ -429,7 +544,7 @@ impl Session {
         };
         let worker_diagnostics = diagnostics.clone();
         let terminal_diagnostics = diagnostics.clone();
-        let admission_ms = engine.limits.timeout_ms / 2;
+        let callback_timeout = Duration::from_millis(engine.limits.timeout_ms);
         let poison = Arc::new(Mutex::new(None));
         let worker_poison = poison.clone();
         let instances = engine.active_instances.clone();
@@ -464,32 +579,23 @@ impl Session {
             thread: Some(thread),
             busy: Cell::new(false),
             cleanups: Default::default(),
+            event_budget: EventBudget::new(packet_bytes),
             packet_bytes,
-            admission: Arc::new(futures::lock::Mutex::new(())),
+            // One callback at a time owns this Store, including its physical cleanup.
+            admission: Arc::new(tokio::sync::Semaphore::new(1)),
             remote_stream: tokio::sync::watch::channel(false).0,
             poison,
             stopped,
             heap_bytes,
             diagnostics,
-            admission_ms,
+            callback_timeout,
             io,
         })))
     }
 
     /// Reserve the serialized interpreter before the host enters a synchronous factory.
-    pub(crate) async fn reserve_factory(&self) -> Result<futures::lock::OwnedMutexGuard<()>> {
-        let admission = std::pin::pin!(self.wait_admission());
-        let deadline = std::pin::pin!(futures_timer::Delay::new(std::time::Duration::from_millis(
-            self.0.admission_ms
-        )));
-        match futures::future::select(admission, deadline).await {
-            futures::future::Either::Left((permit, _)) => permit,
-            futures::future::Either::Right(_) => Err(tembra::Error::new(
-                tembra::core::Code::Unavailable,
-                "wasm_executor_admission",
-                "factory admission exceeded its wait limit; possible causal reentry",
-            )),
-        }
+    pub(crate) async fn reserve_factory(&self) -> Result<tokio::sync::OwnedSemaphorePermit> {
+        self.wait_admission().await
     }
 
     /// Let a portable stream opt in to remote backpressure without retaining the Store.
@@ -564,8 +670,17 @@ impl Session {
     /// queued cleanup channels, including their releases and physical terminal completion.
     /// A failure is reported, never passed off as a clean release.
     fn cleanup(&self, packet: GuestCommand<'_>, release: Option<&mut dyn FnMut(u32)>) {
-        let packet = serde_json::to_string(&packet).expect("serializable cleanup");
-        let poisoned = self.0.poison.lock().expect("poison state").is_some();
+        let packet = match serde_json::to_string(&packet) {
+            Ok(packet) => packet,
+            Err(error) => {
+                let _ = self.0.diagnostics.emit(
+                    crate::protocol::LogLevel::Error,
+                    format!("resource cleanup could not be encoded: {error}"),
+                );
+                return;
+            }
+        };
+        let poisoned = quarantine_error(&self.0.poison).is_some();
         if let Some(release) = release.filter(|_| !self.0.busy.get() && !poisoned) {
             let outcome = self.blocking(Operation::Start, packet, |packet, _| {
                 match crate::protocol::Request::decode(packet) {
@@ -577,18 +692,18 @@ impl Session {
                 }
             });
             if let Err(error) = outcome {
-                let cause = self.0.poison.lock().expect("poison state").clone();
+                let cause = quarantine_error(&self.0.poison);
                 let _ = self.0.diagnostics.emit(
                     crate::protocol::LogLevel::Error,
                     match cause {
-                        Some(cause) => format!("revision quarantined: {cause}"),
+                        Some(cause) => format!("revision quarantined: {}", cause.message),
                         None => format!("resource cleanup failed: {error}"),
                     },
                 );
             }
             return;
         }
-        let (events, receive) = async_channel::bounded(1);
+        let (events, receive) = self.0.event_budget.channel();
         if self.0.busy.get() && !poisoned {
             self.0.cleanups.borrow_mut().push_back(receive);
         } else {
@@ -598,8 +713,10 @@ impl Session {
             operation: Operation::Start,
             packet,
             events,
+            deadline: None,
             ingress: None,
             stream: None,
+            remote_stream: None,
             arguments: None,
         };
         if let Some(sender) = &self.0.commands {
@@ -608,8 +725,9 @@ impl Session {
     }
 
     /// Submit one callback, refusing reentry before it could deadlock on this Store.
-    pub(crate) fn begin(&self, operation: Operation, packet: String) -> Result<Receiver<Event>> {
-        self.begin_with(operation, packet, Carrier::None)
+    #[cfg(test)]
+    pub(crate) fn begin(&self, operation: Operation, packet: String) -> Result<EventReceiver> {
+        self.begin_with(operation, packet, Carrier::None, None)
     }
 
     /// Submit an incoming HTTP callback for a platform port. The typed request travels beside
@@ -618,26 +736,35 @@ impl Session {
         &self,
         packet: String,
         head: crate::ingress::IngressRequestHead,
-    ) -> Result<(Receiver<Event>, crate::ingress::IngressPort)> {
-        let (sender, events) = async_channel::bounded(128);
+        deadline: Option<Instant>,
+    ) -> Result<(EventReceiver, crate::ingress::IngressPort)> {
+        let (sender, events) = self.0.event_budget.channel();
         let (call, port) = crate::ingress::begin_carrier(head, sender.clone())?;
         let receive = self.submit(
             Operation::Start,
             packet,
             Carrier::Ingress(Box::new(call)),
+            deadline,
             (sender, events),
         )?;
         Ok((receive, port))
     }
 
     /// Submit one callback with its typed carrier, if any.
-    fn begin_with(
+    pub(crate) fn begin_with(
         &self,
         operation: Operation,
         packet: String,
         carrier: Carrier,
-    ) -> Result<Receiver<Event>> {
-        self.submit(operation, packet, carrier, async_channel::bounded(128))
+        deadline: Option<Instant>,
+    ) -> Result<EventReceiver> {
+        self.submit(
+            operation,
+            packet,
+            carrier,
+            deadline,
+            self.0.event_budget.channel(),
+        )
     }
 
     /// Queue one callback on its own event channel, refusing reentry before it could deadlock.
@@ -646,17 +773,18 @@ impl Session {
         operation: Operation,
         packet: String,
         carrier: Carrier,
-        (send, receive): (Sender<Event>, Receiver<Event>),
-    ) -> Result<Receiver<Event>> {
-        if let Some(poison) = self.0.poison.lock().expect("poison state").as_ref() {
-            return Err(tembra::Error::new(
-                tembra::core::Code::Unavailable,
-                "wasm_executor_quarantined",
-                poison,
-            ));
+        deadline: Option<Instant>,
+        (send, receive): (EventSender, EventReceiver),
+    ) -> Result<EventReceiver> {
+        if let Some(error) = quarantine_error(&self.0.poison) {
+            return Err(error);
         }
         if packet.len() > self.0.packet_bytes {
             return Err(failure("interpreter packet exceeds its configured limit"));
+        }
+        let deadline = callback_deadline(self.0.callback_timeout, deadline)?;
+        if deadline <= Instant::now() {
+            return Err(callback_expired());
         }
         if self.0.busy.replace(true) {
             return Err(failure(
@@ -673,19 +801,22 @@ impl Session {
             operation,
             packet,
             events: send,
+            deadline: Some(deadline),
             ingress,
+            remote_stream: stream.as_ref().map(|_| self.0.remote_stream.subscribe()),
             stream,
             arguments,
         };
         // Transport streams opened by this callback belong to its epoch until it completes.
-        self.0.io.scope().begin_callback();
+        self.0
+            .io
+            .scope()
+            .begin_callback(deadline, command.remote_stream.clone());
         if self
             .0
             .commands
             .as_ref()
-            .expect("live owner")
-            .send(command)
-            .is_err()
+            .is_none_or(|sender| sender.send(command).is_err())
         {
             self.0.io.scope().end_callback();
             self.0.busy.set(false);
@@ -700,7 +831,7 @@ impl Session {
     }
 
     /// Close buffered reply senders and refuse future calls when a platform driver is abandoned.
-    pub(crate) fn abandon_exchange(&self, events: &Receiver<Event>) {
+    pub(crate) fn abandon_exchange(&self, events: &EventReceiver) {
         self.0.abandon(
             events,
             "platform callback driver ended before physical settlement",
@@ -712,9 +843,21 @@ impl Session {
         &self,
         operation: Operation,
         packet: String,
+        host: impl FnMut(&str, bool) -> Result<Value>,
+    ) -> Result<Value> {
+        self.blocking_with_deadline(operation, packet, None, host)
+    }
+
+    /// Drive a synchronous callback with the platform caller's optional deadline.
+    pub(crate) fn blocking_with_deadline(
+        &self,
+        operation: Operation,
+        packet: String,
+        deadline: Option<Instant>,
         mut host: impl FnMut(&str, bool) -> Result<Value>,
     ) -> Result<Value> {
-        let events = self.begin(operation, packet)?;
+        let events = self.begin_with(operation, packet, Carrier::None, deadline)?;
+        let deadline = self.0.io.scope().deadline();
         let mut guard = Busy {
             owner: &self.0,
             events: &events,
@@ -724,7 +867,12 @@ impl Session {
         // unchanged keeps its code, as a native declaration does, such as `invalid/state_version`.
         let mut refused = Refused::default();
         loop {
-            match events.recv_blocking().map_err(failure)? {
+            let event = events.recv_blocking().map_err(|error| {
+                callback_cause(None, deadline)
+                    .or_else(|| quarantine_error(&self.0.poison))
+                    .unwrap_or_else(|| failure(error))
+            })?;
+            match event {
                 // Carrier events exist only on platform ingress exchanges.
                 Event::Ingress(_) => {}
                 Event::Done(result) => {
@@ -773,44 +921,70 @@ impl Session {
     pub(crate) async fn admit(
         &self,
         cancellation: Option<&tembra::Cancellation>,
-    ) -> Result<futures::lock::OwnedMutexGuard<()>> {
-        let admission = std::pin::pin!(self.wait_admission());
-        let Some(cancellation) = cancellation else {
-            return admission.await;
-        };
-        let cancelled = std::pin::pin!(cancellation.cancelled());
-        match futures::future::select(admission, cancelled).await {
-            futures::future::Either::Left((permit, _)) => permit,
-            // Dropping the lock future leaves the queue; no Store or callback was claimed.
-            futures::future::Either::Right(_) => {
-                cancellation.check()?;
-                Err(failure("cancellation completed without a request"))
+        deadline: Option<Instant>,
+    ) -> Result<Admitted> {
+        let cancelled = async {
+            match cancellation {
+                Some(signal) => signal.cancelled().await,
+                None => std::future::pending().await,
             }
+        };
+        let expired = async {
+            match deadline {
+                Some(at) => {
+                    futures_timer::Delay::new(at.saturating_duration_since(Instant::now())).await
+                }
+                None => std::future::pending().await,
+            }
+        };
+        let mut cancelled = std::pin::pin!(cancelled.fuse());
+        let mut expired = std::pin::pin!(expired.fuse());
+        let mut admission = std::pin::pin!(self.wait_admission().fuse());
+        // Dropping the permit request leaves the queue without claiming the Store.
+        let permit = futures::select_biased! {
+            () = cancelled => {
+                return Err(callback_cause(cancellation, deadline)
+                    .unwrap_or_else(callback_cancelled));
+            },
+            () = expired => return Err(callback_expired()),
+            permit = admission => permit?,
+        };
+        if let Some(error) = callback_cause(cancellation, deadline) {
+            return Err(error);
         }
+        Ok(Admitted {
+            _permit: permit,
+            deadline: callback_deadline(self.0.callback_timeout, deadline)?,
+        })
     }
 
     /// Wait for the existing Store permit or refuse once a remote stream holds it.
-    async fn wait_admission(&self) -> Result<futures::lock::OwnedMutexGuard<()>> {
+    async fn wait_admission(&self) -> Result<tokio::sync::OwnedSemaphorePermit> {
         let mut state = self.0.remote_stream.subscribe();
         let remote_stream = std::pin::pin!(state.wait_for(|&held| held));
-        match futures::future::select(remote_stream, self.0.admission.clone().lock_owned()).await {
+        match futures::future::select(
+            remote_stream,
+            Box::pin(self.0.admission.clone().acquire_owned()),
+        )
+        .await
+        {
             futures::future::Either::Left(_) => Err(tembra::Error::new(
                 tembra::core::Code::Unavailable,
                 "wasm_executor_busy",
                 "the revision is producing a remote byte stream",
             )),
-            futures::future::Either::Right((permit, _)) => Ok(permit),
+            futures::future::Either::Right((permit, _)) => permit.map_err(failure),
         }
     }
 
     /// Keep the callback physically owned until guest completion and requested host work settle.
-    /// The admission permit keeps this Store serialized until the callback is physically settled.
+    /// Keep the admission permit across waits because the callback and its queued cleanups still use this Store.
     ///
     /// An incoming HTTP call carries its typed payload here; it publishes its response head on
     /// its own channel and completes like any callback, only after physical settlement.
     pub(crate) async fn dispatch(
         &self,
-        _admission: futures::lock::OwnedMutexGuard<()>,
+        admission: Admitted,
         operation: Operation,
         cancellation: Option<&tembra::Cancellation>,
         packet: impl serde::Serialize,
@@ -821,6 +995,7 @@ impl Session {
             operation,
             serde_json::to_string(&packet).map_err(failure)?,
             carrier,
+            Some(admission.deadline),
         )?;
         let mut guard = Busy {
             owner: &self.0,
@@ -836,7 +1011,8 @@ impl Session {
         let refused = RefCell::new(Refused::default());
         let release = Release::default();
         let mut pending = FuturesUnordered::new();
-        let mut revoked = false;
+        let mut cause = None;
+        let deadline = || (!*self.0.remote_stream.borrow()).then_some(admission.deadline);
         loop {
             let next = async {
                 loop {
@@ -851,14 +1027,14 @@ impl Session {
                     }
                 }
             };
-            let event = if let Some(cancellation) = cancellation.filter(|_| !revoked) {
+            let event = if let Some(cancellation) = cancellation.filter(|_| cause.is_none()) {
                 let next = std::pin::pin!(next);
                 let cancelled = std::pin::pin!(cancellation.cancelled());
-                match futures::future::select(next, cancelled).await {
-                    futures::future::Either::Left((event, _)) => event,
-                    futures::future::Either::Right(_) => {
+                match futures::future::select(cancelled, next).await {
+                    futures::future::Either::Right((event, _)) => event,
+                    futures::future::Either::Left(_) => {
                         self.0.io.scope().end_callback();
-                        revoked = true;
+                        cause = callback_cause(Some(cancellation), deadline());
                         release.release();
                         continue;
                     }
@@ -867,35 +1043,40 @@ impl Session {
                 next.await
             };
             let event = event.map_err(|error| {
-                // The revision stopped before this callback completed; report why it stopped.
-                match self.0.poison.lock().expect("poison state").as_ref() {
-                    Some(cause) => tembra::Error::new(
-                        tembra::core::Code::Unavailable,
-                        "wasm_executor_quarantined",
-                        cause,
-                    ),
-                    None => failure(error),
-                }
+                cause
+                    .clone()
+                    .or_else(|| callback_cause(cancellation, deadline()))
+                    .or_else(|| quarantine_error(&self.0.poison))
+                    .unwrap_or_else(|| failure(error))
             });
             match event? {
                 // The native facade reads its response through the call's `Exchange`; carrier
                 // events exist only on platform ingress exchanges.
                 Event::Ingress(_) => {}
                 Event::Done(result) => {
+                    let interruption = if result.is_err() {
+                        cause.or_else(|| callback_cause(cancellation, deadline()))
+                    } else {
+                        None
+                    };
                     // End this callback's epoch before waiting, so abandoned requests settle now;
                     // their completion is still awaited. A stopped Store only signals them.
                     self.0.io.scope().end_callback();
-                    if self.0.poison.lock().expect("poison state").is_some() {
+                    if quarantine_error(&self.0.poison).is_some() {
                         release.release();
                     }
                     while pending.next().await.is_some() {}
                     let cleanup = self.finish_cleanups(&host).await;
                     guard.completed = true;
-                    cleanup?;
+                    if let Some(error) = interruption {
+                        return Err(error);
+                    }
                     if let Some(error) = refused.borrow_mut().answer(&result) {
                         return Err(error);
                     }
-                    return decode(result);
+                    let value = decode(result)?;
+                    cleanup?;
+                    return Ok(value);
                 }
                 Event::Host {
                     id,
@@ -999,7 +1180,7 @@ impl Session {
                     }
                     Ok(Event::Done(result)) => {
                         if let Err(error) = result {
-                            failed.get_or_insert_with(|| failure(error.text()));
+                            failed.get_or_insert_with(|| error.error());
                         }
                         break;
                     }
@@ -1014,7 +1195,9 @@ impl Session {
                     }
                     Ok(Event::Ingress(_)) => {}
                     Err(error) => {
-                        failed.get_or_insert_with(|| failure(error));
+                        failed.get_or_insert_with(|| {
+                            quarantine_error(&self.0.poison).unwrap_or_else(|| failure(error))
+                        });
                         break;
                     }
                 }
@@ -1124,7 +1307,7 @@ impl Drop for StreamSlot<'_> {
 
 struct Busy<'a> {
     owner: &'a Owner,
-    events: &'a Receiver<Event>,
+    events: &'a EventReceiver,
     completed: bool,
 }
 impl Drop for Busy<'_> {
@@ -1155,17 +1338,13 @@ fn publish_after_shutdown(
     drop(runtime);
     drop(count);
     if let Some((_, error)) = terminal.first() {
-        poison
-            .lock()
-            .expect("poison state")
-            .get_or_insert_with(|| error.clone());
+        quarantine(poison, error);
     }
     for (events, error) in terminal {
         // A command nobody awaits, such as a resource destruction or an environment release,
         // has no caller to receive its failure; report it rather than letting it pass silently.
-        if events
-            .send_blocking(Event::Done(Err(error.clone().into())))
-            .is_err()
+        if let Err(EventSendError::Closed(Event::Done(Err(error)))) =
+            events.send_blocking(Event::Done(Err(error)))
         {
             let _ = diagnostics.emit(
                 crate::protocol::LogLevel::Error,
@@ -1194,7 +1373,7 @@ fn decode(result: std::result::Result<String, Failed>) -> Result<Value> {
 }
 
 /// Close an event stream and drop its buffered reply senders so no request outlives its driver.
-pub(crate) fn close_replies(events: &Receiver<Event>) {
+pub(crate) fn close_replies(events: &EventReceiver) {
     events.close();
     while let Ok(event) = events.try_recv() {
         drop(event);
@@ -1300,7 +1479,7 @@ mod tests {
     fn quarantine_waits_for_blocking_runtime_work() {
         let (started, ready) = mpsc::channel();
         let (release, blocked) = mpsc::channel();
-        let (events, receive) = async_channel::bounded(1);
+        let (events, receive) = EventBudget::new(crate::Limits::default().packet_bytes).channel();
         let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_stopped = stopped.clone();
         let thread = thread::spawn(move || {
@@ -1394,7 +1573,7 @@ mod tests {
         );
         // A busy callback owns queued cleanup receivers too. Abandonment must close them
         // before joining the worker, or their buffered synchronous replies can strand it.
-        let (queued, cleanup) = async_channel::bounded(1);
+        let (queued, cleanup) = EventBudget::new(crate::Limits::default().packet_bytes).channel();
         let (reply, mut answer) = oneshot::channel();
         queued
             .try_send(Event::Host {
@@ -1458,7 +1637,10 @@ mod tests {
                     allowed: Default::default(),
                     scope: {
                         let scope = crate::io::CallbackScope::default();
-                        scope.begin_callback();
+                        scope.begin_callback(
+                            Instant::now() + Duration::from_millis(engine.limits.timeout_ms),
+                            None,
+                        );
                         scope
                     },
                     grants: Default::default(),
@@ -1504,7 +1686,7 @@ mod tests {
                     resolve: false,
                     wasi: wasmtime_wasi::WasiCtxBuilder::new(),
                     allowed: Default::default(),
-                    scope: { let scope = crate::io::CallbackScope::default(); scope.begin_callback(); scope },
+                    scope: { let scope = crate::io::CallbackScope::default(); scope.begin_callback(Instant::now() + Duration::from_millis(engine.limits.timeout_ms), None); scope },
                     grants: Default::default(),
                 },
                 Default::default()

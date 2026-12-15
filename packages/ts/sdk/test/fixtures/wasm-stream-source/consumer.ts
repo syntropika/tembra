@@ -40,6 +40,16 @@ export default orb({
           }
           return { bytes: BigInt(bytes), checksum: BigInt(checksum) };
         },
+        forwardAfterCredit(environment: Environment, context: Context) {
+          return writeChunks(
+            (async function* () {
+              const chunk = new Uint8Array(16_384);
+              for (let index = 0; index < 16; index++) yield chunk;
+              const dependency = await environment.frames.frames(1, 1, context);
+              yield* readChunks(dependency);
+            })(),
+          );
+        },
         async forward(environment: Environment, context: Context, count: number, size: number) {
           return writeChunks(readChunks(await environment.frames.frames(count, size, context)));
         },

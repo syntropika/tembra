@@ -30,6 +30,7 @@
  * call completes without a terminal frame (cancellation, trap, timeout): the latter is a failure,
  * never a truncated end.
  */
+import { interruption } from "../runtime/deadlines.ts";
 import { refusal, reply } from "./codec.ts";
 import { failure as fault } from "../error.ts";
 import { decodeAsyncHostRequest, decodeHostRequest } from "./host-protocol.ts";
@@ -57,7 +58,7 @@ export type CarrierEvent =
   | { kind: "trailers"; fields: readonly HttpField[] }
   | { kind: "end" }
   | { kind: "error"; message: string }
-  /** The handler returned its `error-code` (standard binary codec bytes); never with a head. */
+  /** Terminal WIT HTTP error encoded as standard binary codec bytes. */
   | { kind: "refused"; code: Uint8Array };
 
 /** The answer to one `request-pull`: a chunk, the end with its trailers, or an error. */
@@ -214,7 +215,10 @@ export class NativeIngress {
   begun(): void {
     const signal = this.scope.signal;
     if (!signal) return;
-    const cancel = () => this.#cancel();
+    const cancel = () => {
+      this.scope.cancel();
+      this.#cancel();
+    };
     this.#detach = () => signal.removeEventListener("abort", cancel);
     if (signal.aborted) cancel();
     else signal.addEventListener("abort", cancel, { once: true });
@@ -249,11 +253,19 @@ export class NativeIngress {
           this.#endDelivery(failure);
           return;
         }
-        case "refused":
-          // Recorded now, reported by the exchange only after the call settled. Malformed
-          // bytes are a transport failure; nothing is guessed from completion text.
-          if (this.#headed) throw new Error("a refused exchange cannot have a head");
-          return this.exchange.refuse(refusedCode(event.code));
+        case "refused": {
+          const code = refusedCode(event.code);
+          if (this.#headed) {
+            if (
+              code.tag === "HTTP-response-body-size" ||
+              code.tag === "HTTP-response-trailer-section-size"
+            )
+              return this.#endDelivery(new HttpHandlerError(code));
+            throw new Error("a refused exchange cannot have a head");
+          }
+          // Before a head, report the refusal to the caller once the exchange has settled.
+          return this.exchange.refuse(code);
+        }
         case "complete":
           // Backstop: an unexpected failure fails this call instead of escaping unobserved.
           return void this.#complete(event.result).catch((error) => this.#settle.reject(error));
@@ -532,7 +544,8 @@ export class NativeIngress {
     // A refusal's completion repeats it untyped; the typed `refused` event already reached the
     // exchange, whose head reports it. The call itself reports its own completion, so a trap,
     // deadline or cancellation stays the call's failure.
-    const outcome = error !== undefined ? fault(error) : undefined;
+    const cause = interruption(this.scope.signal, this.scope.deadline);
+    const outcome = cause ?? (error !== undefined ? fault(error) : undefined);
     // A host-driven end (cancellation, trap, timeout) completes without a terminal frame.
     this.#endDelivery(outcome ?? new Error("the HTTP handler callback ended"));
     this.#closeRequest();
@@ -543,6 +556,7 @@ export class NativeIngress {
     } catch (finishing) {
       this.#failure ??= finishing;
     }
+    if (cause !== undefined) return this.#settle.reject(cause);
     if (this.#failure !== undefined) return this.#settle.reject(this.#failure);
     if (outcome !== undefined) return this.#settle.reject(outcome);
     this.#settle.resolve();

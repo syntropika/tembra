@@ -70,6 +70,7 @@ fn ready_replies_survive_saturation_and_cancel_reaches_a_running_call() {
             async move {
                 observed.borrow_mut().push(index);
                 if index == 3 {
+                    assert!(ctx.deadline()?.is_some());
                     ctx.signal().cancelled().await;
                     noticed.set(true);
                     ctx.check()?;
@@ -100,9 +101,19 @@ fn ready_replies_survive_saturation_and_cancel_reaches_a_running_call() {
     get(&connection, 1, "held");
     pool.run_until_stalled();
     let reference = carrier.read()["ok"]["reference"].as_u64().unwrap();
-    for index in 1..=3 {
+    for index in [1, 2] {
         call(&connection, index + 1, reference, "run", json!([index]));
     }
+    // Allow ample time for the test to deliver cancellation through the reserved lane.
+    connection
+        .receive(
+            &serde_json::to_vec(&json!({
+                "op":"call", "id":4,
+                "payload":{"reference":reference,"method":"run","arguments":[3],"timeoutMs":60_000}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
     pool.run_until_stalled();
     assert_eq!(*calls.borrow(), [1, 2, 3]);
     release.send(()).unwrap();
@@ -110,7 +121,16 @@ fn ready_replies_survive_saturation_and_cancel_reaches_a_running_call() {
     assert_eq!(carrier.ready_replies.get(), 3);
     assert!(carrier.ordinary.borrow().is_some());
 
-    call(&connection, 5, reference, "run", json!([4]));
+    // Zero remaining time refuses this call before provider entry when admission resumes.
+    connection
+        .receive(
+            &serde_json::to_vec(&json!({
+                "op":"call", "id":5,
+                "payload":{"reference":reference,"method":"run","arguments":[4],"timeoutMs":0}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
     let cancel =
         serde_json::to_vec(&json!({"op":"cancel","payload":{"id":4,"padding":"x".repeat(8192)}}))
             .unwrap();
@@ -132,8 +152,12 @@ fn ready_replies_survive_saturation_and_cancel_reaches_a_running_call() {
     assert_eq!(replies[&2]["ok"], 1);
     assert_eq!(replies[&3]["ok"], 2);
     assert_eq!(replies[&4]["error"]["code"], "cancelled");
-    assert_eq!(replies[&5]["ok"], 4);
-    assert_eq!(*calls.borrow(), [1, 2, 3, 4]);
+    assert_eq!(replies[&5]["error"]["code"], "expired");
+    assert_eq!(replies[&5]["error"]["reason"], "deadline");
+    assert_eq!(*calls.borrow(), [1, 2, 3]);
+    call(&connection, 6, reference, "run", json!([4]));
+    pool.run_until_stalled();
+    assert_eq!(carrier.read()["ok"], 4);
     assert!(!connection.is_closed());
     connection.close();
     pool.run_until(host.close()).unwrap();

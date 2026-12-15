@@ -12,10 +12,17 @@ function bridge(events: { metadata: unknown; bytes?: Uint8Array }[]) {
     createArtifact: () => "artifact",
     openPort: async () => "port",
     portLogs: () => "[]",
-    portBeginIngress(_h: string, _p: string, packet: string, head: string, fields: ArrayBuffer) {
+    portBeginIngress(
+      _h: string,
+      _p: string,
+      packet: string,
+      head: string,
+      fields: ArrayBuffer,
+      deadline?: string,
+    ) {
       calls.push({
         method: "begin",
-        metadata: { packet, head: JSON.parse(head) },
+        metadata: { packet, head: JSON.parse(head), deadline },
         bytes: [...new Uint8Array(fields)],
       });
       return true;
@@ -58,18 +65,29 @@ const field = (name: string, ...value: number[]) => ({ name, value: Uint8Array.f
 test("begins with field names in metadata and raw ordered values in one buffer", async () => {
   const { native, calls } = bridge([]);
   const port = await open(native);
-  port.ingress!.beginIngress('{"kind":"ingress"}', {
-    method: "PATCH",
-    scheme: "https",
-    authority: "app.example.test",
-    pathWithQuery: "/echo",
-    fields: [field("x-raw", 0x80, 0xff), field("x-dup", 1), field("x-dup", 2, 3), field("x-empty")],
-  });
+  const packet = '{ "kind": "ingress" }';
+  port.ingress!.beginIngress(
+    packet,
+    {
+      method: "PATCH",
+      scheme: "https",
+      authority: "app.example.test",
+      pathWithQuery: "/echo",
+      fields: [
+        field("x-raw", 0x80, 0xff),
+        field("x-dup", 1),
+        field("x-dup", 2, 3),
+        field("x-empty"),
+      ],
+    },
+    "123456",
+  );
   expect(calls).toEqual([
     {
       method: "begin",
       metadata: {
-        packet: '{"kind":"ingress"}',
+        packet,
+        deadline: "123456",
         head: {
           method: "PATCH",
           scheme: "https",

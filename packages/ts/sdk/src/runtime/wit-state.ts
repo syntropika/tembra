@@ -2,6 +2,7 @@ import { TembraError } from "../error.ts";
 import { Errors } from "../errors.ts";
 import type { DynamicReference, ReferenceBase } from "../authoring/types.ts";
 import type { Readable } from "../state.ts";
+import { bindReadiness, readyWithContext } from "./readiness.ts";
 import type { WitDecoder } from "./wit-values.ts";
 
 /** Expose only state declared in the client's checked WIT contract. */
@@ -20,6 +21,7 @@ export function witReference(reference: DynamicReference, decode?: WitDecoder): 
     /** Read explicitly exposed local resources through the original reference. */
     opaque: (name) => reference.opaque(name),
   };
+  bindReadiness(base, (context) => readyWithContext(reference, context));
   if (!decode) return base;
 
   let state: Readable<unknown> | undefined;

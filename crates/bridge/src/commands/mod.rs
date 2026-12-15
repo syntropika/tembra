@@ -341,12 +341,18 @@ commands! {
     EnterExecution = "enter-execution" { call: Handle, context: Option<Handle> } -> Ident => |k, i| {
         k.host.enter_execution(i.call.0, frame(i.context)).map(Ident)
     };
+    /// Refuse a readiness wait that would enter a Store already on the call chain.
+    CheckFactoryReentry = "check-factory-reentry" { root: Handle, context: Option<Handle>, object: Handle } -> () => |k, i| {
+        k.host.check_factory_reentry(i.root.0, frame(i.context), i.object.0)
+    };
     /// Recheck a root and, when supplied, that an invocation belongs to it.
     CheckContext = "check-context" { root: Handle, call: Option<Handle> } -> () => |k, i| {
         context::check(k, i.root, i.call)
     };
     /// Reject a cancelled or ended root.
     CheckRoot = "check-root" { root: Handle } -> () => |k, i| k.host.check_root(i.root.0);
+    /// Revoke one invocation and its descendants while physical ownership remains live.
+    CancelCall = "cancel-call" { call: Handle } -> () => |k, i| k.host.cancel_call(i.call.0).map(|_| ());
     /// End a root.
     EndRoot = "end-root" { root: Handle } -> () => |k, i| k.host.end_root(i.root.0);
     /// End logical root admission and return all resulting cleanup metadata in one exchange.

@@ -21,7 +21,7 @@ pub(crate) mod resources;
 mod streams;
 mod transport;
 pub use client::{Client, ClientOptions, RemoteByteStream};
-use requests::{PreparedCall, RequestIds};
+use requests::{PreparedCall, RequestIds, RequestState};
 use resources::{Capabilities, Target};
 use transport::Output;
 pub use transport::{FrameKind, classify_request};
@@ -114,7 +114,7 @@ struct Inner {
     next: Cell<u64>,
     claims: RefCell<BTreeMap<u64, Claim>>,
     request_ids: RefCell<RequestIds>,
-    requests: RefCell<BTreeMap<u64, bool>>,
+    requests: RefCell<BTreeMap<u64, RequestState>>,
     admission_tail: RefCell<Option<Shared<oneshot::Receiver<()>>>>,
     releases: Cell<usize>,
     calls: RefCell<BTreeMap<u64, Context>>,
@@ -293,14 +293,14 @@ impl Connection {
                 inner.accept(id);
                 return Ok(());
             }
-            inner.abandon(id);
-            if let Some(cancelled) = inner.requests.borrow_mut().get_mut(&id) {
-                *cancelled = true;
+            if let Some(request) = inner.requests.borrow_mut().get_mut(&id) {
+                request.cancel();
             }
             let context = inner.calls.borrow().get(&id).cloned();
             if let Some(context) = context {
                 let _ = context.cancel();
             }
+            inner.abandon(id);
             return Ok(());
         }
         let id = request.id.expect("validated request ID");
@@ -318,8 +318,8 @@ impl Connection {
             if inner.requests.borrow().len() >= inner.options.max_pending {
                 return Err(pending_error());
             }
-            inner.requests.borrow_mut().insert(id, false);
             let prepared = inner.prepare_request(&mut request);
+            inner.register_request(id, prepared.as_ref());
             return inner.admit_buffered(id, request, prepared);
         }
         // Reserve receivers and revoke moves in frame order, before any executor can reorder work.
@@ -328,7 +328,7 @@ impl Connection {
             let reply = inner.encode_reply(id, Err(pending_error()))?;
             return (inner.output.send)(FrameKind::Ordinary, reply);
         }
-        inner.requests.borrow_mut().insert(id, false);
+        inner.register_request(id, prepared.as_ref());
         inner.spawn_request(id, request, prepared)
     }
 
@@ -528,9 +528,7 @@ impl Inner {
         payload: Value,
         prepared: Option<Result<PreparedCall>>,
     ) -> Result<Reply> {
-        if self.closed.get() || self.requests.borrow().get(&id) == Some(&true) {
-            return Err(Error::new(Code::Cancelled, "request", "request cancelled"));
-        }
+        self.check_request(id)?;
         match op {
             Op::Describe => Ok(Reply::Value(self.describe())),
             Op::Get => self.get(id, payload).await.map(Reply::Value),
@@ -572,13 +570,7 @@ impl Inner {
             &self.options.principal,
         )?);
         reference.ready().await?;
-        if self.closed.get() || self.requests.borrow().get(&id) == Some(&true) {
-            return Err(Error::new(
-                Code::Cancelled,
-                "request",
-                "acquisition cancelled",
-            ));
-        }
+        self.check_request(id)?;
         self.check_references()?;
         let methods = reference.rpc_methods()?;
         let next = self.next_reference()?;

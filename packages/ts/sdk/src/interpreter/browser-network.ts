@@ -1,3 +1,4 @@
+import { DEFAULT_HTTP_IDLE_TIMEOUT_MS } from "../runtime/deadlines.ts";
 import type { Grants } from "../authoring/types.ts";
 import type { HttpProvider } from "./http-provider.ts";
 import { type Address, isImplicit, key, parseSocketAddress } from "./socket-addresses.ts";
@@ -110,6 +111,7 @@ export class BrowserNetwork implements HttpClient {
   constructor(
     readonly grants: Grants,
     readonly providers: BrowserNetworkProviders,
+    readonly idleTimeoutMs = DEFAULT_HTTP_IDLE_TIMEOUT_MS,
   ) {
     for (const grant of grants.http ?? []) {
       if (!grant.provider.trim() || !grant.origins.length)

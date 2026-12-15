@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { EventEmitter, once } from "node:events";
 import { readFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { bundleOrbPackage, createHost, loadOrbPackage } from "../dist/node.js";
 import { packOrbFixture as pack } from "../../../../scripts/fixtures/orb-package.ts";
+import { KernelOp } from "../src/bridge/commands.ts";
 import { missing } from "./skip-reason.mjs";
 
 const identity = {
@@ -131,18 +133,40 @@ function sourcePackage(wit, version, name = "relay", bundle) {
   );
 }
 
-test(
-  "Node loads a Rust component and reloads a TS Orb from ZIPs, releasing the previous revision",
-  { skip: missing("TEMBRA_WASM_PROVIDER") || missing("TEMBRA_WASM_ENGINE"), timeout: 60000 },
-  async () => {
+/** Reload a real package while its old revision still has an active caller. */
+function verifyReload(closeAt) {
+  return async (testContext) => {
     const testRoot = await mkdtemp(
       path.join(process.env.TEMBRA_TEST_ARTIFACTS ?? tmpdir(), "tembra-orb-package-"),
     );
     const closed = [];
+    const events = new EventEmitter();
+    let retiredResource;
+    let closing;
     const engine = await readFile(process.env.TEMBRA_WASM_ENGINE);
     const host = createHost({
-      isolated: { engine, onLog: (record) => closed.push(record.message) },
+      isolated: {
+        engine,
+        onLog(record) {
+          closed.push(record.message);
+          if (record.message === "close:1") {
+            if (closeAt === "log") {
+              closing = host.close();
+              void closing.catch(() => {});
+            }
+            events.emit("retired-log");
+          }
+        },
+      },
     });
+    const kernel = host.session.kernel;
+    const command = kernel.command;
+    kernel.command = function (op, payload) {
+      const result = command.call(this, op, payload);
+      if (op === KernelOp.ResourceClosed && payload.resource === retiredResource)
+        events.emit("retired-settlement");
+      return result;
+    };
     const [wit, component] = await Promise.all([
       readFile(providerWit),
       readFile(process.env.TEMBRA_WASM_PROVIDER),
@@ -155,7 +179,10 @@ test(
       entry: "plugin.wasm",
     };
     const provider = pack(
-      { ...arithmetic, wit: { entry: "contract.wit", world: "arithmetic-provider" } },
+      {
+        ...arithmetic,
+        wit: { entry: "contract.wit", world: "arithmetic-provider" },
+      },
       [
         ["plugin.wasm", component],
         ["contract.wit", wit],
@@ -163,7 +190,10 @@ test(
     );
     const providerPath = path.join(testRoot, "arithmetic.orb");
     const requires = {
-      "example:integrated/arithmetic@1.0.0": { orb: "arithmetic", apiVersion: 1 },
+      "example:integrated/arithmetic@1.0.0": {
+        orb: "arithmetic",
+        apiVersion: 1,
+      },
     };
     const sourcePath = path.join(testRoot, "relay.orb");
     const entered = Promise.withResolvers();
@@ -202,6 +232,11 @@ test(
       await host.load(sourcePath, { requires });
       const reference = await host.get("relay::test:packages/relay@1.0.0", "main");
       assert.equal(await reference.read(20), 41);
+      const old = [...host.session.resources.records.values()].find(
+        (resource) => resource.name === "value" && resource.options.version === 1,
+      );
+      assert.ok(old, "the current revision owns the resource that will retire");
+      retiredResource = old.id;
 
       previous = host.root(async (context) => {
         assert.equal(await reference.read(20, context), 41);
@@ -220,22 +255,37 @@ test(
       await host.reload([await loadOrbPackage(sourcePath, { requires })]);
       assert.equal(await reference.read(20), 42);
       assert.deepEqual(closed, []);
+      const retired = Promise.all([
+        once(events, "retired-log", { signal: testContext.signal }),
+        once(events, "retired-settlement", { signal: testContext.signal }),
+      ]);
+      void retired.catch(() => {});
       resume.resolve();
       assert.equal(await previous, 41);
-      for (let tries = 0; closed.length === 0 && tries < 200; tries++)
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      assert.deepEqual(closed, ["close:1"]);
-      reference.release();
+      await retired;
+      if (closeAt === "settlement") {
+        assert.deepEqual(closed, ["close:1"]);
+        reference.release();
+      } else {
+        assert.ok(closing);
+      }
     } finally {
       resume.resolve();
       await previous?.catch(() => undefined);
       try {
-        await host.close();
+        await (closing ?? host.close());
       } finally {
         await rm(testRoot, { recursive: true, force: true });
       }
     }
     assert.deepEqual(closed, ["close:1", "close:2"]);
     assert.equal(host.diagnostics().resources, 0);
-  },
-);
+  };
+}
+
+for (const closeAt of ["settlement", "log"])
+  test(
+    `Node reloads a TS Orb from ZIPs and closes after retired cleanup ${closeAt}`,
+    { skip: missing("TEMBRA_WASM_PROVIDER") || missing("TEMBRA_WASM_ENGINE"), timeout: 60000 },
+    verifyReload(closeAt),
+  );

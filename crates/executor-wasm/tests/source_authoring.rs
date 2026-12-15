@@ -1,8 +1,13 @@
 //! A real TypeScript build, including WIT types and the SDK chunk helper, consumed by Rust.
 use futures::{FutureExt, StreamExt, executor::LocalPool};
 use serde::Deserialize;
-use std::{path::PathBuf, rc::Rc};
-use tembra::{Host, portable::ByteStream};
+use serde_json::json;
+use std::{path::PathBuf, rc::Rc, time::Duration};
+use tembra::{
+    Host,
+    portable::ByteStream,
+    rpc::{Client, ClientOptions, Options, serve},
+};
 use tembra_executor_wasm::{Engine, Install, Limits};
 
 #[test]
@@ -173,6 +178,8 @@ fn authored_typescript_consumes_and_forwards_another_orbs_stream() {
             }))
             .unwrap();
         assert_eq!(count, 512 << 10);
+        forward_after_opening_deadline(&mut pool, &host);
+
         reference.release().unwrap();
         pool.run_until(host.close()).unwrap();
         let diagnostics = host.kernel().diagnostics();
@@ -183,4 +190,71 @@ fn authored_typescript_consumes_and_forwards_another_orbs_stream() {
         assert_eq!(engine.resources(), 0);
         assert!(host.errors().is_empty());
     }
+}
+
+/// A source producer blocked on credit calls another isolated Orb after the RPC opening expires.
+fn forward_after_opening_deadline(pool: &mut LocalPool, host: &Host) {
+    let (to_client, from_server) = futures::channel::mpsc::unbounded::<Vec<u8>>();
+    let server = Rc::new(serve(
+        host.clone(),
+        Options::new("reader".into(), |_, _| true),
+        move |frame| {
+            to_client
+                .unbounded_send(frame)
+                .map_err(|error| tembra::Error::invalid("transport", error.to_string()))
+        },
+    ));
+    let peer = server.clone();
+    let client =
+        Rc::new(Client::new(ClientOptions::default(), move |frame| peer.receive(&frame)).unwrap());
+    client.start().unwrap();
+    let reader = client.clone();
+    use futures::task::LocalSpawnExt;
+    pool.spawner()
+        .spawn_local(async move {
+            let mut from_server = from_server;
+            while let Some(frame) = from_server.next().await {
+                if reader.receive(&frame).is_err() {
+                    break;
+                }
+            }
+        })
+        .unwrap();
+    pool.run_until(async {
+        let reference = client
+            .request(
+                "get",
+                json!({
+                    "service": "typed-stream-consumer::tembra-test:typed-stream/relay",
+                    "key": ["main"],
+                    "resources": 1,
+                }),
+            )
+            .await
+            .unwrap();
+        let budget = Duration::from_secs(1);
+        let mut stream = client
+            .call_stream(json!({
+                "reference": reference["reference"],
+                "method": "forward-after-credit",
+                "input": "[]",
+                "capabilities": {"signature": reference["signature"]},
+                "timeoutMs": budget.as_millis(),
+            }))
+            .await
+            .unwrap();
+        // Keep credit at zero until after the opening deadline. The prefix exceeds the pipe,
+        // so the producer cannot reach the dependency until the remote reader starts pulling.
+        futures_timer::Delay::new(budget).await;
+        let mut received = 0;
+        while let Some(next) = stream.next().await {
+            for byte in next.unwrap() {
+                assert_eq!(byte, if received == 16 * 16_384 { 23 } else { 0 });
+                received += 1;
+            }
+        }
+        assert_eq!(received, 16 * 16_384 + 1);
+    });
+    client.close();
+    server.close();
 }

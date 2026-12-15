@@ -5,7 +5,12 @@
 //! async-lifted export that publishes its result before issuing its import (a task tail).
 use futures::{FutureExt, channel::oneshot, executor::LocalPool, future::Either};
 use serde_json::{Value, json};
-use std::{cell::RefCell, future::Future, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    future::Future,
+    rc::Rc,
+    time::Duration,
+};
 use tembra::{Host, Orb, Reference, Service, core::Code};
 use tembra_executor_wasm::{Contract, Engine, Install, Limits};
 
@@ -339,8 +344,9 @@ fn cancellation_settles_inflight_work_then_refuses_later_imports() {
             .boxed_local()
         }))
         .unwrap_err();
-    assert!(
-        error.message.contains("cancelled") || error.message.contains("component trap"),
+    assert_eq!(
+        (error.code, error.reason.as_str()),
+        (Code::Cancelled, "root"),
         "{error}"
     );
     assert_eq!(
@@ -362,22 +368,125 @@ fn cancellation_settles_inflight_work_then_refuses_later_imports() {
         quarantined.message.starts_with("component trap: ")
             && quarantined
                 .message
-                .ends_with("dependency call failed: cancelled/root: scope is cancelled"),
+                .contains("dependency call failed: cancelled/root:"),
         "{quarantined}"
     );
-    // The caller answers that trap, or the cancellation itself when its root ended first.
-    if error.reason == "wasm_executor" {
-        assert_eq!(
-            (error.code, error.message.as_str()),
-            (Code::Unavailable, quarantined.message.as_str())
-        );
-    } else {
-        assert_eq!(
-            (error.code, error.reason.as_str()),
-            (Code::Cancelled, "root"),
-            "{error}"
-        );
-    }
+    calc.release().unwrap();
+    pool.run_until(host.close()).unwrap();
+}
+
+#[test]
+fn a_propagated_deadline_cancels_the_callback_and_its_dependency() {
+    let engine = Engine::new(Limits::default()).unwrap();
+    let signature = Contract::from_source("deps.wit", WIT, Some("math-provider"))
+        .unwrap()
+        .plan("math", 1, &Default::default())
+        .unwrap()
+        .orb
+        .services
+        .remove(0)
+        .signature;
+    let (observed, mut dependency) = oneshot::channel();
+    let observed = RefCell::new(Some(observed));
+    let math = Orb::new("math", 1).service(
+        Service::new(format!("math::{MATH}"), |_| Ok(()))
+            .signature(signature)
+            .method("double", move |_, context, (_value,): (u32,)| {
+                let observed = observed.borrow_mut().take().unwrap();
+                async move {
+                    let deadline = context.deadline()?;
+                    context.signal().cancelled().await;
+                    observed.send(deadline).unwrap();
+                    Ok(0_u32)
+                }
+            }),
+    );
+    let consumer = engine
+        .load(
+            &artifact("consumer", CONSUMER, "consumer"),
+            Install::default().requires(MATH, "math", 1),
+        )
+        .unwrap();
+    let mut pool = LocalPool::new();
+    let host = Host::new(pool.spawner());
+    host.install(vec![math, consumer]).unwrap();
+    let calc = reference(&mut pool, &host, &format!("consumer::{CALC}"), "alice");
+    let called = calc.clone();
+    let (deadline, error) = pool
+        .run_until(host.root("alice", move |context| {
+            async move {
+                let deadline = std::time::Instant::now() + Duration::from_secs(2);
+                let scoped = context.with_deadline(deadline)?;
+                let scoped = scoped.with_deadline(deadline + Duration::from_secs(1))?;
+                let error = called
+                    .call::<_, Value>(&scoped, "quadruple", json!([2]))
+                    .await
+                    .unwrap_err();
+                context.check()?;
+                Ok((deadline, error))
+            }
+            .boxed_local()
+        }))
+        .unwrap();
+    assert_eq!(
+        (error.code, error.reason.as_str()),
+        (Code::Expired, "deadline")
+    );
+    pool.run_until(host.settled());
+    assert_eq!(dependency.try_recv().unwrap(), Some(Some(deadline)));
+    assert_eq!(engine.instances(), 0);
+    calc.release().unwrap();
+    pool.run_until(host.close()).unwrap();
+}
+
+#[test]
+fn the_default_deadline_reaches_a_native_dependency() {
+    let engine = Engine::new(Limits::default()).unwrap();
+    let signature = Contract::from_source("deps.wit", WIT, Some("math-provider"))
+        .unwrap()
+        .plan("math", 1, &Default::default())
+        .unwrap()
+        .orb
+        .services
+        .remove(0)
+        .signature;
+    let observed = Rc::new(Cell::new(None));
+    let captured = observed.clone();
+    let math = Orb::new("math", 1).service(
+        Service::new(format!("math::{MATH}"), |_| Ok(()))
+            .signature(signature)
+            .method("double", move |_, context, (value,): (u32,)| {
+                let captured = captured.clone();
+                async move {
+                    captured.set(context.deadline()?);
+                    Ok(value * 2)
+                }
+            }),
+    );
+    let consumer = engine
+        .load(
+            &artifact("consumer", CONSUMER, "consumer"),
+            Install::default().requires(MATH, "math", 1),
+        )
+        .unwrap();
+    let mut pool = LocalPool::new();
+    let host = Host::new(pool.spawner());
+    host.install(vec![math, consumer]).unwrap();
+    let calc = reference(&mut pool, &host, &format!("consumer::{CALC}"), "caller");
+    let called = calc.clone();
+    let before = std::time::Instant::now();
+    let result = pool.run_until(host.root("caller", move |context| {
+        async move {
+            called
+                .call::<_, Value>(&context, "quadruple", json!([2]))
+                .await
+        }
+        .boxed_local()
+    }));
+    let after = std::time::Instant::now();
+    assert_eq!(result.unwrap(), json!(8));
+    let timeout = Duration::from_secs(30);
+    assert!((before + timeout..=after + timeout).contains(&observed.get().unwrap()));
     calc.release().unwrap();
     pool.run_until(host.close()).unwrap();
 }

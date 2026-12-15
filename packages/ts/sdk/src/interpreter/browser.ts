@@ -1,3 +1,5 @@
+import { checkHttpIdleTimeout } from "../runtime/deadlines.ts";
+import { DEFAULT_CALLBACK_TIMEOUT_MS } from "../runtime/deadlines.ts";
 import type { OrbDefinition, OrbArtifact, LoadOptions } from "../authoring/types.ts";
 import { BrowserPort } from "./browser-port.ts";
 import { checkInterpreter, CoreGuest } from "./core.ts";
@@ -25,6 +27,8 @@ export interface BrowserInterpreterOptions {
       filesystem?: Readonly<Record<string, FilesystemProvider>>;
       stdio?: StdioProvider;
     };
+  /** Maximum idle time while awaiting HTTP response data, in milliseconds. */
+  httpIdleTimeoutMs?: number;
   limits?: {
     /**
      * Guest linear memory of one instance in bytes. A compiled component spends whole 64 KiB
@@ -84,6 +88,7 @@ export class BrowserExecution {
     readonly options: BrowserInterpreterOptions,
     readonly contracts: ContractModule,
   ) {
+    checkHttpIdleTimeout(options.httpIdleTimeoutMs);
     this.#components = preparedRegistry(options.components);
   }
 
@@ -195,10 +200,13 @@ export class BrowserExecution {
         `${kernel[0]}: the kernel serves tembra:guest to compiled components only; a source Orb reaches its state, resources and context through its bundle`,
       );
     const options = { ...identity, grants: installation.grants };
+    const timeout = this.options.limits?.timeoutMs ?? DEFAULT_CALLBACK_TIMEOUT_MS;
+    if (!Number.isSafeInteger(timeout) || timeout <= 0)
+      throw new TypeError("limits.timeoutMs must be a positive safe integer");
     let capabilities: BrowserCapabilities | undefined;
     let stdio: StdioStreams | undefined;
     const port = new BrowserPort(
-      this.options.limits?.timeoutMs ?? 10000,
+      timeout,
       async () => {
         const cleanup: Promise<unknown>[] = [Promise.resolve().then(() => capabilities?.dispose())];
         // Until construction succeeds, this scope owns providers returned by the factory.
@@ -238,6 +246,7 @@ export class BrowserExecution {
       capabilities = await BrowserCapabilities.open(
         options.grants ?? {},
         this.options.providers ?? {},
+        this.options.httpIdleTimeoutMs,
       );
       const description = query<
         Parameters<typeof exportedFunctions>[0] & {
@@ -307,10 +316,7 @@ export class BrowserExecution {
           },
         }),
       );
-      return new Revision(port, contract, this.options.limits?.timeoutMs ?? 10000).definition(
-        options,
-        prepared,
-      );
+      return new Revision(port, contract, timeout).definition(options, prepared);
     } catch (error) {
       try {
         await port.close();

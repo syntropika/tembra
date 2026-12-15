@@ -224,6 +224,7 @@ export async function verifyCompiledHttpDuplex(
   let settle!: (value: readonly HttpField[]) => void;
   const trailers = new Promise<readonly HttpField[]>((resolve) => (settle = resolve));
   const provider: HttpProvider = {
+    reportsRequestSent: true,
     async send(request) {
       seen = request;
       equal(pulls, 0, "no upload read-ahead before provider demand");
@@ -252,6 +253,7 @@ export async function verifyCompiledHttpDuplex(
         { highWaterMark: 0 },
       );
       headPublished = true;
+      request.sent();
       return {
         status: 207,
         fields: [
@@ -277,7 +279,6 @@ export async function verifyCompiledHttpDuplex(
             ["content-length", encode(String(total))],
           ],
           trailers: [["x-end", encode("done")]],
-          connect: (1n << 53n) + 1n,
           firstByte: (1n << 64n) - 2n,
           betweenBytes: (1n << 64n) - 1n,
         }),
@@ -315,7 +316,7 @@ export async function verifyCompiledHttpDuplex(
     equal(seen!.method, "CUSTOM", "extension method preserved");
     equal(
       seen!.timeouts,
-      { connect: (1n << 53n) + 1n, firstByte: (1n << 64n) - 2n, betweenBytes: (1n << 64n) - 1n },
+      { firstByte: (1n << 64n) - 2n, betweenBytes: (1n << 64n) - 1n },
       "provider receives exact nanosecond durations",
     );
     equal(seen!.signal.aborted, false, "complete response does not abort provider");
@@ -329,8 +330,12 @@ export async function verifyCompiledHttpFailures(
 ): Promise<void> {
   let calls = 0;
   let cancelled = 0;
+  const emptyChunks = 10_000;
+  let emptyReads = 0;
   const provider: HttpProvider = {
+    reportsRequestSent: true,
     async send(request) {
+      request.sent();
       calls++;
       if (request.pathWithQuery === "/dns")
         throw new HttpProviderError({ tag: "DNS-error", val: { rcode: "NXDOMAIN", infoCode: 7 } });
@@ -348,6 +353,9 @@ export async function verifyCompiledHttpFailures(
           fields: [],
           body: new ReadableStream<Uint8Array>(
             {
+              start(controller) {
+                controller.enqueue(encode("first"));
+              },
               pull: () => new Promise(() => {}),
               cancel() {
                 cancelled++;
@@ -362,6 +370,28 @@ export async function verifyCompiledHttpFailures(
         return response("abc", [["content-length", encode("2")]]);
       if (request.pathWithQuery === "/missing")
         return { status: 200, fields: [["content-length", encode("1")]], body: null };
+      if (request.pathWithQuery === "/first-body")
+        return { status: 200, fields: [], body: new ReadableStream<Uint8Array>({}) };
+      if (request.pathWithQuery === "/many-empty")
+        return {
+          status: 200,
+          fields: [],
+          body: new ReadableStream<Uint8Array>(
+            {
+              start(controller) {
+                controller.enqueue(encode("first"));
+              },
+              pull(controller) {
+                if (emptyReads++ < emptyChunks) controller.enqueue(new Uint8Array());
+                else {
+                  controller.enqueue(encode("late"));
+                  controller.close();
+                }
+              },
+            },
+            { highWaterMark: 0 },
+          ),
+        };
       if (request.pathWithQuery === "/empty")
         return {
           status: 200,
@@ -418,12 +448,24 @@ export async function verifyCompiledHttpFailures(
       ) as Report;
       error(result.trailers, failure!);
     }
+    const stalled = ok(
+      await client.exchange(spec("/first-body", { firstByte: 5_000_000n })),
+      "headers before the first body byte",
+    ) as Report;
+    error(stalled.trailers, "ConnectionReadTimeout");
     equal(cancelled, 1, "between-bytes timeout physically cancels response reader once");
     equal(
       decode((ok(await client.exchange(spec("/empty")), "empty response chunks") as Report).body),
       "after-empty",
       "empty chunks are not EOF",
     );
+    const manyEmpty = ok(
+      await client.exchange(spec("/many-empty", { betweenBytes: 1_000_000n })),
+      "headers before empty chunks",
+    ) as Report;
+    error(manyEmpty.trailers, "ConnectionReadTimeout");
+    if (emptyReads === 0 || emptyReads > emptyChunks)
+      throw new Error(`expected the budget to expire during empty reads, got ${emptyReads}`);
     error(
       await client.exchange(
         spec("/upload-trailers", { method: "POST", chunks: [encode("abc")], trailerError: true }),
@@ -461,10 +503,28 @@ export async function verifyCompiledHttpFetchLimits(
   components: PreparedComponent[],
 ): Promise<void> {
   let fetches = 0;
-  const provider = fetchHttpProvider(async () => {
+  const connected = Promise.withResolvers<void>();
+  const headers = Promise.withResolvers<void>();
+  const provider = fetchHttpProvider(async (url) => {
+    if (url.pathname === "/delayed-headers") {
+      connected.resolve();
+      await headers.promise;
+    }
     fetches++;
-    return new Response("ok", {
+    const chunks = ["o", "k"];
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          const chunk = chunks.shift();
+          if (chunk === undefined) controller.close();
+          else controller.enqueue(encode(chunk));
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    return new Response(body, {
       headers: [
+        ["content-type", "text/plain;charset=UTF-8"],
         ["x-dup", "one"],
         ["x-dup", "two"],
       ],
@@ -472,7 +532,6 @@ export async function verifyCompiledHttpFetchLimits(
   });
   await using(base, components, provider, async (_host, client) => {
     for (const change of [
-      { connect: 1n },
       { method: "CONNECT" },
       { method: "GET", chunks: [encode("x")] },
       { method: "POST", trailers: [["x-end", encode("x")]] as Field[] },
@@ -481,9 +540,19 @@ export async function verifyCompiledHttpFetchLimits(
         await client.exchange(spec("/unsupported", change)),
         change.method === "CONNECT" ? "HttpRequestMethodInvalid" : "InternalError",
       );
+    error(await client.exchange(spec("/unsupported", { connect: 0n })), "ConfigurationError");
+    error(
+      await client.exchange(spec("/unsupported", { firstByte: 10_000_000n })),
+      "ConfigurationError",
+    );
     equal(fetches, 0, "unsupported Fetch requests never reach platform");
     const result = ok(
-      await client.exchange(spec("/supported", { method: "POST", chunks: [encode("body")] })),
+      await client.exchange(
+        spec("/supported", {
+          method: "POST",
+          chunks: [encode("body")],
+        }),
+      ),
       "supported buffered Fetch upload",
     ) as Report;
     equal(decode(result.body), "ok", "Fetch response body");
@@ -497,7 +566,78 @@ export async function verifyCompiledHttpFetchLimits(
     );
     equal(result.trailers, { tag: "ok", val: [] }, "Fetch exposes no response trailers");
     equal(fetches, 1, "supported Fetch request reaches platform once");
+    const pending = client.exchange(spec("/delayed-headers"));
+    await connected.promise;
+    headers.resolve();
+    equal(decode((ok(await pending, "delayed Fetch headers") as Report).body), "ok", "Fetch body");
   });
+}
+
+/** A reporting provider starts the first-byte phase only when it calls sent. */
+export async function verifyCompiledHttpFirstByte(
+  base: object,
+  components: PreparedComponent[],
+): Promise<void> {
+  const connecting = Promise.withResolvers<void>();
+  const connected = Promise.withResolvers<void>();
+  let now = performance.now();
+  let sends = 0;
+  let firstChunk!: ReadableStreamDefaultController<Uint8Array>;
+  const provider: HttpProvider = {
+    reportsRequestSent: true,
+    async send(request) {
+      sends++;
+      if (request.pathWithQuery === "/missing-sent") return response("invalid");
+      if (request.pathWithQuery === "/retained") {
+        request.sent();
+        return {
+          status: 200,
+          fields: [],
+          body: new ReadableStream<Uint8Array>(
+            {
+              start(controller) {
+                firstChunk = controller;
+              },
+            },
+            { highWaterMark: 0 },
+          ),
+        };
+      }
+      connecting.resolve();
+      await connected.promise;
+      request.sent();
+      return response("connected");
+    },
+  };
+  Object.defineProperty(performance, "now", { configurable: true, value: () => now });
+  try {
+    await using({ ...base, httpIdleTimeoutMs: 10 }, components, provider, async (_host, client) => {
+      error(await client.exchange(spec("/connect", { connect: 1n })), "ConfigurationError");
+      equal(sends, 0, "connect timeout rejected before sending");
+      const exchange = client.exchange(spec("/connect", { firstByte: 10_000_000n }));
+      await connecting.promise;
+      now += 50;
+      connected.resolve();
+      const result = ok(
+        await exchange,
+        "connection setup outlasts the first-byte budget",
+      ) as Report;
+      equal(decode(result.body), "connected", "first-byte budget starts at send");
+      equal(result.trailers, { tag: "ok", val: [] }, "response completed");
+      error(await client.exchange(spec("/missing-sent")), "InternalError");
+      equal(
+        ok(await client.keep("https", "compiled.example.test", "/retained"), "timely head"),
+        200,
+        "headers received",
+      );
+      now += 40;
+      firstChunk.enqueue(encode("queued"));
+      firstChunk.close();
+      equal(ok(await client["close-kept"](), "first pull"), "queued", "buffered byte accepted");
+    });
+  } finally {
+    Reflect.deleteProperty(performance, "now");
+  }
 }
 
 /** Retained responses, early drop and revision replacement physically close provider work. */

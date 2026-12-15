@@ -135,7 +135,11 @@ fn compiled_failures_quarantine_only_their_orb() {
                 .call::<_, Value>(&context, "spin", json!([u32::MAX]))
                 .await
                 .unwrap_err();
-            assert!(error.message.contains("timed out"), "{error}");
+            assert_eq!(
+                (error.code, error.reason.as_str()),
+                (tembra::Code::Expired, "deadline"),
+                "{error}"
+            );
             assert!(
                 busy.call::<_, Value>(&context, "spin", json!([1]))
                     .await
@@ -221,7 +225,11 @@ fn compiled_timeout_waits_for_blocking_wasi_work() {
                 .await
                 .unwrap_err();
             let settled = Instant::now();
-            assert!(error.message.contains("timed out"), "{error}");
+            assert_eq!(
+                (error.code, error.reason.as_str()),
+                (tembra::Code::Expired, "deadline"),
+                "{error}"
+            );
             let released = *observed.lock().unwrap();
             let release = released.expect("the call settled while its WASI open was still blocked");
             assert!(settled >= release);
@@ -301,7 +309,11 @@ fn an_answer_after_the_deadline_is_a_timeout() {
         }))
     };
     let error = answer(&mut pool).unwrap_err();
-    assert!(error.message.contains("timed out"), "{error}");
+    assert_eq!(
+        (error.code, error.reason.as_str()),
+        (tembra::Code::Expired, "deadline"),
+        "{error}"
+    );
     let refused = answer(&mut pool).unwrap_err();
     assert_eq!(refused.reason, "wasm_executor_quarantined", "{refused}");
     late.release().unwrap();
@@ -635,6 +647,8 @@ fn a_destructor_after_the_deadline_is_a_timeout() {
         let called = things.clone();
         pool.run_until(host.root("alice", move |context| {
             async move {
+                // Let this constructor observe the earlier destructor's quarantine.
+                let context = context.with_deadline(Instant::now() + Duration::from_secs(3))?;
                 called
                     .call_portable::<_, tembra::portable::Owned>(
                         &context,

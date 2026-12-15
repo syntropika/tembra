@@ -111,7 +111,7 @@ pub(super) async fn declare(
     environment: u64,
     authority: Authority,
     environments: &mut Environments,
-    events: &Sender<Event>,
+    events: &EventSender,
     limit: usize,
     runtime: Runtime<'_>,
 ) -> std::result::Result<(), Failure> {

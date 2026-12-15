@@ -1,3 +1,4 @@
+import type { Context } from "../../runtime/context.ts";
 /** RPC carries existing SDK resource owners through the same connection's references. */
 import { Code } from "../../bridge/identifiers.ts";
 import { TembraError } from "../../error.ts";
@@ -46,7 +47,7 @@ interface RemoteDelivery {
     payload: unknown,
     capture: CapturedInvocation,
     received: (value: unknown) => void,
-    signal?: AbortSignal,
+    context?: Context,
     stream?: boolean,
   ): Promise<unknown>;
   /** Release through the existing connection claim table. */
@@ -113,7 +114,7 @@ export function resourceBackend(remote: RemoteDelivery, schema: WitClientSchema)
             );
             output = result.output;
           },
-          ctx?.signal,
+          ctx,
           stream,
         );
         return stream ? (result as AsyncIterableIterator<Uint8Array>) : output;
