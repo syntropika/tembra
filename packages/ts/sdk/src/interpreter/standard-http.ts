@@ -14,6 +14,8 @@
  * Authority: `send` checks the exact origin grant (through `HttpClient`) before any provider
  * call; a refusal is `error-code.HTTP-request-denied`, never a trap.
  */
+import { DEFAULT_HTTP_IDLE_TIMEOUT_MS } from "../runtime/deadlines.ts";
+import { httpRead, httpReadBudget } from "./http-timeouts.ts";
 import type { ErrorCode, Result } from "wasi:http/types@0.3.0";
 import {
   type HttpField,
@@ -58,6 +60,7 @@ const CLIENT_INTERFACE = "wasi:http/client@0.3.0";
 
 /** Grant-checked selection of the host transport. */
 export interface HttpClient {
+  readonly idleTimeoutMs?: number;
   /** The provider granted for exactly this URL's origin, or `undefined` to deny. */
   provider(url: URL): HttpProvider | undefined;
 }
@@ -95,13 +98,6 @@ function errorCode(error: unknown, fallback: (message: string) => ErrorCode = in
     if (code) return code;
   }
   return fallback(error instanceof Error ? error.message : String(error));
-}
-
-/** Nanoseconds to timer milliseconds; a duration beyond the timer range means no timer. */
-function millis(duration: bigint | undefined): number | undefined {
-  if (duration === undefined) return undefined;
-  const ms = (duration + 999_999n) / 1_000_000n;
-  return ms > 0x7fffffffn ? undefined : Number(ms);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -324,7 +320,7 @@ class ReceivedBody implements Body {
     readonly trailers: Promise<readonly HttpField[] | undefined> | undefined,
     /** The declared response `Content-Length`, when the response has a framed body. */
     readonly length: bigint | undefined,
-    readonly betweenBytes: number | undefined,
+    readonly betweenBytes: number,
   ) {
     trailers?.catch(() => {});
   }
@@ -359,8 +355,9 @@ class ReceivedBody implements Body {
 
   /** The next non-empty chunk; empty chunks are legal and are not the end of the body. */
   async #read(): Promise<Uint8Array | undefined> {
+    const at = performance.now() + this.betweenBytes;
     for (;;) {
-      const next = this.reader ? await this.#next(this.reader) : undefined;
+      const next = this.reader ? await this.#next(this.reader, at) : undefined;
       if (!next || next.done) {
         if (this.length !== undefined && BigInt(this.#received) !== this.length)
           throw new HttpProviderError({ tag: "HTTP-response-incomplete" });
@@ -380,27 +377,11 @@ class ReceivedBody implements Body {
     }
   }
 
-  /** One provider read under the between-bytes deadline, enforced whatever the provider does. */
-  async #next(
-    reader: ReadableStreamDefaultReader<Uint8Array>,
-  ): ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]> {
+  /** Track a provider read until its actual completion, even after the guest stops waiting. */
+  #next(reader: ReadableStreamDefaultReader<Uint8Array>, at: number) {
     const read = reader.read();
     this.#reading = read.catch(() => {});
-    if (this.betweenBytes === undefined) return read;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([
-        read,
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(
-            () => reject(new HttpProviderError({ tag: "connection-read-timeout" })),
-            this.betweenBytes,
-          );
-        }),
-      ]);
-    } finally {
-      clearTimeout(timer);
-    }
+    return httpRead(read, this.signal.signal, at);
   }
 
   /** The guest stream ended; only an early drop or a failure releases the exchange. */
@@ -433,45 +414,6 @@ function discard(host: StandardServices, response: unknown): void {
   if (body instanceof ReadableStream) host.cleanup(() => body.cancel());
 }
 
-/**
- * Wait for the provider's response until the callback is cancelled or the first-byte deadline
- * passes, whichever comes first. Neither depends on the provider honoring its signal.
- */
-function deadline<T>(
-  pending: Promise<T>,
-  signal: AbortSignal | undefined,
-  ms: number | undefined,
-): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const stop = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", abort);
-    };
-    const abort = () => {
-      stop();
-      reject(cancelled());
-    };
-    if (signal?.aborted) return abort();
-    signal?.addEventListener("abort", abort, { once: true });
-    if (ms !== undefined)
-      timer = setTimeout(() => {
-        stop();
-        reject(new HttpProviderError({ tag: "connection-read-timeout" }));
-      }, ms);
-    pending.then(
-      (value) => {
-        stop();
-        resolve(value);
-      },
-      (error) => {
-        stop();
-        reject(error);
-      },
-    );
-  });
-}
-
 /** A response's framed body length; `undefined` where HTTP defines no body or none was declared. */
 function framedLength(method: string, status: number, fields: HttpFields): bigint | undefined {
   if (method === "HEAD" || status < 200 || status === 204 || status === 304) return undefined;
@@ -496,6 +438,7 @@ async function send(
   const body = request.take() as GuestBody;
   const method = request.methodName;
   const timeouts = Object.freeze({ ...request.options });
+  const idle = client?.idleTimeoutMs ?? DEFAULT_HTTP_IDLE_TIMEOUT_MS;
   const target = request.target();
   if (target.tag === "err") {
     body.fail(target.val);
@@ -530,7 +473,11 @@ async function send(
   const pending = call.host.physical(call.signal, () => provider.send(outgoing));
   let response: HttpProviderResponse;
   try {
-    response = await deadline(pending, call.signal, millis(timeouts.firstByte));
+    response = await httpRead(
+      pending,
+      call.signal,
+      performance.now() + httpReadBudget(idle, timeouts.firstByte),
+    );
   } catch (error) {
     // A late response belongs to nobody; its body is cancelled under physical accounting.
     pending.then(
@@ -569,7 +516,7 @@ async function send(
     reader,
     response.trailers,
     length,
-    millis(timeouts.betweenBytes),
+    httpReadBudget(idle, timeouts.betweenBytes),
   );
   return ok(new HttpResponse(fields, received, response.status));
 }

@@ -15,6 +15,7 @@ function define(code: Code, reason: string, message: string): Readonly<ErrorDesc
 /** Built-in errors keep their identity and default message together. */
 export const Errors = Object.freeze({
   Cancelled: Object.freeze({
+    Call: define(Code.Cancelled, Reason.Call, "The invocation was cancelled"),
     EngineEffect: define(Code.Cancelled, Reason.EngineEffect, "The engine effect was cancelled"),
     Request: define(Code.Cancelled, Reason.Request, "The request was cancelled"),
     Resource: define(Code.Cancelled, Reason.Resource, "Resource opening was cancelled"),
@@ -69,6 +70,7 @@ export const Errors = Object.freeze({
     ),
   }),
   Expired: Object.freeze({
+    Deadline: define(Code.Expired, Reason.Deadline, "The call timed out at its wall time limit"),
     Next: define(Code.Expired, Reason.Next, "Continuation scope has ended"),
   }),
   Forbidden: Object.freeze({

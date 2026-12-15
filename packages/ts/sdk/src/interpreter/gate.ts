@@ -1,14 +1,20 @@
+import { atDeadline, interruption } from "../runtime/deadlines.ts";
+
 /** Serialize one VM while allowing independent VMs and host callbacks to make progress. */
 export class Gate {
   #busy = false;
   #queue: (() => void)[] = [];
 
-  /** Ordinary contention waits for ownership; only factories need a bounded causal admission wait. */
-  enter(milliseconds?: number, signal?: AbortSignal): Promise<() => void> {
+  /** Wait for ownership under the caller's authority when admission has a caller. */
+  enter(scope?: {
+    readonly signal?: AbortSignal;
+    readonly deadline?: number | undefined;
+  }): Promise<() => void> {
     return new Promise((resolve, reject) => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
+      const { signal, deadline } = scope ?? {};
+      let stop: (() => void) | undefined;
       const detach = () => {
-        clearTimeout(timer);
+        stop?.();
         signal?.removeEventListener("abort", cancel);
       };
       const remove = (error: unknown) => {
@@ -18,7 +24,7 @@ export class Gate {
         detach();
         reject(error);
       };
-      const cancel = () => remove(new Error("Operation cancelled before interpreter admission"));
+      const cancel = () => remove(interruption(signal, deadline));
       const acquire = () => {
         detach();
         this.#busy = true;
@@ -31,24 +37,16 @@ export class Gate {
           else this.#busy = false;
         });
       };
-      if (signal?.aborted) {
-        reject(new Error("Operation cancelled before interpreter admission"));
+      const cause = interruption(signal, deadline);
+      if (cause !== undefined) {
+        reject(cause);
         return;
       }
       if (!this.#busy) acquire();
       else {
         this.#queue.push(acquire);
         signal?.addEventListener("abort", cancel, { once: true });
-        if (milliseconds !== undefined)
-          timer = setTimeout(
-            () =>
-              remove(
-                new Error(
-                  "Interpreter factory admission timed out while another callback held the VM",
-                ),
-              ),
-            milliseconds,
-          );
+        if (deadline !== undefined) stop = atDeadline(deadline, cancel);
       }
     });
   }

@@ -10,9 +10,11 @@ import type { Acquisition, KernelOrb } from "../bridge/kernel.ts";
 import { KernelOp } from "../bridge/protocol.ts";
 import { refuse, TembraError } from "../error.ts";
 import { Errors } from "../errors.ts";
+import { waitWithin } from "./deadlines.ts";
 import { Context, context, isContext } from "./context.ts";
 import type { Address, OrbRecord, ObjectRecord, ReferenceRecord } from "./records.ts";
 import { deferred } from "./records.ts";
+import { combinedSignal } from "./signals.ts";
 import type { Session } from "./session.ts";
 
 const references = new WeakMap<object, { session: Session; record: ReferenceRecord }>();
@@ -204,6 +206,8 @@ export class References {
       get ready() {
         return record.ready;
       },
+      /** Await shared activation under the supplied operation's authority. */
+      readyWithContext: (caller: Context) => this.readyWithContext(record, caller),
       /** Read current kernel status unless this handle is already invalid. */
       get status() {
         return record.released
@@ -260,6 +264,23 @@ export class References {
     references.set(proxy, { session: session, record });
     finalizer?.register(proxy, { session: new WeakRef(session), id: record.id }, record);
     return proxy;
+  }
+
+  /** Wait for shared activation without taking ownership of the factory. */
+  async readyWithContext(
+    record: ReferenceRecord,
+    caller: Context,
+    ended?: AbortSignal,
+  ): Promise<void> {
+    const ctx = context(caller, this.session);
+    this.session.kernel.command(KernelOp.CheckFactoryReentry, {
+      object: record.object,
+      root: ctx.root,
+      context: ctx.frame || undefined,
+    });
+    const signal = ended ? combinedSignal(ctx.signal, ended) : ctx.signal;
+    await waitWithin(record.ready, signal, ctx.deadline());
+    ctx.check();
   }
 
   /** The canonical service name and effective options of an acquisition. */
@@ -357,12 +378,13 @@ export class References {
           () => {},
           () => {},
         );
-        if (ctx) await this.session.calls.observe(settled, ctx.signal);
+        if (ctx) await waitWithin(settled, ctx.signal, ctx.deadline());
         else await settled;
       }
     }
     try {
-      await reference.ready;
+      if (ctx) await reference.readyWithContext(ctx);
+      else await reference.ready;
       return reference;
     } catch (error) {
       reference.release();

@@ -103,6 +103,9 @@ export interface ContractPort {
 /** Host-issued authority stays local while only data crosses the Wasm boundary. */
 export interface ExecutionScope {
   readonly signal?: AbortSignal;
+  readonly deadline?: number | undefined;
+  /** Apply the fallback after Store admission. */
+  start?(timeout: number): void;
   check(): void;
   cancel(): void;
   sync(request: import("./host-protocol.ts").HostRequest): unknown;
@@ -114,6 +117,14 @@ export interface ExecutionScope {
     publish: (value: unknown) => boolean,
   ): void;
 }
+/** Carry the remaining monotonic budget beside the unchanged guest packet. */
+export function platformCallback(packet: string, scope: ExecutionScope): string {
+  const deadline = scope.deadline;
+  return deadline === undefined
+    ? packet
+    : JSON.stringify(["tembra-callback", Math.max(0, deadline - performance.now()), packet]);
+}
+
 /**
  * One exported WIT interface in the interpreter Load's function table. Each function is listed
  * as `[id, JavaScript spelling]`, where the id is the export slot `ContractPort.bind` returns;

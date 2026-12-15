@@ -73,6 +73,7 @@ type LogCallback = ThreadsafeFunction<String, (), String, Status, false, true>;
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 struct Configuration {
     limits: Limits,
+    http_idle_timeout_ms: Option<u64>,
     filesystem: BTreeMap<String, String>,
     network: Vec<String>,
 }
@@ -96,6 +97,11 @@ impl NodeInterpreter {
                     let packet = serde_json::to_string(record).expect("serializable log record");
                     let _ = log.call(packet, ThreadsafeFunctionCallMode::NonBlocking);
                 });
+        if let Some(milliseconds) = configuration.http_idle_timeout_ms {
+            engine = engine
+                .http_idle_timeout(std::time::Duration::from_millis(milliseconds))
+                .map_err(js_error)?;
+        }
         for (name, path) in configuration.filesystem {
             engine = engine.filesystem(name, path).map_err(js_error)?;
         }
@@ -219,8 +225,7 @@ impl NodeInterpreterPort {
         if self.active() {
             return Err(js_error("interpreter exchange is already active"));
         }
-        let packet = serde_json::from_str(&packet).map_err(js_error)?;
-        let result = self.port()?.declare(packet, |packet, asynchronous| {
+        let result = self.port()?.declare_packet(packet, |packet, asynchronous| {
             if asynchronous {
                 return Err(tembra::Error::invalid(
                     "factory",
@@ -255,9 +260,9 @@ impl NodeInterpreterPort {
             // A refused entry, such as one into a quarantined revision, completes the exchange
             // with its code and reason; `finish` then joins the bridge that delivered it.
             Err(refused) => {
-                if let Err(unsent) = start.send(Err(refused)) {
+                if start.send(Err(refused.clone())).is_err() {
                     let _ = bridge.join();
-                    return Err(js_error(unsent.0.err().expect("the refusal")));
+                    return Err(js_error(refused));
                 }
                 *self.bridge.borrow_mut() = Some(bridge);
                 self.refused.set(true);

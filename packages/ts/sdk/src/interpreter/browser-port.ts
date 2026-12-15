@@ -1,3 +1,4 @@
+import { atDeadline, interruption } from "../runtime/deadlines.ts";
 import { reply } from "./codec.ts";
 import type { Completion, Guest, Outcome } from "./core.ts";
 import { GuestTrap } from "./core.ts";
@@ -223,7 +224,20 @@ export class BrowserPort implements InterpreterPort {
     this.enter(scope);
     try {
       const input = this.bounded(packet);
-      return this.value(this.guard(() => this.guest!.declare(input)));
+      const at = scope.deadline ?? performance.now() + this.timeout;
+      let outcome: { value: Outcome } | { error: unknown };
+      try {
+        outcome = { value: this.guard(() => this.guest!.declare(input)) };
+      } catch (error) {
+        outcome = { error };
+      }
+      const cause = interruption(scope.signal, at);
+      if (cause !== undefined) {
+        if (performance.now() >= at) this.#poisoned = true;
+        throw cause;
+      }
+      if ("error" in outcome) throw outcome.error;
+      return this.value(outcome.value);
     } finally {
       this.#scope = undefined;
       this.#running = false;
@@ -263,7 +277,7 @@ export class BrowserPort implements InterpreterPort {
     const ready: Delivery[] = [];
     let wake: (() => void) | undefined;
     let finished = false;
-    let rejectDeadline!: (error: Error) => void;
+    let rejectDeadline!: (error: unknown) => void;
     const deadline = new Promise<never>((_, reject) => {
       rejectDeadline = reject;
     });
@@ -272,18 +286,21 @@ export class BrowserPort implements InterpreterPort {
     const ended = new AbortController();
     const signal = scope.signal ? combinedSignal(scope.signal, ended.signal) : ended.signal;
     // The one timeout of this callback, which poisons the port when it first happens.
-    let timeout: Error | undefined;
-    const expired = () => {
-      if (!timeout) {
-        timeout = new Error("Interpreter callback exceeded its wall time limit");
-        this.#poisoned = true;
-        ended.abort();
-        scope.cancel();
-      }
-      return timeout;
+    const at = scope.deadline ?? performance.now() + this.timeout;
+    const revoke = () => {
+      ended.abort();
+      scope.cancel();
     };
-    const started = performance.now();
-    const timer = setTimeout(() => rejectDeadline(expired()), this.timeout);
+    scope.signal?.addEventListener("abort", revoke, { once: true });
+    if (scope.signal?.aborted) revoke();
+    let timedOut = false;
+    const expired = () => {
+      timedOut = true;
+      this.#poisoned = true;
+      revoke();
+      return interruption(scope.signal, at);
+    };
+    const stop = atDeadline(at, () => rejectDeadline(expired()));
     // An outcome of a guest step after the deadline, a result or a failure, is a timeout too: a
     // step holds the thread past it and runs the timer late.
     const step = <V>(operation: () => V): V => {
@@ -293,7 +310,7 @@ export class BrowserPort implements InterpreterPort {
       } catch (error) {
         outcome = { error };
       }
-      if (performance.now() - started > this.timeout) throw expired();
+      if (performance.now() >= at) throw expired();
       if ("error" in outcome) throw outcome.error;
       return outcome.value;
     };
@@ -301,7 +318,7 @@ export class BrowserPort implements InterpreterPort {
       const input = this.bounded(packet);
       let progress = step(() => this.guest!.start(input));
       while (!progress.outcome) {
-        if (timeout) throw timeout;
+        if (timedOut) throw interruption(scope.signal, at);
         for (const effect of progress.effects) {
           if (pending.size >= 128 || pending.has(effect.id))
             throw new Error("Invalid interpreter effect queue");
@@ -365,12 +382,16 @@ export class BrowserPort implements InterpreterPort {
         progress = step(() => this.guest!.resume(completed));
       }
       finished = true;
-      if (timeout) throw timeout;
+      if (timedOut) throw interruption(scope.signal, at);
+      const cause = interruption(scope.signal, at);
+      if (cause !== undefined) throw cause;
       return this.text(progress.outcome);
+    } catch (error) {
+      throw interruption(scope.signal, at) ?? error;
     } finally {
-      clearTimeout(timer);
-      ended.abort();
-      scope.cancel();
+      stop();
+      scope.signal?.removeEventListener("abort", revoke);
+      revoke();
       if (!finished) {
         this.#poisoned = true;
         try {

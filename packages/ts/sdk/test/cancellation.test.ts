@@ -129,3 +129,54 @@ test("foreign issued roots still check cancellation before creating their signal
     await host.close();
   }
 });
+
+test("abandoning a dependency signals only its invocation and retains it through settlement", async () => {
+  const host = createHost();
+  const started = deferred<void>();
+  const cancelled = deferred<void>();
+  const release = deferred<void>();
+  const abandon = new AbortController();
+  try {
+    await host.install({
+      name: "dependency",
+      apiVersion: 1,
+      services: {
+        dependency: {
+          methods: {
+            async run(_environment, context) {
+              const signal = context.signal;
+              signal.addEventListener("abort", () => cancelled.resolve(), { once: true });
+              started.resolve();
+              await release.promise;
+              throw signal.reason;
+            },
+          },
+        },
+      },
+    });
+    const reference = await host.get("dependency", "main");
+    const record = host.session.handles.reference(reference);
+    await host.root(async (context) => {
+      const result = host.session.calls.invokePhysical(
+        record,
+        "run",
+        [],
+        context.withDeadline(performance.now() + 30_000),
+        undefined,
+        { abandon: abandon.signal },
+      );
+      await started.promise;
+      abandon.abort();
+      await cancelled.promise;
+      expect(context.signal.aborted).toBe(false);
+      expect(host.diagnostics().calls).toBe(1);
+      release.resolve();
+      await expect(result).rejects.toMatchObject({ code: "cancelled", reason: "call" });
+      expect(host.diagnostics().calls).toBe(0);
+    });
+    reference.release();
+  } finally {
+    release.resolve();
+    await host.close();
+  }
+});

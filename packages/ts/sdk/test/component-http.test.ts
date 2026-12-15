@@ -51,11 +51,8 @@ for (const phase of ["before import", "before provider microtask"])
       }
     });
     try {
-      expect(await callback.result).toEqual({
-        tag: "err",
-        val: { tag: "internal-error", val: "request was cancelled" },
-      });
-      await callback.physical;
+      await expect(callback.result).rejects.toMatchObject({ code: "cancelled", reason: "root" });
+      await expect(callback.physical).rejects.toMatchObject({ code: "cancelled", reason: "root" });
       expect(starts).toBe(0);
     } finally {
       await port.close();

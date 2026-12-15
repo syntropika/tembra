@@ -410,15 +410,14 @@ describe("component port", () => {
   test("a trap or timeout quarantines the instance and refuses re-entry", async () => {
     const instance = port();
     await expect(instance.run(1n, scope(), () => new Promise(() => {}))).rejects.toMatchObject({
-      code: "unavailable",
-      reason: "wasm_executor",
-      message: "component trap: Component callback exceeded its wall time limit",
+      code: "expired",
+      reason: "deadline",
     });
     expect(instance.usable).toBe(false);
     await expect(instance.run(1n, scope(), () => 1)).rejects.toMatchObject({
       code: "unavailable",
       reason: "wasm_executor_quarantined",
-      message: "component trap: Component callback exceeded its wall time limit",
+      message: "component trap: expired/deadline: The call timed out at its wall time limit",
     });
   });
 });

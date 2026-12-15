@@ -16,11 +16,12 @@
  * every waiter racing the trap signal. No event-loop timing is used as a completion signal.
  *
  * A callback answers its faults as the native worker's do. A trap, an uncaught guest exception or
- * a timeout answers `unavailable/wasm_executor` with a `component trap: ` message. A busy or closed
+ * a timeout answers its typed deadline error. A trap answers `unavailable/wasm_executor`. A busy or closed
  * instance answers `unavailable/wasm_executor`. Every entry of a quarantined instance answers
  * `unavailable/wasm_executor_quarantined` with the trap's message. A structured error that traps
  * the guest, such as a dependency's refusal, is a trap too.
  */
+import { atDeadline, interruption } from "../../runtime/deadlines.ts";
 import { isDescriptor, TembraError } from "../../error.ts";
 import { Errors, type ErrorDescriptor } from "../../errors.ts";
 import type { CoreLimits, TaskObserver } from "./instance.ts";
@@ -324,7 +325,7 @@ export class ComponentPort {
       // synchronous canonical destructor delivers that notification asynchronously.
       await Promise.race([physical, deadline, this.#trap]);
       // An end after the deadline is a timeout too: a thread held past it runs the timer late.
-      if (performance.now() - started > this.timeout) throw expired();
+      if (performance.now() - started >= this.timeout) throw expired();
       if (this.#poisoned) throw this.#cause ?? new Error("A resource destructor trapped");
     } catch (error) {
       this.poison(error);
@@ -393,7 +394,11 @@ export class ComponentPort {
   ): Promise<T> {
     const { result, finished, physical } = this.start(environment, scope, call);
     retain?.(physical);
-    const value = await result;
+    const value = await result.catch(async (error: unknown) => {
+      // The result can be cancelled before the guest task exits and clears the active slot.
+      await finished.catch(() => undefined);
+      throw error;
+    });
     await finished;
     await physical;
     return value;
@@ -421,6 +426,11 @@ export class ComponentPort {
       throw new TembraError(Errors.Unavailable.WasmExecutor, "Component is closed or busy");
     if (!this.exports)
       throw new TembraError(Errors.Unavailable.WasmExecutor, "Component is not instantiated");
+    scope.start?.(this.timeout);
+    scope.check();
+    const at = scope.deadline ?? performance.now() + this.timeout;
+    let first: unknown;
+    const cause = () => (first ??= interruption(scope.signal, at));
     const newGroup = this.#callbacks.size === 0;
     let exited!: () => void;
     const exit = new Promise<void>((resolve) => (exited = resolve));
@@ -436,18 +446,22 @@ export class ComponentPort {
     this.#callbacks.add(callback);
     this.#active = callback;
     // The one timeout of this callback, which poisons the port when it first happens.
-    let timeout: Error | undefined;
-    const expired = () => {
-      if (!timeout) {
-        timeout = fault(new Error("Component callback exceeded its wall time limit"));
-        this.poison(timeout);
-      }
-      return timeout;
+    const cancel = () => {
+      if (callback.ended.signal.aborted) return;
+      scope.cancel();
+      callback.ended.abort();
     };
-    const started = performance.now();
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    scope.signal?.addEventListener("abort", cancel, { once: true });
+    if (scope.signal?.aborted) cancel();
+    const expired = () => {
+      const error = cause();
+      this.poison(error);
+      cancel();
+      return error;
+    };
+    let stop: (() => void) | undefined;
     const deadline = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(expired()), this.timeout);
+      stop = atDeadline(at, () => reject(expired()));
     });
     deadline.catch(() => {});
     // An outcome after the deadline, a result or a rejection, is a timeout too: a thread held
@@ -459,7 +473,7 @@ export class ComponentPort {
       } catch (error) {
         outcome = { error };
       }
-      if (performance.now() - started > this.timeout) throw expired();
+      if (performance.now() >= at) throw expired();
       if ("error" in outcome) throw outcome.error;
       return outcome.value;
     };
@@ -467,10 +481,10 @@ export class ComponentPort {
     const revoke = () => {
       if (ended) return;
       ended = true;
-      clearTimeout(timer);
+      stop?.();
+      scope.signal?.removeEventListener("abort", cancel);
       // Revoke the callback's authority: its waits and later host requests are refused.
-      scope.cancel();
-      callback.ended.abort();
+      cancel();
       if (this.#active === callback) this.#active = undefined;
     };
     const release = () => {
@@ -522,10 +536,14 @@ export class ComponentPort {
     let published = false;
     const result = bounded(pending).then(
       (value) => {
+        const error = cause();
+        if (error !== undefined) throw error;
         published = true;
         return value;
       },
       (error: unknown) => {
+        const stopped = cause();
+        if (stopped !== undefined) throw stopped;
         this.poison(error);
         throw fault(error);
       },
@@ -538,11 +556,15 @@ export class ComponentPort {
         await bounded(callback.exit);
         while (callback.pending.size) await bounded(Promise.allSettled([...callback.pending]));
       } catch (error) {
+        const stopped = cause();
+        if (stopped !== undefined) throw stopped;
         this.poison(error);
         throw fault(error);
       } finally {
         revoke();
       }
+      const stopped = cause();
+      if (stopped !== undefined) throw stopped;
       if (this.#poisoned) throw this.#quarantined();
     })();
     result.catch(() => undefined);

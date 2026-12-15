@@ -10,9 +10,11 @@ import type {
 } from "../authoring/types.ts";
 import type { Invocation } from "../bridge/kernel.ts";
 import { TembraError } from "../error.ts";
+import { interruption } from "./deadlines.ts";
 import type { Session } from "./session.ts";
 
 const issued = new WeakMap<object, Context>();
+const deadlines = new WeakMap<Context, number>();
 
 /** An issued operation scope. Keeping this object does not extend its root or invocation. */
 export class Context {
@@ -39,7 +41,21 @@ export class Context {
         ? { source }
         : { value: value as string | number | boolean }),
     });
-    return new Context(this.session, this.root, this.invocation, frame);
+    return deriveContext(this, frame);
+  }
+
+  /** Read the absolute deadline in milliseconds on the performance.now() clock. */
+  deadline(): number | undefined {
+    return deadlines.get(this);
+  }
+
+  /** Derive a deadline while retaining any earlier inherited deadline. */
+  withDeadline(deadline: number): Context {
+    this.check();
+    if (!Number.isFinite(deadline)) throw new TypeError("Deadline must be finite");
+    const derived = new Context(this.session, this.root, this.invocation, this.frame);
+    deadlines.set(derived, Math.min(this.deadline() ?? deadline, deadline));
+    return derived;
   }
 
   /** Read the nearest binding of this typed key. */
@@ -66,11 +82,18 @@ export class Context {
 
   /** Read the shared cancellation signal for this root. */
   get signal(): AbortSignal {
-    return this.session.calls.signal(this.root);
+    return this.invocation
+      ? this.session.calls.invocationSignal(this.root, this.invocation.id)
+      : this.session.calls.signal(this.root);
   }
 
   /** Reject a cancelled root or expired invocation. */
   check(): void {
+    const at = this.deadline();
+    if (at !== undefined) {
+      const cause = interruption(this.signal, at);
+      if (cause !== undefined) throw cause;
+    }
     this.session.kernel.check(this.root, this.invocation?.id);
   }
 
@@ -105,6 +128,26 @@ export class Context {
     this.check();
     return this.session.scopes.hostResource<T>(name);
   }
+}
+
+/** Retain the deadline when changing the kernel frame or invocation. */
+export function deriveContext(
+  context: Context,
+  frame: number,
+  invocation = context.invocation,
+): Context {
+  const derived = new Context(context.session, context.root, invocation, frame);
+  const at = context.deadline();
+  if (at !== undefined) deadlines.set(derived, at);
+  return derived;
+}
+
+/** Derive the admitted callback's deadline and publish it to its result observer. */
+export function callbackContext(context: Context, at: number): Context {
+  const deadline = context.deadline() ?? at;
+  const derived = context.withDeadline(deadline);
+  if (derived.invocation) context.session.calls.callbackDeadline(derived.invocation.id, deadline);
+  return derived;
 }
 
 /** Require a context issued by the same host without checking cancellation or expiry. */

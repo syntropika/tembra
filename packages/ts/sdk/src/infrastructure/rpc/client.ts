@@ -374,6 +374,11 @@ export class RemoteHost {
     const id = acquired.reference as number;
     const target = {
       ready: Promise.resolve(),
+      /** The server has already completed activation when it returns this handle. */
+      async readyWithContext(context: Context) {
+        context.check();
+        check();
+      },
       /** Read connection-aware status without sending a request. */
       get status() {
         return released ? Status.Released : peer.channel.closed ? Status.Gone : Status.Live;

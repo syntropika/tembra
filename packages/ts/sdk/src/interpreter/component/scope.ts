@@ -16,7 +16,7 @@
 import type { CapturedInvocation, CapturedArguments, ResourceCapability } from "#tembra-adapters";
 import type { Declaration } from "../../authoring/declaration.ts";
 import type { DynamicReference } from "../../authoring/types.ts";
-import type { Context } from "../../runtime/context.ts";
+import { callbackContext, type Context } from "../../runtime/context.ts";
 import { checkSignal, combinedSignal } from "../../runtime/signals.ts";
 import { acquireReference } from "../acquire.ts";
 import { check, encode, VALUE_LIMIT } from "../codec.ts";
@@ -68,6 +68,8 @@ const claims = new WeakMap<ReferenceClaim, Claim>();
 /** The callback authority a component port serves host imports with. */
 export interface CallbackScope {
   readonly signal?: AbortSignal;
+  readonly deadline?: number | undefined;
+  start?(timeout: number): void;
   check(): void;
   report(error: unknown): void;
   /** Revoke the callback: later calls are refused and pending waits stop. */
@@ -158,8 +160,9 @@ export class ComponentScope {
    * `execution` is the kernel's scope of a callback the kernel issued (a resource closer).
    */
   exchange(context: Context, execution?: ExecutionScope, declaration?: Declaration): CallbackScope {
-    const authority: Authority = declaration ? { context, declaration } : { context };
-    const kernel = this.access(authority, execution);
+    const access = () =>
+      this.access(declaration ? { context, declaration } : { context }, execution);
+    let kernel = access();
     const ended = new AbortController();
     // Match native guest drops: a long callback can drop and reacquire the same address
     // without prematurely retiring its provider. Root cancellation remains immediate.
@@ -174,8 +177,22 @@ export class ComponentScope {
     };
     return {
       signal: context.signal,
+      get deadline() {
+        return context.deadline();
+      },
+      start: (timeout) => {
+        context = callbackContext(context, performance.now() + timeout);
+        if (execution) execution.start?.(timeout);
+        else kernel = access();
+      },
       check: () => context.check(),
-      ...(kernel ? { kernel } : {}),
+      ...(kernel
+        ? {
+            get kernel() {
+              return kernel!;
+            },
+          }
+        : {}),
       report: (error) => this.declaration.session.report(error),
       cancel: () => {
         if (!ended.signal.aborted) ended.abort(scopeEnded);
@@ -284,6 +301,7 @@ export class ComponentScope {
     const refused = () => Promise.reject(new Error("Operation requires an admitted invocation"));
     return {
       ...("signal" in authority ? { signal: authority.signal } : {}),
+      start: (timeout) => kernel.execution.start?.(timeout),
       check: () => kernel.execution.check(),
       report: (error) => this.declaration.session.report(error),
       kernel,
@@ -389,6 +407,7 @@ export class ComponentScope {
         lift(shape?.params, JSON.parse(input.text)) as unknown[],
         context,
         capture,
+        { abandon: ended },
       )) ?? null;
     try {
       checkSignal(ended);

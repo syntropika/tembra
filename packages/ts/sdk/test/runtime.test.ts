@@ -335,3 +335,48 @@ for (const commit of [false, true])
     }
     expect(sources.map((source) => source.callbacks.size)).toEqual([0, 0]);
   });
+
+test("readyWithContext cancels only the caller waiting for activation", async () => {
+  const started = deferred<void>();
+  const open = deferred<void>();
+  const host = createHost();
+  await host.install(
+    orb({
+      name: "readiness",
+      apiVersion: 1,
+      services: {
+        loading: {
+          create(self) {
+            self.resource("pending", {
+              async open() {
+                started.resolve();
+                await open.promise;
+              },
+            });
+            return {};
+          },
+          methods: { ping: () => 1 },
+        },
+      },
+    }),
+  );
+  const reference = host.hold("loading", "main");
+  await started.promise;
+  await host.root(async (context) => {
+    const waiting = reference.readyWithContext(context);
+    context.cancel();
+    await expect(waiting).rejects.toMatchObject({ code: "cancelled", reason: "root" });
+  });
+  await host.root(async (context) => {
+    const deadline = context.withDeadline(performance.now() + 10);
+    await expect(reference.readyWithContext(deadline)).rejects.toMatchObject({
+      code: "expired",
+      reason: "deadline",
+    });
+  });
+  open.resolve();
+  await reference.ready;
+  expect(await reference.ping()).toBe(1);
+  reference.release();
+  await host.close();
+});

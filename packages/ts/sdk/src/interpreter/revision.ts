@@ -21,7 +21,7 @@ import {
   type AdaptedOrb,
   type AdaptedService,
 } from "#tembra-adapters";
-import { Context } from "../runtime/context.ts";
+import { deriveContext, type Context } from "../runtime/context.ts";
 import type { Environment } from "../runtime/records.ts";
 
 import { check, encode, packet, checkedResult, VALUE_LIMIT, type Encoded } from "./codec.ts";
@@ -133,6 +133,7 @@ export class Revision {
   private async declare(command: string, scope: ExecutionScope): Promise<unknown> {
     this.active = true;
     try {
+      scope.start?.(this.timeout);
       return await this.port.declare(command, scope);
     } finally {
       scope.cancel();
@@ -150,9 +151,10 @@ export class Revision {
 
   /** Retain the original reply until its prepared result signature has checked the bytes. */
   private async executeText(command: string, scope: ExecutionScope): Promise<string> {
-    const release = await this.gate.enter(undefined, scope.signal);
+    const release = await this.gate.enter(scope);
     this.active = true;
     try {
+      scope.start?.(this.timeout);
       scope.check();
       return await this.port.execute(command, scope);
     } finally {
@@ -183,25 +185,24 @@ export class Revision {
       [declareFactory]: create(service),
       lifetime: declared.lifetime,
       linger: declared.linger,
-      [admitFactory]: () => this.gate.enter(Math.max(1, Math.floor(this.timeout / 2))),
+      [admitFactory]: () => this.gate.enter(),
       methods: {
         handle: async (environment: Scope, context: Context, value: unknown): Promise<void> => {
           const exchange = IngressExchange.claim(value);
           if (!this.port.ingress)
             throw new Error("This host does not serve incoming HTTP for source Orbs yet");
-          const entered = new Context(
-            context.session,
-            context.root,
-            context.invocation,
+          const entered = deriveContext(
+            context,
             context.session.kernel.command(KernelOp.EnterExecution, {
               call: context.invocation!.id,
               context: context.frame || undefined,
             }),
           );
           const scope = environment.exchange({ context: entered });
-          const release = await this.gate.enter(undefined, scope.signal);
+          const release = await this.gate.enter(scope);
           this.active = true;
           try {
+            scope.start?.(this.timeout);
             scope.check();
             await this.port.ingress(
               { environment: environment.id, service, method },
@@ -330,7 +331,7 @@ export class Revision {
         [declareFactory]: create(alias, binding),
         lifetime: service.lifetime,
         linger: service.linger,
-        [admitFactory]: () => this.gate.enter(Math.max(1, Math.floor(this.timeout / 2))),
+        [admitFactory]: () => this.gate.enter(),
         methods: Object.fromEntries(
           Object.keys(service.methods).map((method) => {
             // The guest selects the method by this export slot through its Load table.
@@ -344,10 +345,8 @@ export class Revision {
               context: Context,
               input: Encoded,
             ): Promise<Encoded> => {
-              const entered = new Context(
-                context.session,
-                context.root,
-                context.invocation,
+              const entered = deriveContext(
+                context,
                 context.session.kernel.command(KernelOp.EnterExecution, {
                   call: context.invocation!.id,
                   context: context.frame || undefined,
@@ -402,10 +401,8 @@ export class Revision {
         handle: async (context, input) => {
           if (!rootScope || this.scopes.get(rootScope.id) !== rootScope)
             throw new Error("Contribution Orb scope is unavailable");
-          const entered = new Context(
-            context.session,
-            context.root,
-            context.invocation,
+          const entered = deriveContext(
+            context,
             context.session.kernel.command(KernelOp.EnterExecution, {
               call: context.invocation!.id,
               context: context.frame || undefined,
@@ -467,7 +464,7 @@ export class Revision {
           release();
         }
       },
-      [admitFactory]: () => this.gate.enter(Math.max(1, Math.floor(this.timeout / 2))),
+      [admitFactory]: () => this.gate.enter(),
       [releaseEnvironment]: async (environment: Environment) => {
         const scope = this.scopes.get(environment.id);
         if (!scope) return;

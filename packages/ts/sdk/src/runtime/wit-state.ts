@@ -11,6 +11,8 @@ export function witReference(reference: DynamicReference, decode?: WitDecoder): 
     get ready() {
       return reference.ready;
     },
+    /** Wait under the caller's deadline and cancellation. */
+    readyWithContext: (context) => reference.readyWithContext(context),
     /** Read lifecycle status through the original reference. */
     get status() {
       return reference.status;

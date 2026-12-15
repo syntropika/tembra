@@ -30,6 +30,7 @@
  * call completes without a terminal frame (cancellation, trap, timeout): the latter is a failure,
  * never a truncated end.
  */
+import { interruption } from "../runtime/deadlines.ts";
 import { refusal, reply } from "./codec.ts";
 import { failure as fault } from "../error.ts";
 import { decodeAsyncHostRequest, decodeHostRequest } from "./host-protocol.ts";
@@ -214,7 +215,10 @@ export class NativeIngress {
   begun(): void {
     const signal = this.scope.signal;
     if (!signal) return;
-    const cancel = () => this.#cancel();
+    const cancel = () => {
+      this.scope.cancel();
+      this.#cancel();
+    };
     this.#detach = () => signal.removeEventListener("abort", cancel);
     if (signal.aborted) cancel();
     else signal.addEventListener("abort", cancel, { once: true });
@@ -532,7 +536,8 @@ export class NativeIngress {
     // A refusal's completion repeats it untyped; the typed `refused` event already reached the
     // exchange, whose head reports it. The call itself reports its own completion, so a trap,
     // deadline or cancellation stays the call's failure.
-    const outcome = error !== undefined ? fault(error) : undefined;
+    const cause = interruption(this.scope.signal, this.scope.deadline);
+    const outcome = cause ?? (error !== undefined ? fault(error) : undefined);
     // A host-driven end (cancellation, trap, timeout) completes without a terminal frame.
     this.#endDelivery(outcome ?? new Error("the HTTP handler callback ended"));
     this.#closeRequest();
@@ -543,6 +548,7 @@ export class NativeIngress {
     } catch (finishing) {
       this.#failure ??= finishing;
     }
+    if (cause !== undefined) return this.#settle.reject(cause);
     if (this.#failure !== undefined) return this.#settle.reject(this.#failure);
     if (outcome !== undefined) return this.#settle.reject(outcome);
     this.#settle.resolve();

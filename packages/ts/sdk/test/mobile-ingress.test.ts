@@ -315,9 +315,9 @@ test("signal cancellation reaches the native call; the body and trailers fail, t
     }),
   });
   const failure = await pending.catch((error) => error);
-  expect(String(failure)).toContain("callback cancelled");
+  expect(failure).toMatchObject({ code: "cancelled", reason: "root" });
   await expect(response.trailers).rejects.toBe(failure);
-  expect(String(await ended)).toContain("callback cancelled");
+  expect(await ended).toMatchObject({ code: "cancelled", reason: "root" });
   expect(f.kinds().at(-1)).toBe("finish");
   // A cancellation after completion never reaches the next exchange.
   controller.abort();

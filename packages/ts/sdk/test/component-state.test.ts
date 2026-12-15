@@ -83,6 +83,7 @@ function fixture(onPatch?: () => void) {
     ]),
   );
   const context = {
+    deadline: () => undefined,
     check: () => {
       contextChecks++;
     },
@@ -254,6 +255,7 @@ test("cancelled typed patches answer cancelled without running the patch", () =>
   const state = fixture();
   const signal = AbortSignal.abort(new Error("cancelled"));
   const context = {
+    deadline: () => undefined,
     signal,
     check: () => {
       throw signal.reason;
@@ -319,6 +321,7 @@ test("cancelled physical state work retains its admitted signal after logical ro
   const cancelled = new AbortController();
   let ended = false;
   const context = {
+    deadline: () => undefined,
     get signal() {
       if (ended) throw new Error("expired root signal lookup");
       return cancelled.signal;
@@ -358,7 +361,11 @@ test("cancellation during a rejected patch does not hide an unrelated structured
     cancelled.abort(new Error("cancelled"));
     throw refusal;
   });
-  const context = { signal: cancelled.signal, check() {} } as unknown as Context;
+  const context = {
+    signal: cancelled.signal,
+    deadline: () => undefined,
+    check() {},
+  } as unknown as Context;
   const execution = state.scope.exchange({ context });
   expect(() =>
     execution.sync({

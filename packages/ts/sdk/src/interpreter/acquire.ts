@@ -11,7 +11,7 @@
 import type { Declaration } from "../authoring/declaration.ts";
 import type { DynamicReference } from "../authoring/types.ts";
 import type { Context } from "../runtime/context.ts";
-import { checkSignal, combinedSignal } from "../runtime/signals.ts";
+import { checkSignal } from "../runtime/signals.ts";
 
 /**
  * Acquire `service` at `key` for the admitted invocation of `context` and publish it with
@@ -41,7 +41,7 @@ export async function acquireReference<T>(
     context,
   );
   try {
-    await session.calls.observe(reference.ready, combinedSignal(context.signal, ended));
+    await session.handles.readyWithContext(session.handles.reference(reference), context, ended);
     // The invocation, root or callback may have ended while readiness was pending.
     context.check();
     checkSignal(ended);

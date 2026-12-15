@@ -1,3 +1,5 @@
+import { waitWithin } from "../src/runtime/deadlines.ts";
+import { combinedSignal } from "../src/runtime/signals.ts";
 import { bindingName } from "../src/interpreter/component/names.ts";
 // Browser reference views: generated spellings, the host resource class and the scope guards.
 // Real JCO glue and Chrome execution are qualified by `prepared-component-browser.ts`.
@@ -239,6 +241,13 @@ function session() {
       requirement: (_: unknown, service: string) => ({ service, apiVersion: 1, methods: ["add"] }),
     },
     handles: {
+      readyWithContext(record: { key: string }, context: Context, ended: AbortSignal) {
+        return waitWithin(
+          ready.get(record.key) ?? Promise.resolve(),
+          combinedSignal(context.signal, ended),
+          context.deadline(),
+        );
+      },
       hold(_service: string, key: readonly string[], _options: unknown, context: Context) {
         const name = key.join("/");
         const reference = {
@@ -313,6 +322,7 @@ describe("component scope reference views", () => {
     const context = (root: number, invocation = true) =>
       ({
         root,
+        deadline: () => undefined,
         signal: new AbortController().signal,
         ...(invocation ? { invocation: { id: root } } : {}),
         check() {},

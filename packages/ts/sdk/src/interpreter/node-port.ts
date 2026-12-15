@@ -1,3 +1,4 @@
+import { interruption } from "../runtime/deadlines.ts";
 import { Buffer } from "node:buffer";
 import { refusal, reply } from "./codec.ts";
 import { failure as fault } from "../error.ts";
@@ -12,6 +13,7 @@ import type { HttpField } from "./http-provider.ts";
 import { ingressPacket, NativeIngress, type CarrierEvent } from "./native-ingress.ts";
 import {
   answer,
+  platformCallback,
   type ExecutionScope,
   type IngressDispatch,
   type InterpreterPort,
@@ -34,11 +36,12 @@ export class NodePort implements InterpreterPort {
 
   /** Keep factory calls synchronous while decoding each host request once. */
   declare(packet: string, scope: ExecutionScope): unknown {
-    return answer(
-      this.transport.declare(packet, (request) =>
-        respond(() => scope.sync(decodeHostRequest(request))),
-      ),
+    const result = this.transport.declare(platformCallback(packet, scope), (request) =>
+      respond(() => scope.sync(decodeHostRequest(request))),
     );
+    const cause = interruption(scope.signal, scope.deadline);
+    if (cause !== undefined) throw cause;
+    return answer(result);
   }
 
   /** Finish the native ticket only after admitted host operations physically settle. */
@@ -49,24 +52,29 @@ export class NodePort implements InterpreterPort {
       // A cancelled caller ends the native callback scope, which also revokes pending standard
       // WASI calls that never pass through `scope.async`. Retained descriptors are unaffected.
       const signal = scope.signal;
-      const cancel = () => this.transport.cancel();
-      this.transport.dispatch(packet, (raw) => {
+      const cancel = () => {
+        scope.cancel();
+        this.transport.cancel();
+      };
+      this.transport.dispatch(platformCallback(packet, scope), (raw) => {
         try {
           const event = JSON.parse(raw);
           if (event.event === "complete") {
             signal?.removeEventListener("abort", cancel);
+            const cause = interruption(signal, scope.deadline);
             scope.cancel();
             Promise.allSettled([...pending])
               .then(() => {
                 try {
                   this.transport.finish();
+                  if (cause !== undefined) throw cause;
                   if (failure !== undefined) throw failure;
                   if (!Object.hasOwn(event.result, "ok")) throw fault(event.result.error);
                   if (typeof event.result.ok !== "string")
                     throw new Error("Invalid guest result packet");
                   resolve(event.result.ok);
                 } catch (error) {
-                  reject(error);
+                  reject(cause ?? error);
                 }
               })
               .catch(reject);
@@ -146,7 +154,7 @@ export class NodePort implements InterpreterPort {
     const { method, scheme, authority, pathWithQuery, fields } = exchange.request;
     try {
       transport.ingress(
-        ingressPacket(dispatch),
+        platformCallback(ingressPacket(dispatch), scope),
         {
           method,
           ...(scheme === undefined ? {} : { scheme }),

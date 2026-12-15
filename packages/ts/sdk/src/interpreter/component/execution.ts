@@ -1,3 +1,4 @@
+import { DEFAULT_CALLBACK_TIMEOUT_MS } from "../../runtime/deadlines.ts";
 /**
  * Installation of a compiled Orb through its application-owned prepared adapter.
  *
@@ -41,6 +42,8 @@ export interface ComponentOptions {
       filesystem?: Readonly<Record<string, FilesystemProvider>>;
       stdio?: StdioProvider;
     };
+  /** Maximum idle time while awaiting HTTP response data, in milliseconds. */
+  httpIdleTimeoutMs?: number;
   limits?: {
     memoryBytes?: number;
     timeoutMs?: number;
@@ -125,7 +128,7 @@ export async function openComponent(
   });
   const graph = query<Described>(contract, { kind: "describe" });
   checkAdapter(record, graph, prepared);
-  const timeout = positive("timeoutMs", options.limits?.timeoutMs ?? 10000);
+  const timeout = positive("timeoutMs", options.limits?.timeoutMs ?? DEFAULT_CALLBACK_TIMEOUT_MS);
   const memoryBytes = positive("memoryBytes", options.limits?.memoryBytes ?? 128 << 20);
   const fuel = BigInt(positive("fuel", options.limits?.fuel ?? 100_000_000));
   const maximumPages = Math.floor(memoryBytes / PAGE);
@@ -159,7 +162,11 @@ export async function openComponent(
     fuel,
   );
   try {
-    capabilities = await BrowserCapabilities.open(grants, options.providers ?? {});
+    capabilities = await BrowserCapabilities.open(
+      grants,
+      options.providers ?? {},
+      options.httpIdleTimeoutMs,
+    );
     if (system.includes("cli"))
       stdio = options.providers?.stdio?.(identity.name, installation.cli ?? {}) ?? {};
     const clocks = system.includes("clocks")

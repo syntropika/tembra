@@ -18,18 +18,20 @@ export const requires = Object.fromEntries(
  * the symbol of the SDK copy that installs them: Bun resolves the package to its sources, Node to
  * its published modules.
  */
-export function dependencies(signatures, signature) {
+export function dependencies(
+  signatures,
+  signature,
+  double = () => {
+    throw new TembraError(Errors.Released.Reference);
+  },
+) {
   return Object.entries(services).map(([orb, service]) => ({
     name: orb,
     apiVersion: 1,
     services: {
       [`${orb}::${service}`]: {
         [signature]: signatures[orb],
-        methods: {
-          double() {
-            throw new TembraError(Errors.Released.Reference);
-          },
-        },
+        methods: { double },
       },
     },
   }));

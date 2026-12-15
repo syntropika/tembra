@@ -2,7 +2,7 @@ import { checkSignal, combinedSignal } from "../runtime/signals.ts";
 import type { CapturedInvocation } from "#tembra-adapters";
 import type { Declaration } from "../authoring/declaration.ts";
 import type { DynamicReference, Resource } from "../authoring/types.ts";
-import type { Context } from "../runtime/context.ts";
+import { callbackContext, type Context } from "../runtime/context.ts";
 import type { State } from "../state.ts";
 import { portableState } from "../state/portable.ts";
 import { Code, Reason } from "../bridge/identifiers.ts";
@@ -108,8 +108,17 @@ export class Scope {
     let cancelled = false;
     const signal = authoritySignal(authority);
     // Keep the admitted root's signal through physical completion, including after logical cleanup.
-    const issued = "context" in authority && signal ? { ...authority, signal } : authority;
+    let issued = "context" in authority && signal ? { ...authority, signal } : authority;
+    let deadline = "context" in authority ? authority.context.deadline() : undefined;
     return {
+      get deadline() {
+        return deadline;
+      },
+      start: (timeout) => {
+        deadline ??= performance.now() + timeout;
+        if ("context" in issued)
+          issued = { ...issued, context: callbackContext(issued.context, deadline) };
+      },
       cancel: () => {
         if (cancelled) return;
         cancelled = true;
@@ -117,8 +126,8 @@ export class Scope {
       },
       ...(signal ? { signal } : {}),
       check: () => {
-        if ("context" in authority) authority.context.check();
-        if ("signal" in authority) checkSignal(authority.signal);
+        if ("context" in issued) issued.context.check();
+        if ("signal" in issued) checkSignal(issued.signal);
       },
       sync: (request) => this.sync(request, issued),
       async: (request) => {
@@ -478,11 +487,21 @@ export class Scope {
         );
       }
       case "reference.ready": {
-        const owner = authoritySignal(authority);
-        await this.declaration.session.calls.observe(
-          this.reference(request, authority).reference.ready,
-          owner ? combinedSignal(owner, ended) : ended,
-        );
+        const session = this.declaration.session;
+        const { reference } = this.reference(request, authority);
+        if ("context" in authority) {
+          await session.handles.readyWithContext(
+            session.handles.reference(reference),
+            authority.context,
+            ended,
+          );
+        } else {
+          const owner = authoritySignal(authority);
+          await session.calls.observe(
+            reference.ready,
+            owner ? combinedSignal(owner, ended) : ended,
+          );
+        }
         return null;
       }
       case "reference.acquire":
@@ -515,6 +534,7 @@ export class Scope {
             lift(shape?.params, request.args) as unknown[],
             context,
             capture,
+            { abandon: ended },
           )) ?? null;
         // The provider may be an ordinary host implementation returning hostile JavaScript. Reply
         // with the checked capture, never with the original object graph.

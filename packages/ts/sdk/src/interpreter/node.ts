@@ -1,3 +1,4 @@
+import { DEFAULT_CALLBACK_TIMEOUT_MS } from "../runtime/deadlines.ts";
 import { NodePort } from "./node-port.ts";
 import { cliPacket } from "./cli.ts";
 import { createRequire } from "node:module";
@@ -18,6 +19,8 @@ export interface InterpreterOptions {
     filesystem?: Readonly<Record<string, DirectoryFilesystem>>;
     network?: readonly string[];
   };
+  /** Maximum idle time while awaiting HTTP response data, in milliseconds. */
+  httpIdleTimeoutMs?: number;
   limits?: { memoryBytes?: number; fuel?: number; packetBytes?: number; timeoutMs?: number };
   onLog?: (record: { orb: string; level: string; message: string }) => void;
 }
@@ -44,6 +47,7 @@ export class NodeExecution {
     this.#backend = new this.#binding.NodeInterpreter(
       JSON.stringify({
         limits: this.options.limits ?? {},
+        httpIdleTimeoutMs: this.options.httpIdleTimeoutMs,
         network: this.options.providers?.network ?? [],
         filesystem: Object.fromEntries(
           Object.entries(this.options.providers?.filesystem ?? {}).map(([name, provider]) => [
@@ -94,10 +98,11 @@ export class NodeExecution {
     );
     try {
       const transport = new NodePort(port);
-      return new Revision(transport, artifact, this.options.limits?.timeoutMs ?? 10000).definition(
-        identity,
-        prepared,
-      );
+      return new Revision(
+        transport,
+        artifact,
+        this.options.limits?.timeoutMs ?? DEFAULT_CALLBACK_TIMEOUT_MS,
+      ).definition(identity, prepared);
     } catch (error) {
       port.close();
       throw error;

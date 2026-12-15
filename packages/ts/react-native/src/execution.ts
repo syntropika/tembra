@@ -199,6 +199,7 @@ export class MobileExecution implements MobileBackend {
         this.options.engine ? base64(this.options.engine) : "",
         JSON.stringify({
           limits: this.options.limits ?? {},
+          httpIdleTimeoutMs: this.options.httpIdleTimeoutMs,
           filesystem: Object.fromEntries(
             Object.entries(this.options.providers?.filesystem ?? {}).map(([name, provider]) => [
               name,
