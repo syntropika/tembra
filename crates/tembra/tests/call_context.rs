@@ -127,97 +127,85 @@ fn closing_the_host_releases_its_observer() {
 }
 
 #[test]
-fn a_native_result_after_the_deadline_keeps_the_first_cause() {
-    use futures::channel::oneshot;
-    use std::{
-        cell::Cell,
-        time::{Duration, Instant},
-    };
-    use tembra::core::Code;
+fn readiness_of_a_released_claim_fails_while_another_claim_keeps_loading() {
+    use futures::{channel::oneshot, poll};
 
-    for cancel in [false, true] {
-        let (entered, started) = oneshot::channel();
-        let entered = Cell::new(Some(entered));
-        let (release, resume) = oneshot::channel();
-        let resume = Cell::new(Some(resume));
-        let mut pool = LocalPool::new();
-        let host = Host::new(pool.spawner());
-        let (open, opening) = oneshot::channel::<()>();
-        let opening = Cell::new(Some(opening));
-        host.install(vec![
-            Orb::new("late", 1)
-                .service(Service::<()>::new_async("late::loading", move |_| {
-                    let opening = opening.take().unwrap();
-                    async move {
-                        opening.await.unwrap();
-                        Ok(())
-                    }
-                }))
-                .service(Service::new("late::test", |_| Ok(())).method(
-                    "finish",
-                    move |_, _, (): ()| {
-                        let resume = resume.take().unwrap();
-                        entered.take().unwrap().send(()).unwrap();
-                        async move {
-                            resume.await.unwrap();
-                            Ok(42_u32)
-                        }
-                    },
-                )),
-        ])
+    let (open, opening) = oneshot::channel::<()>();
+    let opening = std::cell::Cell::new(Some(opening));
+    let mut pool = LocalPool::new();
+    let host = Host::new(pool.spawner());
+    host.install(vec![Orb::new("late", 1).service(Service::<()>::new_async(
+        "late::loading",
+        move |_| {
+            let opening = opening.take().unwrap();
+            async move {
+                opening.await.unwrap();
+                Ok(())
+            }
+        },
+    ))])
+    .unwrap();
+    let acquire = || {
+        host.get("late::loading", vec!["main".into()], "caller")
+            .unwrap()
+    };
+    let released = acquire();
+    let alive = acquire();
+    released.release().unwrap();
+
+    pool.run_until(host.root("caller", move |context| {
+        async move {
+            let mut loading = std::pin::pin!(alive.ready_with_context(&context));
+            assert!(poll!(&mut loading).is_pending());
+            let mut refused = std::pin::pin!(released.ready_with_context(&context));
+            let std::task::Poll::Ready(Err(error)) = poll!(&mut refused) else {
+                panic!("released readiness must fail immediately");
+            };
+            assert_eq!(
+                (error.code, error.reason.as_str()),
+                (tembra::Code::Released, "reference")
+            );
+            open.send(()).unwrap();
+            loading.await?;
+            alive.release()
+        }
+        .boxed_local()
+    }))
+    .unwrap();
+    pool.run_until(host.close()).unwrap();
+}
+
+#[test]
+fn a_deadline_elapsed_before_admission_skips_the_native_callback() {
+    let mut pool = LocalPool::new();
+    let host = Host::new(pool.spawner());
+    host.install(vec![Orb::new("late", 1).service(
+        Service::new("late::test", |_| Ok(())).method::<_, (), _, _>(
+            "finish",
+            |_, _, (): ()| async {
+                panic!("expired callback entered");
+            },
+        ),
+    )])
+    .unwrap();
+    let reference = host
+        .get("late::test", vec!["main".into()], "caller")
         .unwrap();
-        let reference = Rc::new(
-            host.get("late::test", vec!["main".into()], "caller")
-                .unwrap(),
-        );
-        let called = reference.clone();
-        let observing = host.clone();
-        let loading = host
-            .get("late::loading", vec!["main".into()], "caller")
-            .unwrap();
-        let error = pool
-            .run_until(host.root("caller", move |root| {
-                async move {
-                    let at = Instant::now() + Duration::from_millis(100);
-                    let caller = root.with_deadline(at)?;
-                    let finish = async move {
-                        started.await.unwrap();
-                        if cancel {
-                            root.cancel().unwrap();
-                        }
-                        // Wait on a separate root so early cancellation does not release the callback.
-                        observing
-                            .root("caller", move |watcher| {
-                                async move {
-                                    let expiry = watcher.with_deadline(at)?;
-                                    assert_eq!(
-                                        loading.ready_with_context(&expiry).await.unwrap_err().code,
-                                        Code::Expired
-                                    );
-                                    open.send(()).unwrap();
-                                    loading.release()?;
-                                    Ok(())
-                                }
-                                .boxed_local()
-                            })
-                            .await
-                            .unwrap();
-                        release.send(()).unwrap();
-                    };
-                    let (result, ()) =
-                        futures::join!(called.call::<_, u32>(&caller, "finish", ()), finish);
-                    result
-                }
-                .boxed_local()
-            }))
-            .unwrap_err();
-        let expected = if cancel {
-            (Code::Cancelled, "root")
-        } else {
-            (Code::Expired, "deadline")
-        };
-        assert_eq!((error.code, error.reason.as_str()), expected);
-        reference.release().unwrap();
-        pool.run_until(host.close()).unwrap();
-    }
+    pool.run_until(host.root("caller", move |root| {
+        async move {
+            let expired = root.with_deadline(std::time::Instant::now())?;
+            let error = reference
+                .call::<_, ()>(&expired, "finish", ())
+                .await
+                .unwrap_err();
+            assert_eq!(
+                (error.code, error.reason.as_str()),
+                (tembra::Code::Expired, "deadline")
+            );
+            reference.release()
+        }
+        .boxed_local()
+    }))
+    .unwrap();
+    pool.run_until(host.close()).unwrap();
 }

@@ -93,6 +93,13 @@ impl Reference {
         if !self.host.same(&context.host) {
             return Err(Error::invalid(Reason::Context, "foreign host context"));
         }
+        if self.released.released.get() {
+            return Err(Error::new(
+                core::Code::Released,
+                Reason::Reference,
+                "the reference was released",
+            ));
+        }
         context.check()?;
         self.check_readiness_wait(context)?;
         context.wait(self.ready()).await

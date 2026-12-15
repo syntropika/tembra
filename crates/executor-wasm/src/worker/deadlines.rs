@@ -32,6 +32,21 @@ async fn default_and_propagated_deadlines_drop_pending_callbacks() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn expired_dispatches_refuse_entry_and_discard_late_results() {
+    let at = tokio::time::Instant::now() + Duration::from_secs(1);
+    let late = within(at.into_std(), async {
+        tokio::time::advance(Duration::from_secs(2)).await;
+        7
+    });
+    assert_eq!(late.await, None);
+
+    let skipped = within(at.into_std(), async {
+        panic!("expired callback was polled")
+    });
+    assert_eq!(skipped.await, None);
+}
+
 #[test]
 fn factory_readiness_waits_for_the_permit_and_a_caller_can_cancel() {
     let engine = Engine::new(Limits::default()).unwrap();

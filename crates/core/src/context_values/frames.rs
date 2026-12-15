@@ -40,6 +40,8 @@ impl crate::host::Inner {
             .roots
             .get(&root)
             .ok_or_else(|| invalid("context root has ended"))?;
+        // Bound each ancestry walk to 64 frames and all live branches of a root to 4096
+        // frames, leaving room for sibling calls without allowing unbounded retained metadata.
         if depth > 64 || root_record.contexts.len() >= 4096 {
             return Err(Error::new(
                 Code::Exhausted,

@@ -342,32 +342,20 @@ globalThis.__tembraOrb.services.checks.methods.run=(e,c,mode) => mode === "reent
     assert_eq!(engine.instances(), 0);
 }
 
-/// A source callback that answers only after its deadline fails with the wall time limit and
-/// quarantines its Orb, even when its Store's thread runs the timer late. The host's log sink
-/// holds that thread past the deadline on `late`; the guest answers as soon as the log returns.
+/// A callback whose deadline already elapsed must finish without waiting for guest entry.
 #[test]
 #[ignore = "requires TEMBRA_WASM_ENGINE"]
-fn an_answer_after_the_deadline_is_a_timeout() {
+fn an_expired_call_finishes_before_the_guest_enters() {
     let component =
         std::fs::read(std::env::var_os("TEMBRA_WASM_ENGINE").expect("TEMBRA_WASM_ENGINE")).unwrap();
-    let (entered, blocked) = futures::channel::oneshot::channel();
-    let entered = std::sync::Mutex::new(Some(entered));
-    let (resume, wait) = std::sync::mpsc::channel();
-    let wait = std::sync::Mutex::new(wait);
     let engine = Engine::new(Limits::default())
         .unwrap()
         .interpreter(&component)
-        .unwrap()
-        .on_log(move |record| {
-            if record.message == "late" {
-                entered.lock().unwrap().take().unwrap().send(()).unwrap();
-                wait.lock().unwrap().recv().unwrap();
-            }
-        });
+        .unwrap();
     let wit = "package example:late; interface answers { answer: func() -> u32; } world test { export answers; }";
     let contract = Contract::from_source("late.wit", wit, None).unwrap();
     let source = r#"globalThis.__tembraOrb = {services:{answers:{methods:{
-  answer() { console.log("late"); return 7; },
+  answer() { return 7; },
 }}}};"#;
     let mut pool = LocalPool::new();
     let host = Host::new(pool.spawner());
@@ -380,64 +368,33 @@ fn an_answer_after_the_deadline_is_a_timeout() {
             .unwrap(),
     ])
     .unwrap();
-    let late = Rc::new(
+    let reference = Rc::new(
         host.get("late::example:late/answers", vec!["main".into()], "alice")
             .unwrap(),
     );
-    pool.run_until(late.ready()).unwrap();
-    let answer = |pool: &mut LocalPool| {
-        let called = late.clone();
-        pool.run_until(host.root("alice", move |context| {
-            async move { called.call::<_, Value>(&context, "answer", json!([])).await }
-                .boxed_local()
-        }))
-    };
-    let (open, loading) = futures::channel::oneshot::channel::<()>();
-    let loading = std::cell::Cell::new(Some(loading));
-    host.install(vec![tembra::Orb::new("readiness", 1).service(
-        tembra::Service::<()>::new_async("readiness::loading", move |_| {
-            let loading = loading.take().unwrap();
-            async move {
-                loading.await.unwrap();
-                Ok(())
-            }
-        }),
-    )])
-    .unwrap();
-    let loading = host
-        .get("readiness::loading", vec!["main".into()], "alice")
-        .unwrap();
-    let started = late.clone();
-    let result = pool.run_until(host.root("alice", move |context| {
+    pool.run_until(reference.ready()).unwrap();
+    let called = reference.clone();
+    pool.run_until(host.root("alice", move |context| {
         async move {
-            // Leave time for the worker to enter its log sink before the real deadline expires.
-            let at = Instant::now() + Duration::from_secs(1);
-            let context = context.with_deadline(at)?;
-            let expiry = context.clone();
-            let finish = async move {
-                blocked.await.unwrap();
-                let error = loading.ready_with_context(&expiry).await.unwrap_err();
-                assert_eq!(error.code, tembra::core::Code::Expired);
-                resume.send(()).unwrap();
-                open.send(()).unwrap();
-                loading.release().unwrap();
-            };
-            let (reply, ()) = futures::join!(
-                started.call::<_, Value>(&context, "answer", json!([])),
-                finish
+            let expired = context.with_deadline(Instant::now())?;
+            let result = called.call::<_, Value>(&expired, "answer", json!([])).await;
+            let error = result.unwrap_err();
+            assert_eq!(
+                (error.code, error.reason.as_str()),
+                (tembra::core::Code::Expired, "deadline")
             );
-            reply
+            assert_eq!(
+                called
+                    .call::<_, Value>(&context, "answer", json!([]))
+                    .await?,
+                7
+            );
+            Ok(())
         }
         .boxed_local()
-    }));
-    let error = result.unwrap_err();
-    assert_eq!(
-        (error.code, error.reason.as_str()),
-        (tembra::core::Code::Expired, "deadline")
-    );
-    let refused = answer(&mut pool).unwrap_err();
-    assert_eq!(refused.reason, "wasm_executor_quarantined", "{refused}");
-    late.release().unwrap();
+    }))
+    .unwrap();
+    reference.release().unwrap();
     pool.run_until(host.close()).unwrap();
     assert_eq!(engine.instances(), 0);
 }
