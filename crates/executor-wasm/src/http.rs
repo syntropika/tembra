@@ -6,6 +6,7 @@
 use std::{future::Future, net::IpAddr, pin::Pin, sync::Arc};
 
 mod transport;
+pub(crate) use transport::DEFAULT_IDLE_TIMEOUT;
 pub(crate) use transport::{CallOwned, Commands, Exchange, Held, Ledger, Transport};
 use wasmtime_wasi_http::{RequestOptions, WasiBody, WasiHttpHooks};
 
@@ -161,6 +162,8 @@ pub(crate) struct Admission {
     /// response head is dropped when it resolves. A body the call reads is closed through the
     /// Store's command boundary (`Transport::commands`).
     pub(crate) cancelled: Option<Cancelled>,
+    /// The absolute deadline of the callback that initiated the connection.
+    pub(crate) deadline: std::time::Instant,
 }
 
 /// A cloneable signal of a compiled call's cancellation or end.
@@ -238,6 +241,7 @@ impl WasiHttpHooks for Hooks {
                 let exchange = Exchange {
                     sending_call: admission.call,
                     handling: Box::into_pin(response),
+                    deadline: admission.deadline,
                 };
                 transport.send(target, request, options, exchange).await
             };

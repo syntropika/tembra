@@ -230,18 +230,22 @@ impl Environment {
             contract,
             hook_bindings,
         )?;
-        let admission = environment.session.reserve_factory().await?;
         declaration
             .with_context_async(|context| {
                 let scope = Scope::Declaration(declaration.clone(), Some(context.clone()));
                 let environment = &environment;
                 async move {
+                    let signal = context.signal();
+                    let admission = environment
+                        .session
+                        .admit(Some(&signal), context.deadline()?)
+                        .await?;
                     environment
                         .session
                         .dispatch(
                             admission,
                             crate::abi::Operation::Declare,
-                            Some(&context.signal()),
+                            Some(&signal),
                             GuestCommand::Create {
                                 environment: id,
                                 service: environment.service.as_deref(),
@@ -398,7 +402,11 @@ impl Environment {
         packet: GuestCommand<'_>,
         carrier: Carrier,
     ) -> Result<Value> {
-        let admission = self.session.admit(cancellation.as_ref()).await?;
+        let deadline = match (&scope, &cancellation) {
+            (Scope::Call(context), Some(_)) => context.deadline()?,
+            _ => None,
+        };
+        let admission = self.session.admit(cancellation.as_ref(), deadline).await?;
         if cancellation.is_some() {
             // Authority can expire while the callback waits behind another one.
             Self::authorize(&scope)?;

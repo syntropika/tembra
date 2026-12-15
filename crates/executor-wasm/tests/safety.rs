@@ -218,7 +218,15 @@ fn scope_cleanup_and_termination() {
                     .call::<_, Value>(&context, "run", json!([mode]))
                     .await
                     .unwrap_err();
-                assert!(error.to_string().contains("interpreter trap"));
+                if mode == "hang" {
+                    assert_eq!(
+                        (error.code, error.reason.as_str()),
+                        (tembra::core::Code::Expired, "deadline"),
+                        "{error}"
+                    );
+                } else {
+                    assert!(error.message.contains("interpreter trap"), "{error}");
+                }
                 let error = called
                     .call::<_, Value>(&context, "run", json!(["read"]))
                     .await
@@ -238,7 +246,7 @@ fn scope_cleanup_and_termination() {
 /// Creating a new object on a causally occupied interpreter fails without quarantining that VM.
 #[test]
 #[ignore = "requires TEMBRA_WASM_ENGINE"]
-fn causal_factory_wait_is_bounded_and_recoverable() {
+fn causal_factory_wait_is_refused_and_recoverable() {
     let component =
         std::fs::read(std::env::var_os("TEMBRA_WASM_ENGINE").expect("TEMBRA_WASM_ENGINE")).unwrap();
     let engine = Engine::new(Limits {
@@ -260,7 +268,6 @@ globalThis.__tembraOrb.services.checks.methods.run=(e,c,mode) => mode === "reent
     );
     let mut pool = LocalPool::new();
     let host = Host::new(pool.spawner());
-    let creating = host.clone();
     let bridge = tembra::Orb::new("bridge", 1).service(
         tembra::Service::new("bridge::example:safety/bridge", |_| Ok(()))
             .signature(
@@ -273,17 +280,14 @@ globalThis.__tembraOrb.services.checks.methods.run=(e,c,mode) => mode === "reent
                     .remove(0)
                     .signature,
             )
-            .method("bounce", move |_, _, _: Vec<Value>| {
-                let host = creating.clone();
-                async move {
-                    let next = host.get(
-                        "safe::example:safety/checks",
-                        vec!["reentrant".into()],
-                        "alice",
-                    )?;
-                    next.ready().await?;
-                    Ok(0_u32)
-                }
+            .method("bounce", move |_, context, _: Vec<Value>| async move {
+                let next = context.get(
+                    "safe::example:safety/checks",
+                    vec!["reentrant".into()],
+                    Default::default(),
+                )?;
+                next.ready_with_context(&context).await?;
+                Ok(0_u32)
             }),
     );
     host.install(vec![
@@ -308,7 +312,7 @@ globalThis.__tembraOrb.services.checks.methods.run=(e,c,mode) => mode === "reent
                 .call::<_, Value>(&context, "run", json!(["reentry"]))
                 .await
                 .unwrap_err();
-            assert!(error.to_string().contains("factory admission"), "{error}");
+            assert!(error.to_string().contains("causal reentry"), "{error}");
             assert_eq!(
                 called
                     .call::<_, Value>(&context, "run", json!(["read"]))

@@ -38,9 +38,14 @@ fn compile<T: Send>(work: impl FnOnce() -> wasmtime::Result<T> + Send) -> Result
 #[derive(Clone, Copy, Debug, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Limits {
+    /// Defaults to 128 MiB to fit a small interpreter and its guest heap.
     pub memory_bytes: usize,
+    /// Defaults to 100 million Wasmtime fuel units to bound guest computation.
     pub fuel: u64,
+    /// Defaults to 8 MiB to bound allocations at the worker boundary.
     pub packet_bytes: usize,
+    /// Fallback callback deadline in milliseconds when the caller provides none.
+    /// The audit B37 policy allows 30 seconds for ordinary callbacks.
     pub timeout_ms: u64,
 }
 
@@ -51,7 +56,7 @@ impl Default for Limits {
             memory_bytes: 128 << 20,
             fuel: 100_000_000,
             packet_bytes: 8 << 20,
-            timeout_ms: 10_000,
+            timeout_ms: 30_000,
         }
     }
 }
@@ -64,6 +69,7 @@ pub struct Engine {
     pub(crate) interpreter: Option<Arc<Module>>,
     compiled: Arc<Mutex<BTreeMap<[u8; 32], Weak<Component>>>>,
     pub(crate) limits: Limits,
+    pub(crate) http_idle_timeout: std::time::Duration,
     pub(crate) providers: Providers,
     pub(crate) active_instances: Arc<AtomicUsize>,
     /// Exported WIT resources held in compiled Stores on behalf of native owners.
@@ -147,6 +153,9 @@ impl Engine {
             || limits.fuel == 0
             || limits.packet_bytes == 0
             || limits.timeout_ms == 0
+            || std::time::Instant::now()
+                .checked_add(std::time::Duration::from_millis(limits.timeout_ms))
+                .is_none()
         {
             return Err(failure(
                 "interpreter limits must be positive and the Wasm memory bound must fit wasm32 with at least 2 MiB",
@@ -169,6 +178,7 @@ impl Engine {
             interpreter: None,
             compiled: Arc::default(),
             limits,
+            http_idle_timeout: crate::http::DEFAULT_IDLE_TIMEOUT,
             providers: Providers::default(),
             active_instances: Arc::default(),
             live_resources: Arc::default(),
@@ -176,6 +186,20 @@ impl Engine {
             open_files: open_files(),
             stream_adapter: Arc::default(),
         })
+    }
+
+    /// Set the maximum idle time for WASI HTTP reads on this engine.
+    /// Shorter guest read timeouts still apply. The default is five minutes,
+    /// matching the stream idle policy selected in audit B37.
+    pub fn http_idle_timeout(mut self, timeout: std::time::Duration) -> Result<Self> {
+        if timeout.is_zero() || std::time::Instant::now().checked_add(timeout).is_none() {
+            return Err(tembra::Error::invalid(
+                tembra::core::Reason::Deadline,
+                "HTTP idle timeout must be positive and fit the monotonic clock",
+            ));
+        }
+        self.http_idle_timeout = timeout;
+        Ok(self)
     }
 
     /// Count live Wasm Stores retained by this engine's prepared or installed Orbs.

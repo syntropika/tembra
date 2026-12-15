@@ -18,7 +18,6 @@ pub(super) struct State {
     limits: StoreLimits,
     pub(super) events: Option<Sender<Event>>,
     pub(super) packet_bytes: usize,
-    deadline: Option<std::time::Instant>,
     /// A synchronous reply waiting for the guest's matching `sync_read`.
     reply: Option<Vec<u8>>,
     /// Standard WASI context and resources of this revision; dropped with the Store.
@@ -260,15 +259,17 @@ struct CallbackAuthority(crate::io::CallbackScope);
 
 impl crate::http::Authority for CallbackAuthority {
     fn admit(&self) -> Result<crate::http::Admission, crate::http::Refusal> {
-        if !self.0.active() {
-            return Err(crate::http::Refusal::Ended("callback ended".into()));
-        }
+        let deadline = self
+            .0
+            .deadline()
+            .ok_or_else(|| crate::http::Refusal::Ended("callback ended".into()))?;
         // Source sends are callback-owned Store tasks: the Store ledger is their owner.
         Ok(crate::http::Admission {
             confirmation: Box::pin(std::future::ready(Ok(()))),
             call: None,
             // Source sends are aborted with their callback's Store tasks instead.
             cancelled: None,
+            deadline,
         })
     }
 }
@@ -339,44 +340,38 @@ fn forget_synchronous(state: &State) {
 }
 
 /// Serve one synchronous request while the guest stack waits; diagnostics need no scope.
-fn synchronous(state: &State, packet: String) -> std::result::Result<String, String> {
-    let mut refusals = state.refusals.lock().expect("refusals");
-    if packet == REFUSAL {
-        return Ok(refusals
-            .last
-            .take()
-            .map_or_else(|| "null".into(), |request| request.to_string()));
+async fn synchronous(state: &mut State, packet: String) -> std::result::Result<String, String> {
+    {
+        let mut refusals = state.refusals.lock().map_err(|error| error.to_string())?;
+        if packet == REFUSAL {
+            return Ok(refusals
+                .last
+                .take()
+                .map_or_else(|| "null".into(), |request| request.to_string()));
+        }
+        if packet.starts_with(REFUSED) {
+            refusals.name(serde_json::from_str::<Named>(&packet).ok());
+            return Ok("null".into());
+        }
+        refusals.last = None;
     }
-    if packet.starts_with(REFUSED) {
-        refusals.name(serde_json::from_str::<Named>(&packet).ok());
-        return Ok("null".into());
-    }
-    refusals.last = None;
-    drop(refusals);
     if let Some(result) = state.diagnostics.accept(&packet) {
         return result
             .map(|value| value.to_string())
             .map_err(|error| error.to_string());
     }
     let (id, reply) = request(state, packet, false)?;
-    let remaining = state
-        .deadline
-        .map(|deadline| deadline.saturating_duration_since(std::time::Instant::now()))
-        .unwrap_or_default();
-    let reply = std::pin::pin!(reply);
-    let deadline = std::pin::pin!(futures_timer::Delay::new(remaining));
-    match futures::executor::block_on(futures::future::select(reply, deadline)) {
-        futures::future::Either::Left((reply, _)) => match reply {
-            Ok(Err(refusal)) => {
-                state.refusals.lock().expect("refusals").synchronous(id);
-                Err(refusal)
-            }
-            Ok(reply) => reply,
-            Err(_) => Err("host callback scope ended".into()),
-        },
-        futures::future::Either::Right(_) => {
-            Err("host callback reply exceeded its deadline".into())
+    match reply.await {
+        Ok(Err(refusal)) => {
+            state
+                .refusals
+                .lock()
+                .map_err(|error| error.to_string())?
+                .synchronous(id);
+            Err(refusal)
         }
+        Ok(reply) => reply,
+        Err(_) => Err("host callback scope ended".into()),
     }
 }
 
@@ -427,7 +422,9 @@ fn linker(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<State>> {
                     let packet = std::str::from_utf8(packet)
                         .map_err(|_| wasmtime::Error::msg("host packet is not UTF-8"))?
                         .to_owned();
-                    synchronous(caller.data(), packet).map(String::into_bytes)
+                    synchronous(caller.data_mut(), packet)
+                        .await
+                        .map(String::into_bytes)
                 };
                 let (flag, reply) = match reply {
                     Ok(value) => (0, value),
@@ -495,7 +492,6 @@ pub(super) async fn instantiate(
                 .build(),
             events: None,
             packet_bytes: engine.limits.packet_bytes,
-            deadline: None,
             reply: None,
             ctx: wasi.build(),
             table: wasmtime::component::ResourceTable::new(),
@@ -520,7 +516,7 @@ pub(super) async fn instantiate(
     );
     store.limiter(|state| &mut state.limits);
     store.set_fuel(engine.limits.fuel)?;
-    store.fuel_async_yield_interval(Some(10_000))?;
+    store.fuel_async_yield_interval(Some(super::STORE_FUEL_YIELD_INTERVAL))?;
     let maximum = u32::try_from(engine.limits.memory_bytes / abi::PAGE_BYTES as usize)?;
     let memory = Memory::new(
         &mut store,
@@ -542,11 +538,16 @@ pub(super) async fn run(
     diagnostics: super::diagnostics::Diagnostics,
     standard: crate::io::StandardContext,
 ) -> super::Terminal {
-    let transport = crate::http::Transport::default();
+    let transport = crate::http::Transport::new(engine.http_idle_timeout);
     let outcome = async {
         let (mut store, driver) =
             instantiate(&engine, diagnostics, standard, transport.clone()).await?;
         while let Ok(mut command) = commands.recv() {
+            let deadline = super::callback_deadline(
+                std::time::Duration::from_millis(engine.limits.timeout_ms),
+                command.deadline,
+            )
+            .map_err(wasmtime::Error::new)?;
             // An ingress command issues its request before the guest runs.
             let mut packet = std::mem::take(&mut command.packet);
             if let Some(call) = command.ingress.take() {
@@ -561,23 +562,19 @@ pub(super) async fn run(
             store.data_mut().stream = command.stream.take();
             store.data_mut().events = Some(command.events.clone());
             *store.data().refusals.lock().expect("refusals") = Refusals::default();
-            store.data_mut().deadline = Some(
-                std::time::Instant::now()
-                    + std::time::Duration::from_millis(engine.limits.timeout_ms),
-            );
             store.set_fuel(engine.limits.fuel)?;
-            let result = super::within(
-                std::time::Duration::from_millis(engine.limits.timeout_ms),
-                driver.call(command.operation, packet, &mut store),
-            )
-            .await
-            .ok_or_else(|| {
-                wasmtime::Error::msg(
-                    "interpreter callback exceeded its wall time limit; Store quarantined",
-                )
-            })
-            .and_then(|result| result)
-            .map_err(|error| super::standard::attribute_trap(error, engine.interpreter.as_deref()));
+            let result =
+                super::within(deadline, driver.call(command.operation, packet, &mut store))
+                    .await
+                    .ok_or_else(|| wasmtime::Error::new(super::callback_expired()))
+                    .and_then(|result| result)
+                    .map_err(|error| {
+                        if error.is::<tembra::Error>() {
+                            error
+                        } else {
+                            super::standard::attribute_trap(error, engine.interpreter.as_deref())
+                        }
+                    });
             store.data_mut().events = None;
             store.data_mut().stream = None;
             let mut trapped = result.as_ref().map_or(true, |outcome| outcome.interrupted);
@@ -598,6 +595,11 @@ pub(super) async fn run(
                     result = Err(error);
                 }
             }
+            let deadline_error = result
+                .as_ref()
+                .err()
+                .and_then(|error| error.downcast_ref::<tembra::Error>())
+                .cloned();
             let result = result
                 .map(|outcome| outcome.value)
                 .unwrap_or_else(|error| {
@@ -619,9 +621,15 @@ pub(super) async fn run(
                 let error = result
                     .err()
                     .unwrap_or_else(|| "interpreter interrupted; Store quarantined".into());
-                *poison.lock().expect("poison state") = Some(error.clone());
+                if let Ok(mut poison) = poison.lock() {
+                    poison.get_or_insert_with(|| error.clone());
+                }
                 drop(store);
-                return Ok(vec![(command.events, error)]);
+                let cause = match deadline_error {
+                    Some(error) => super::Failed::Coded(error),
+                    None => super::Failed::Text(error),
+                };
+                return Ok(vec![(command.events, cause)]);
             }
             // A guest that failed with the host's refusal unchanged answers it.
             let named = store.data().refusals.lock().expect("refusals").named();
@@ -646,7 +654,7 @@ pub(super) async fn run(
             .map(|command| {
                 (
                     command.events,
-                    format!("interpreter initialization failed: {error:#}"),
+                    format!("interpreter initialization failed: {error:#}").into(),
                 )
             })
             .collect(),
@@ -658,7 +666,10 @@ pub(super) async fn run(
 pub(super) fn test_state(ctx: wasmtime_wasi::WasiCtx) -> State {
     let transport = crate::http::Transport::default();
     let scope = crate::io::CallbackScope::default();
-    scope.begin_callback();
+    scope.begin_callback(
+        std::time::Instant::now()
+            + std::time::Duration::from_millis(crate::Limits::default().timeout_ms),
+    );
     State {
         diagnostics: super::diagnostics::Diagnostics {
             orb: "standard-test".into(),
@@ -669,7 +680,6 @@ pub(super) fn test_state(ctx: wasmtime_wasi::WasiCtx) -> State {
         limits: StoreLimitsBuilder::new().build(),
         events: None,
         packet_bytes: 1 << 20,
-        deadline: None,
         reply: None,
         ctx,
         table: Default::default(),

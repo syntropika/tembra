@@ -11,6 +11,7 @@ use async_channel::{Receiver, Sender};
 use futures::{FutureExt, StreamExt, stream::FuturesUnordered};
 use serde_json::Value;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -25,6 +26,11 @@ pub(crate) mod diagnostics;
 
 /// Blocking threads of one Store's runtime, used by upstream WASI filesystem calls.
 const STORE_BLOCKING_THREADS: usize = 2;
+/// Yield every ten thousand Wasmtime fuel units. The Store scheduler uses this interval
+/// to poll deadlines and other tasks even while guest code computes.
+pub(crate) const STORE_FUEL_YIELD_INTERVAL: u64 = 10_000;
+#[cfg(test)]
+mod deadlines;
 mod runtime;
 mod standard;
 mod steps;
@@ -33,18 +39,38 @@ pub(crate) mod wasi;
 pub(crate) use runtime::check;
 pub(crate) use standard::{Pipe, PipeConsumer, StreamAdapter, adapter as stream_adapter};
 
-/// Await `work` for at most `timeout`; `None` is a timeout. A result after the deadline is a
-/// timeout too: a thread held past it, as a busy machine or a slow host callback holds it, runs
-/// the timer late, and `tokio::time::timeout` still returns a result that is ready by then.
-pub(crate) async fn within<F: std::future::Future>(
-    timeout: std::time::Duration,
-    work: F,
-) -> Option<F::Output> {
-    let started = tokio::time::Instant::now();
-    match tokio::time::timeout(timeout, work).await {
-        Ok(output) if started.elapsed() <= timeout => Some(output),
+/// Reject a result after the absolute deadline even if a busy worker ran the timer late.
+pub(crate) async fn within<F: Future>(deadline: Instant, work: F) -> Option<F::Output> {
+    let deadline = tokio::time::Instant::from_std(deadline);
+    if tokio::time::Instant::now() >= deadline {
+        return None;
+    }
+    match tokio::time::timeout_at(deadline, work).await {
+        Ok(output) if tokio::time::Instant::now() < deadline => Some(output),
         _ => None,
     }
+}
+
+/// Apply the host's fallback only when a caller did not propagate a deadline.
+pub(crate) fn callback_deadline(timeout: Duration, propagated: Option<Instant>) -> Result<Instant> {
+    match propagated {
+        Some(at) => Ok(at),
+        None => Instant::now().checked_add(timeout).ok_or_else(|| {
+            tembra::Error::invalid(
+                tembra::core::Reason::Deadline,
+                "callback deadline exceeds the monotonic clock",
+            )
+        }),
+    }
+}
+
+/// Report expiration with a stable code across both execution modes.
+pub(crate) fn callback_expired() -> tembra::Error {
+    tembra::Error::new(
+        tembra::core::Code::Expired,
+        tembra::core::Reason::Deadline,
+        "callback timed out at its wall time limit",
+    )
 }
 
 /// Why a callback failed, as its worker reports it. Only the worker's own code builds a variant
@@ -59,6 +85,16 @@ pub(crate) enum Failed {
     /// with unchanged: the call answers that very refusal, as a native one does. A source guest
     /// names it by the identity the executor gave it, never by its text.
     Host { request: u64, text: String },
+}
+
+impl std::fmt::Display for Failed {
+    /// Format the cause for quarantine diagnostics.
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Text(text) | Self::Host { text, .. } => out.write_str(text),
+            Self::Coded(error) => error.fmt(out),
+        }
+    }
 }
 
 impl Failed {
@@ -269,6 +305,8 @@ pub(crate) struct Command {
     pub(crate) operation: Operation,
     pub(crate) packet: String,
     pub(crate) events: Sender<Event>,
+    /// Absolute deadline of an admitted call. Queued cleanup starts its own budget on entry.
+    pub(crate) deadline: Option<Instant>,
     /// The typed request and head channel of an incoming HTTP call; never serialized.
     pub(crate) ingress: Option<crate::ingress::IngressCall>,
     /// The host-created end of a compiled call's byte-stream result; never serialized.
@@ -300,7 +338,13 @@ pub(crate) struct StreamCall {
 }
 
 /// Terminal completions that must wait until the Store and its runtime have stopped.
-pub(crate) type Terminal = Vec<(Sender<Event>, String)>;
+pub(crate) type Terminal = Vec<(Sender<Event>, Failed)>;
+
+/// Keep the Store's permit together with the caller's deadline through dispatch.
+pub(crate) struct Admitted {
+    _permit: futures::lock::OwnedMutexGuard<()>,
+    deadline: Option<Instant>,
+}
 
 struct Owner {
     commands: Option<mpsc::Sender<Command>>,
@@ -316,7 +360,7 @@ struct Owner {
     stopped: Arc<std::sync::atomic::AtomicBool>,
     heap_bytes: usize,
     diagnostics: diagnostics::Diagnostics,
-    admission_ms: u64,
+    callback_timeout: Duration,
     io: crate::io::SourceIo,
 }
 
@@ -429,7 +473,7 @@ impl Session {
         };
         let worker_diagnostics = diagnostics.clone();
         let terminal_diagnostics = diagnostics.clone();
-        let admission_ms = engine.limits.timeout_ms / 2;
+        let callback_timeout = Duration::from_millis(engine.limits.timeout_ms);
         let poison = Arc::new(Mutex::new(None));
         let worker_poison = poison.clone();
         let instances = engine.active_instances.clone();
@@ -471,25 +515,14 @@ impl Session {
             stopped,
             heap_bytes,
             diagnostics,
-            admission_ms,
+            callback_timeout,
             io,
         })))
     }
 
     /// Reserve the serialized interpreter before the host enters a synchronous factory.
     pub(crate) async fn reserve_factory(&self) -> Result<futures::lock::OwnedMutexGuard<()>> {
-        let admission = std::pin::pin!(self.wait_admission());
-        let deadline = std::pin::pin!(futures_timer::Delay::new(std::time::Duration::from_millis(
-            self.0.admission_ms
-        )));
-        match futures::future::select(admission, deadline).await {
-            futures::future::Either::Left((permit, _)) => permit,
-            futures::future::Either::Right(_) => Err(tembra::Error::new(
-                tembra::core::Code::Unavailable,
-                "wasm_executor_admission",
-                "factory admission exceeded its wait limit; possible causal reentry",
-            )),
-        }
+        self.wait_admission().await
     }
 
     /// Let a portable stream opt in to remote backpressure without retaining the Store.
@@ -598,6 +631,7 @@ impl Session {
             operation: Operation::Start,
             packet,
             events,
+            deadline: None,
             ingress: None,
             stream: None,
             arguments: None,
@@ -609,7 +643,7 @@ impl Session {
 
     /// Submit one callback, refusing reentry before it could deadlock on this Store.
     pub(crate) fn begin(&self, operation: Operation, packet: String) -> Result<Receiver<Event>> {
-        self.begin_with(operation, packet, Carrier::None)
+        self.begin_with(operation, packet, Carrier::None, None)
     }
 
     /// Submit an incoming HTTP callback for a platform port. The typed request travels beside
@@ -625,6 +659,7 @@ impl Session {
             Operation::Start,
             packet,
             Carrier::Ingress(Box::new(call)),
+            None,
             (sender, events),
         )?;
         Ok((receive, port))
@@ -636,8 +671,15 @@ impl Session {
         operation: Operation,
         packet: String,
         carrier: Carrier,
+        deadline: Option<Instant>,
     ) -> Result<Receiver<Event>> {
-        self.submit(operation, packet, carrier, async_channel::bounded(128))
+        self.submit(
+            operation,
+            packet,
+            carrier,
+            deadline,
+            async_channel::bounded(128),
+        )
     }
 
     /// Queue one callback on its own event channel, refusing reentry before it could deadlock.
@@ -646,6 +688,7 @@ impl Session {
         operation: Operation,
         packet: String,
         carrier: Carrier,
+        deadline: Option<Instant>,
         (send, receive): (Sender<Event>, Receiver<Event>),
     ) -> Result<Receiver<Event>> {
         if let Some(poison) = self.0.poison.lock().expect("poison state").as_ref() {
@@ -657,6 +700,10 @@ impl Session {
         }
         if packet.len() > self.0.packet_bytes {
             return Err(failure("interpreter packet exceeds its configured limit"));
+        }
+        let deadline = callback_deadline(self.0.callback_timeout, deadline)?;
+        if deadline <= Instant::now() {
+            return Err(callback_expired());
         }
         if self.0.busy.replace(true) {
             return Err(failure(
@@ -673,12 +720,13 @@ impl Session {
             operation,
             packet,
             events: send,
+            deadline: Some(deadline),
             ingress,
             stream,
             arguments,
         };
         // Transport streams opened by this callback belong to its epoch until it completes.
-        self.0.io.scope().begin_callback();
+        self.0.io.scope().begin_callback(deadline);
         if self
             .0
             .commands
@@ -773,20 +821,43 @@ impl Session {
     pub(crate) async fn admit(
         &self,
         cancellation: Option<&tembra::Cancellation>,
-    ) -> Result<futures::lock::OwnedMutexGuard<()>> {
-        let admission = std::pin::pin!(self.wait_admission());
-        let Some(cancellation) = cancellation else {
-            return admission.await;
-        };
-        let cancelled = std::pin::pin!(cancellation.cancelled());
-        match futures::future::select(admission, cancelled).await {
-            futures::future::Either::Left((permit, _)) => permit,
-            // Dropping the lock future leaves the queue; no Store or callback was claimed.
-            futures::future::Either::Right(_) => {
-                cancellation.check()?;
-                Err(failure("cancellation completed without a request"))
+        deadline: Option<Instant>,
+    ) -> Result<Admitted> {
+        let cancelled = async {
+            match cancellation {
+                Some(signal) => signal.cancelled().await,
+                None => std::future::pending().await,
             }
+        };
+        let expired = async {
+            match deadline {
+                Some(at) => {
+                    futures_timer::Delay::new(at.saturating_duration_since(Instant::now())).await
+                }
+                None => std::future::pending().await,
+            }
+        };
+        let mut cancelled = std::pin::pin!(cancelled.fuse());
+        let mut expired = std::pin::pin!(expired.fuse());
+        let mut admission = std::pin::pin!(self.wait_admission().fuse());
+        // Dropping the lock future leaves the queue without claiming the Store.
+        let permit = futures::select_biased! {
+            () = cancelled => {
+                if let Some(signal) = cancellation {
+                    signal.check()?;
+                }
+                return Err(failure("cancellation completed without a request"));
+            },
+            () = expired => return Err(callback_expired()),
+            permit = admission => permit?,
+        };
+        if let Some(signal) = cancellation {
+            signal.check()?;
         }
+        Ok(Admitted {
+            _permit: permit,
+            deadline,
+        })
     }
 
     /// Wait for the existing Store permit or refuse once a remote stream holds it.
@@ -810,7 +881,7 @@ impl Session {
     /// its own channel and completes like any callback, only after physical settlement.
     pub(crate) async fn dispatch(
         &self,
-        _admission: futures::lock::OwnedMutexGuard<()>,
+        admission: Admitted,
         operation: Operation,
         cancellation: Option<&tembra::Cancellation>,
         packet: impl serde::Serialize,
@@ -821,6 +892,7 @@ impl Session {
             operation,
             serde_json::to_string(&packet).map_err(failure)?,
             carrier,
+            admission.deadline,
         )?;
         let mut guard = Busy {
             owner: &self.0,
@@ -854,9 +926,9 @@ impl Session {
             let event = if let Some(cancellation) = cancellation.filter(|_| !revoked) {
                 let next = std::pin::pin!(next);
                 let cancelled = std::pin::pin!(cancellation.cancelled());
-                match futures::future::select(next, cancelled).await {
-                    futures::future::Either::Left((event, _)) => event,
-                    futures::future::Either::Right(_) => {
+                match futures::future::select(cancelled, next).await {
+                    futures::future::Either::Right((event, _)) => event,
+                    futures::future::Either::Left(_) => {
                         self.0.io.scope().end_callback();
                         revoked = true;
                         release.release();
@@ -1154,18 +1226,16 @@ fn publish_after_shutdown(
 ) {
     drop(runtime);
     drop(count);
-    if let Some((_, error)) = terminal.first() {
-        poison
-            .lock()
-            .expect("poison state")
-            .get_or_insert_with(|| error.clone());
+    if let Some((_, error)) = terminal.first()
+        && let Ok(mut poison) = poison.lock()
+    {
+        poison.get_or_insert_with(|| error.to_string());
     }
     for (events, error) in terminal {
         // A command nobody awaits, such as a resource destruction or an environment release,
         // has no caller to receive its failure; report it rather than letting it pass silently.
-        if events
-            .send_blocking(Event::Done(Err(error.clone().into())))
-            .is_err()
+        if let Err(async_channel::SendError(Event::Done(Err(error)))) =
+            events.send_blocking(Event::Done(Err(error)))
         {
             let _ = diagnostics.emit(
                 crate::protocol::LogLevel::Error,
@@ -1458,7 +1528,9 @@ mod tests {
                     allowed: Default::default(),
                     scope: {
                         let scope = crate::io::CallbackScope::default();
-                        scope.begin_callback();
+                        scope.begin_callback(
+                            Instant::now() + Duration::from_millis(engine.limits.timeout_ms),
+                        );
                         scope
                     },
                     grants: Default::default(),
@@ -1504,7 +1576,7 @@ mod tests {
                     resolve: false,
                     wasi: wasmtime_wasi::WasiCtxBuilder::new(),
                     allowed: Default::default(),
-                    scope: { let scope = crate::io::CallbackScope::default(); scope.begin_callback(); scope },
+                    scope: { let scope = crate::io::CallbackScope::default(); scope.begin_callback(Instant::now() + Duration::from_millis(engine.limits.timeout_ms)); scope },
                     grants: Default::default(),
                 },
                 Default::default()

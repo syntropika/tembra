@@ -357,11 +357,10 @@ impl crate::dns::DnsView for State {
 }
 
 impl crate::sockets::CallCancellation for State {
-    /// The cancellation of the call whose task group is running, exactly as HTTP admits it.
+    /// Read the task group's cancellation even after its callback authority ends.
     fn cancellation(&mut self) -> Option<crate::http::Cancelled> {
-        crate::http::Authority::admit(&GroupAuthority(self.groups.clone()))
-            .ok()
-            .and_then(|admission| admission.cancelled)
+        let groups = self.groups.lock().ok()?;
+        Some(groups.bound.get(&groups.current?)?.cancelled.clone())
     }
 }
 
@@ -420,19 +419,21 @@ impl crate::http::Authority for GroupAuthority {
     /// returned confirmation asks that call's adapter whether its context is still admitted.
     fn admit(&self) -> Result<crate::http::Admission, crate::http::Refusal> {
         use crate::http::Refusal;
-        let (events, call_work, cancelled) = {
+        let (events, call_work, cancelled, deadline) = {
             let groups = self.0.lock().map_err(|_| Refusal::Unattributed)?;
-            groups
+            let bound = groups
                 .current
                 .and_then(|group| groups.bound.get(&group))
-                .map(|bound| {
-                    (
-                        bound.authority.events.clone(),
-                        bound.call_work.clone(),
-                        bound.cancelled.clone(),
-                    )
-                })
-                .ok_or(Refusal::Unattributed)?
+                .ok_or(Refusal::Unattributed)?;
+            (
+                bound.authority.events.clone(),
+                bound.call_work.clone(),
+                bound.cancelled.clone(),
+                groups
+                    .scope
+                    .deadline()
+                    .ok_or_else(|| Refusal::Ended("callback ended".into()))?,
+            )
         };
         Ok(crate::http::Admission {
             // The adapter refusing (or gone) means the call was cancelled or has ended.
@@ -441,6 +442,7 @@ impl crate::http::Authority for GroupAuthority {
             ),
             call: Some(call_work),
             cancelled: Some(cancelled),
+            deadline,
         })
     }
 }
@@ -588,7 +590,7 @@ pub(crate) async fn run(
         crate::worker::diagnostics::Diagnostics,
     ),
 ) -> Terminal {
-    let transport = crate::http::Transport::default();
+    let transport = crate::http::Transport::new(engine.http_idle_timeout);
     let terminal = live(
         (engine, component, wasi, grants, layout),
         ready,
@@ -648,33 +650,54 @@ async fn live(
     let _ = ready.send(Ok(()));
     let mut environments = Environments::default();
     while let Ok(mut command) = commands.recv() {
-        let served = serve(
-            &engine,
-            &mut store,
-            &exports,
-            &layout,
-            &mut environments,
-            &groups,
-            &mut command,
-        )
-        .await;
+        let ingress = command.ingress.as_ref().map(|call| call.exchange.clone());
+        let deadline = crate::worker::callback_deadline(
+            std::time::Duration::from_millis(engine.limits.timeout_ms),
+            command.deadline,
+        );
+        let served = match deadline {
+            Ok(deadline) => crate::worker::within(
+                deadline,
+                serve(
+                    &engine,
+                    &mut store,
+                    &exports,
+                    &layout,
+                    &mut environments,
+                    &groups,
+                    &mut command,
+                ),
+            )
+            .await
+            .ok_or_else(|| wasmtime::Error::new(crate::worker::callback_expired()))
+            .and_then(|result| result),
+            Err(error) => Err(wasmtime::Error::new(error)),
+        };
         match served {
             Ok(result) => {
                 let _ = command.events.send(Event::Done(result)).await;
             }
             Err(error) => {
+                if let Some(exchange) = ingress {
+                    exchange.fail();
+                }
                 // The Store is dropped with this future; its completion waits for runtime shutdown.
-                let message = match crate::providers::exit_status(&error) {
-                    Some(status) => format!("orb exited with status {status}; component retired"),
-                    None => format!("component trap: {error:#}"),
+                let cause = match error.downcast_ref::<tembra::Error>() {
+                    Some(error) => Failed::Coded(error.clone()),
+                    None => Failed::Text(match crate::providers::exit_status(&error) {
+                        Some(status) => {
+                            format!("orb exited with status {status}; component retired")
+                        }
+                        None => format!("component trap: {error:#}"),
+                    }),
                 };
                 // Record the cause before the queue closes: a command nobody awaits (a resource
                 // destruction or a release) has no caller to report it, and a call already
                 // queued behind it must see why the revision stopped.
                 if let Ok(mut poison) = poison.lock() {
-                    poison.get_or_insert_with(|| message.clone());
+                    poison.get_or_insert_with(|| cause.to_string());
                 }
-                return vec![(command.events, message)];
+                return vec![(command.events, cause)];
             }
         }
     }
@@ -733,7 +756,7 @@ async fn instantiate(
     );
     store.limiter(|state| &mut state.limits);
     store.set_fuel(engine.limits.fuel)?;
-    store.fuel_async_yield_interval(Some(10_000))?;
+    store.fuel_async_yield_interval(Some(crate::worker::STORE_FUEL_YIELD_INTERVAL))?;
     store.task_group_hook(Hook(groups.clone()));
     // Components that import sockets get the stream adapter before they are instantiated, so
     // socket streams opened or sent while the component initializes take the same route.
@@ -745,7 +768,11 @@ async fn instantiate(
         crate::worker::stream_adapter::instantiate(&mut store).await?;
     }
     let instance = crate::worker::within(
-        std::time::Duration::from_millis(engine.limits.timeout_ms),
+        crate::worker::callback_deadline(
+            std::time::Duration::from_millis(engine.limits.timeout_ms),
+            None,
+        )
+        .map_err(wasmtime::Error::new)?,
         linker.instantiate_async(&mut store, component),
     )
     .await
@@ -2915,12 +2942,7 @@ async fn invoke(
         };
         Ok::<_, wasmtime::Error>(value)
     });
-    let timeout = std::time::Duration::from_millis(engine.limits.timeout_ms);
-    // A dependency's later deadline makes results after this one: a stream import's producer
-    // times out, its stream ends, and the importer answers.
-    let value = crate::worker::within(timeout, call)
-        .await
-        .ok_or_else(|| wasmtime::Error::msg("component call timed out"))???;
+    let value = call.await??;
     let value = match value {
         Ok(value) => value,
         Err(error) => return Ok(Err(error)),
@@ -3188,13 +3210,7 @@ async fn ingress(
         release_dropped(&dropped, &releases).await;
         Ok(refused)
     });
-    let outcome = crate::worker::within(
-        std::time::Duration::from_millis(engine.limits.timeout_ms),
-        call,
-    )
-    .await
-    .ok_or_else(|| wasmtime::Error::msg("component call timed out"))
-    .and_then(|result| result.and_then(|result| result));
+    let outcome = call.await.and_then(|result| result);
     // A terminal failure ends the response with an error before the Store, and the guest's
     // stream with it, is dropped: a truncated body never reads as complete.
     if outcome.is_err() {

@@ -270,12 +270,14 @@ console records attributed to the source Orb.
 
 Both hosts accept these `isolated.limits` options:
 
-| Option        | Default | Purpose                                         |
-| ------------- | ------: | ----------------------------------------------- |
-| `memoryBytes` | 128 MiB | Maximum Wasm linear memory per instance         |
-| `packetBytes` |   8 MiB | Maximum packet size across the interpreter seam |
-| `timeoutMs`   |  10,000 | Callback deadline in milliseconds               |
+| Option        |   Default | Purpose                                         |
+| ------------- | --------: | ----------------------------------------------- |
+| `memoryBytes` |   128 MiB | Maximum Wasm linear memory per instance         |
+| `packetBytes` |     8 MiB | Maximum packet size across the interpreter seam |
+| `timeoutMs`   | See below | Callback deadline in milliseconds               |
 
+The native Wasm executor uses a 30,000 ms fallback callback deadline. The browser
+adapter uses 10,000 ms. Pass `timeoutMs` to configure the budget explicitly.
 Node accepts `fuel` (default 100,000,000 Wasmtime units). Browser source Orbs use
 `instructionTicks` (default 10,000 interpreter interrupt checks); prepared components use
 `fuel` (default 100,000,000 instrumented core ticks). These are different execution budgets,

@@ -472,6 +472,14 @@ The executor reports clean EOF only after the producing call succeeds; a trap af
 the last byte is still an error. `Host::close` waits for physical settlement even if the
 consumer abandons its result.
 
+Use `Context::with_deadline` to propagate an absolute monotonic deadline to a WASM call
+and its descendant calls. The executor uses `Limits::timeout_ms` when the context has
+no deadline. The default is 30 seconds. Use `Reference::ready_with_context` to wait for
+factory completion under the same deadline and cancellation. The native WASI HTTP
+transport uses the callback deadline for connection setup and a five-minute read idle
+limit by default. Configure the idle limit with `Engine::http_idle_timeout`. Shorter
+guest request options take precedence.
+
 Source methods return `writeChunks(chunks)` from `@syntropika/tembra-sdk`, an
 `AsyncIterable<number>`, or a `Uint8Array`. They use the existing bounded stream writer;
 bytes cross as binary chunks. Through the native Rust facade, source Orbs can also import
