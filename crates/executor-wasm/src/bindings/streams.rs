@@ -9,8 +9,8 @@
 //!
 //! A clean end is reported only once that work has succeeded; a trap, timeout or failed
 //! dispatch fails the read instead. Closing the end closes the pipe, so the guest's next write
-//! sees it dropped; a producer that never writes again ends only at the call's timeout. A
-//! caller refusing the head is also a close, observed by the producer at its next write.
+//! sees it dropped. RPC transfer keeps the producer alive while it waits for credit. A local
+//! caller still has the callback timeout. Refusing the head also closes the pipe.
 use super::*;
 use crate::worker::{Pipe, RemoteStreamAdmission, StreamCall};
 use futures::{FutureExt, channel::oneshot, future::Either};

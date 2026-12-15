@@ -595,18 +595,21 @@ pub(super) async fn run(
                 .map_err(|_| wasmtime::Error::msg("host refusal lock was poisoned"))? =
                 Refusals::default();
             store.set_fuel(engine.limits.fuel)?;
-            let result =
-                super::within(deadline, driver.call(command.operation, packet, &mut store))
-                    .await
-                    .ok_or_else(|| wasmtime::Error::new(super::callback_expired()))
-                    .and_then(|result| result)
-                    .map_err(|error| {
-                        if error.is::<tembra::Error>() {
-                            error
-                        } else {
-                            super::standard::attribute_trap(error, engine.interpreter.as_deref())
-                        }
-                    });
+            let result = super::within_callback(
+                deadline,
+                command.remote_stream.take(),
+                driver.call(command.operation, packet, &mut store),
+            )
+            .await
+            .ok_or_else(|| wasmtime::Error::new(super::callback_expired()))
+            .and_then(|result| result)
+            .map_err(|error| {
+                if error.is::<tembra::Error>() {
+                    error
+                } else {
+                    super::standard::attribute_trap(error, engine.interpreter.as_deref())
+                }
+            });
             store.data_mut().events = None;
             store.data_mut().stream = None;
             let mut trapped = result.as_ref().map_or(true, |outcome| outcome.interrupted);

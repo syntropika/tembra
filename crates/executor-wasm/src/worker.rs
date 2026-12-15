@@ -55,6 +55,28 @@ pub(crate) async fn within<F: Future>(deadline: Instant, work: F) -> Option<F::O
     }
 }
 
+/// Keep the opening deadline until the RPC carrier takes over a published producer.
+pub(crate) async fn within_callback<F: Future>(
+    deadline: Instant,
+    remote: Option<tokio::sync::watch::Receiver<bool>>,
+    work: F,
+) -> Option<F::Output> {
+    let Some(mut remote) = remote else {
+        return within(deadline, work).await;
+    };
+    let mut work = std::pin::pin!(work);
+    let outcome = tokio::select! {
+        biased;
+        true = async { remote.wait_for(|&held| held).await.is_ok() } => return Some(work.await),
+        outcome = within(deadline, work.as_mut()) => outcome,
+    };
+    // Publication can race the timer on the host thread while this worker polls the guest.
+    if outcome.is_none() && *remote.borrow() {
+        return Some(work.await);
+    }
+    outcome
+}
+
 /// Apply the host's fallback only when a caller did not propagate a deadline.
 pub(crate) fn callback_deadline(timeout: Duration, propagated: Option<Instant>) -> Result<Instant> {
     match propagated {
@@ -354,6 +376,8 @@ pub(crate) struct Command {
     pub(crate) ingress: Option<crate::ingress::IngressCall>,
     /// The host-created end of a compiled call's byte-stream result; never serialized.
     pub(crate) stream: Option<StreamCall>,
+    /// Once the RPC carrier owns the producer, it also owns the wait for consumer credit.
+    pub(crate) remote_stream: Option<tokio::sync::watch::Receiver<bool>>,
     pub(crate) arguments: Option<arguments::Arguments>,
 }
 
@@ -686,6 +710,7 @@ impl Session {
             deadline: None,
             ingress: None,
             stream: None,
+            remote_stream: None,
             arguments: None,
         };
         if let Some(sender) = &self.0.commands {
@@ -772,6 +797,7 @@ impl Session {
             events: send,
             deadline: Some(deadline),
             ingress,
+            remote_stream: stream.as_ref().map(|_| self.0.remote_stream.subscribe()),
             stream,
             arguments,
         };
@@ -977,6 +1003,7 @@ impl Session {
         let release = Release::default();
         let mut pending = FuturesUnordered::new();
         let mut cause = None;
+        let deadline = || (!*self.0.remote_stream.borrow()).then_some(admission.deadline);
         loop {
             let next = async {
                 loop {
@@ -998,7 +1025,7 @@ impl Session {
                     futures::future::Either::Right((event, _)) => event,
                     futures::future::Either::Left(_) => {
                         self.0.io.scope().end_callback();
-                        cause = callback_cause(Some(cancellation), Some(admission.deadline));
+                        cause = callback_cause(Some(cancellation), deadline());
                         release.release();
                         continue;
                     }
@@ -1009,7 +1036,7 @@ impl Session {
             let event = event.map_err(|error| {
                 cause
                     .clone()
-                    .or_else(|| callback_cause(cancellation, Some(admission.deadline)))
+                    .or_else(|| callback_cause(cancellation, deadline()))
                     .or_else(|| quarantine_error(&self.0.poison))
                     .unwrap_or_else(|| failure(error))
             });
@@ -1027,8 +1054,7 @@ impl Session {
                     while pending.next().await.is_some() {}
                     let cleanup = self.finish_cleanups(&host).await;
                     guard.completed = true;
-                    if let Some(error) =
-                        cause.or_else(|| callback_cause(cancellation, Some(admission.deadline)))
+                    if let Some(error) = cause.or_else(|| callback_cause(cancellation, deadline()))
                     {
                         return Err(error);
                     }

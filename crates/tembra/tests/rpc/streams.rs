@@ -2,6 +2,7 @@
 use super::*;
 use futures::{StreamExt, poll};
 use std::task::Poll;
+use std::time::{Duration, Instant};
 use tembra::{
     contracts::Contract,
     rpc::{Client, ClientOptions, RemoteByteStream},
@@ -134,6 +135,28 @@ impl Pair {
         );
         assert_eq!(self.stats.started.get(), self.stats.stopped.get());
     }
+}
+
+#[test]
+fn opening_a_stream_propagates_the_negotiated_deadline_to_its_descendants() {
+    let mut pair = Pair::new(1);
+    let mut payload = pair.stream_payload(1, None, None);
+    let budget = Duration::from_secs(10);
+    payload["timeoutMs"] = json!(budget.as_millis());
+    let started = Instant::now();
+    let mut stream = pair
+        .pool
+        .run_until(pair.client.call_stream(payload))
+        .unwrap();
+    let deadline = pair.stats.opening_deadline.get().unwrap();
+    assert!((started + budget..=Instant::now() + budget).contains(&deadline));
+    assert_eq!(pair.stats.descendant_deadline.get(), Some(deadline));
+    assert_eq!(
+        pair.pool.run_until(stream.next()).unwrap().unwrap(),
+        vec![0]
+    );
+    assert!(pair.pool.run_until(stream.next()).is_none());
+    pair.check_cleanup();
 }
 
 #[test]

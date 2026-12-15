@@ -6,6 +6,7 @@ use std::{
     cell::Cell,
     rc::Rc,
     task::{Context, Poll},
+    time::Instant,
 };
 use tembra::{
     Code, Error, Orb, Result, Service,
@@ -22,6 +23,8 @@ pub struct Stats {
     pub started: Cell<u32>,
     pub read: Cell<u32>,
     pub stopped: Cell<u32>,
+    pub opening_deadline: Cell<Option<Instant>>,
+    pub descendant_deadline: Cell<Option<Instant>>,
 }
 
 /// Supply bytes without reading or retaining the complete result.
@@ -35,16 +38,23 @@ pub fn orb(stats: Rc<Stats>) -> Orb {
     let prepared = contract.prepared().encode();
     let signatures = contract.prepared().service_signatures().unwrap();
     let observer = stats.clone();
+    let descendant = stats.clone();
     Orb::new("files", 1)
         .service(
             Service::new(SERVICE, |_| Ok(()))
                 .signature(Some(signatures[INTERFACE].clone()))
                 .contract(INTERFACE, &prepared)
-                .payload_method("read-file", move |_, _, payload| {
+                .payload_method("read-file", move |_, context, payload| {
                     let stats = stats.clone();
                     async move {
                         let (length, fail, pause) = serde_json::from_value(payload.into_data()?)
                             .map_err(|error| Error::invalid("arguments", error.to_string()))?;
+                        let deadline = context.deadline()?;
+                        stats.opening_deadline.set(deadline);
+                        if deadline.is_some() {
+                            let child = context.get("stream-stats", vec!["main".into()], Default::default())?;
+                            child.call::<_, ()>(&context, "record-deadline", ()).await?;
+                        }
                         stats.started.set(stats.started.get() + 1);
                         let (close, closed) = oneshot::channel();
                         let settled = Rc::new(Settled {
@@ -67,10 +77,20 @@ pub fn orb(stats: Rc<Stats>) -> Orb {
                     }
                 }),
         )
-        .service(Service::new("stream-stats", |_| Ok(())).method("counts", move |_, _, (): ()| {
-            let stats = observer.clone();
-            async move { Ok(json!({"started":stats.started.get(),"read":stats.read.get(),"stopped":stats.stopped.get()})) }
-        }))
+        .service(
+            Service::new("stream-stats", |_| Ok(()))
+                .method("counts", move |_, _, (): ()| {
+                    let stats = observer.clone();
+                    async move { Ok(json!({"started":stats.started.get(),"read":stats.read.get(),"stopped":stats.stopped.get()})) }
+                })
+                .method("record-deadline", move |_, context, (): ()| {
+                    let stats = descendant.clone();
+                    async move {
+                        stats.descendant_deadline.set(context.deadline()?);
+                        Ok(())
+                    }
+                }),
+        )
 }
 
 struct Settled {

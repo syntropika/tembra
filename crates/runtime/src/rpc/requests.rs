@@ -359,12 +359,13 @@ impl Inner {
         }
         let credit = self.reserve_stream(id)?;
         let head = self.encode(&json!({"id": id, "ok": {"stream": id}}))?;
-        // The producer uses the receiving root. Only opening inherits the wire timer.
+        // Give the opening method and its descendants the wire deadline. Transfer uses the
+        // receiving root so the deadline ends at the head and cancellation still reaches the call.
         let mut issued = None;
         let stream = opening
             .wait(async {
                 let (call, receive) = reference
-                    .issue_portable::<_, ByteStream>(context, &method, payload)
+                    .issue_portable::<_, ByteStream>(opening, &method, payload)
                     .await?;
                 issued = Some(call);
                 receive.await

@@ -670,6 +670,7 @@ async fn live(
             std::time::Duration::from_millis(engine.limits.timeout_ms),
             command.deadline,
         );
+        let remote_stream = command.remote_stream.take();
         let served = {
             let serve = serve(
                 Runtime {
@@ -688,7 +689,7 @@ async fn live(
                 serve.await
             } else {
                 match deadline {
-                    Ok(deadline) => crate::worker::within(deadline, serve)
+                    Ok(deadline) => crate::worker::within_callback(deadline, remote_stream, serve)
                         .await
                         .ok_or_else(|| wasmtime::Error::new(crate::worker::callback_expired()))
                         .and_then(|result| result),
