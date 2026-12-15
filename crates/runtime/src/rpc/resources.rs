@@ -311,7 +311,7 @@ impl Inner {
             .requests
             .borrow()
             .get(&id)
-            .and_then(|request| request.stopped.clone())
+            .and_then(|request| request.stopped())
         {
             return Err(error);
         }

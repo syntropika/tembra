@@ -80,11 +80,7 @@ impl Reference {
 
     /// Waits for the kernel's activation program, including every resource opener.
     pub async fn ready(&self) -> Result<()> {
-        self.activation().await?;
-        match self.host.kernel().status(self.id)? {
-            core::Status::Live => Ok(()),
-            _ => Err(Error::invalid(Reason::NotReady, "object is not live")),
-        }
+        self.ready_in(None).await
     }
 
     /// Wait for readiness under the caller's deadline and cancellation.
@@ -101,23 +97,33 @@ impl Reference {
             ));
         }
         context.check()?;
-        self.check_readiness_wait(context)?;
-        context.wait(self.ready()).await
+        self.ready_in(Some(context)).await
     }
 
-    /// Refuse a readiness wait that would enter a Store already on the call chain.
-    fn check_readiness_wait(&self, context: &Context) -> Result<()> {
-        self.host
-            .kernel()
-            .check_factory_reentry(context.root, context.frame(), self.object)
+    /// Confirm the object is still live after activation.
+    async fn ready_in(&self, context: Option<&Context>) -> Result<()> {
+        self.activation(context).await?;
+        match self.host.kernel().status(self.id)? {
+            core::Status::Live => Ok(()),
+            _ => Err(Error::invalid(Reason::NotReady, "object is not live")),
+        }
     }
 
     /// Await the activation result retained by this claim.
-    async fn activation(&self) -> Result<()> {
-        if let Some(ready) = self.native_ready.as_ref().or(self.foreign_ready.as_ref()) {
-            ready.clone().await?;
+    async fn activation(&self, context: Option<&Context>) -> Result<()> {
+        let Some(ready) = self.native_ready.as_ref().or(self.foreign_ready.as_ref()) else {
+            return Ok(());
+        };
+        if let Some(result) = ready.peek() {
+            return result.clone();
         }
-        Ok(())
+        if let Some(context) = context {
+            self.host
+                .kernel()
+                .check_factory_reentry(context.root, context.frame(), self.object)?;
+            return context.wait(ready.clone()).await;
+        }
+        ready.clone().await
     }
 
     /// Execute a typed local Rust call without requiring portable value traits.
@@ -206,8 +212,7 @@ impl Reference {
             return Err(Error::invalid(Reason::Context, "foreign host context"));
         }
         context.check()?;
-        self.check_readiness_wait(context)?;
-        context.wait(self.activation()).await?;
+        self.activation(Some(context)).await?;
         let call = self.host.kernel().begin_call_with_context(
             self.id,
             context.root,

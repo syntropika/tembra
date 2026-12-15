@@ -13,7 +13,11 @@ impl Host {
             ));
         }
         let frame = invocation.as_ref().map_or(0, |call| call.context);
-        let deadline = self.kernel().context_deadline(root, frame)?;
+        let deadline = if frame == 0 {
+            None
+        } else {
+            self.kernel().context_deadline(root, frame)?
+        };
         let root_signal = self.context_signal(root);
         let signal = invocation.as_ref().map_or_else(
             || root_signal.clone(),

@@ -53,25 +53,43 @@ pub(super) struct PreparedCall {
 /// Keep the first cause while a received request waits for dispatch.
 pub(super) struct RequestState {
     deadline: Option<Instant>,
-    pub(super) stopped: Option<Error>,
+    stopped: Option<Stopped>,
+}
+
+#[derive(Clone, Copy)]
+enum Stopped {
+    Cancelled,
+    Expired,
+}
+
+impl Stopped {
+    /// Encode the request's recorded interruption.
+    fn error(self) -> Error {
+        match self {
+            Self::Cancelled => Error::new(Code::Cancelled, "request", "request cancelled"),
+            Self::Expired => Error::new(Code::Expired, "deadline", "the call deadline elapsed"),
+        }
+    }
 }
 
 impl RequestState {
-    /// Report recorded cancellation or an elapsed wire deadline.
-    fn cause(&self) -> Option<Error> {
-        self.stopped.clone().or_else(|| {
+    /// Report a recorded interruption at delivery without rechecking the deadline.
+    pub(super) fn stopped(&self) -> Option<Error> {
+        self.stopped.map(Stopped::error)
+    }
+
+    /// Find a recorded interruption or an elapsed wire deadline.
+    fn cause(&self) -> Option<Stopped> {
+        self.stopped.or_else(|| {
             self.deadline
                 .filter(|&at| monotonic_now() >= at)
-                .map(|_| Error::new(Code::Expired, "deadline", "the call deadline elapsed"))
+                .map(|_| Stopped::Expired)
         })
     }
 
     /// Record cancellation at receipt, preserving an earlier expiration.
     pub(super) fn cancel(&mut self) {
-        self.stopped = Some(
-            self.cause()
-                .unwrap_or_else(|| Error::new(Code::Cancelled, "request", "request cancelled")),
-        );
+        self.stopped = Some(self.cause().unwrap_or(Stopped::Cancelled));
     }
 }
 
@@ -104,6 +122,7 @@ impl Inner {
             .borrow()
             .get(&id)
             .and_then(RequestState::cause)
+            .map(Stopped::error)
             .map_or(Ok(()), Err)
     }
 
@@ -353,11 +372,16 @@ impl Inner {
                     state.calls.borrow_mut().insert(id, ctx.clone());
                     let _registration = CallRegistration { state: &state, id };
                     if prepared.stream {
-                        return state.call_stream(id, prepared, &ctx).await;
+                        // Only stream requests need to retain the opening and transfer state.
+                        return Box::pin(state.call_stream(id, prepared, &ctx)).await;
                     }
+                    let scoped;
                     let opening = match prepared.deadline {
-                        Some(at) => ctx.with_deadline(at)?,
-                        None => ctx.clone(),
+                        Some(at) => {
+                            scoped = ctx.with_deadline(at)?;
+                            &scoped
+                        }
+                        None => &ctx,
                     };
                     match prepared.payload {
                         Some(payload) => state
@@ -367,13 +391,13 @@ impl Inner {
                                 prepared.profile.ok_or_else(resources::unsupported)?,
                                 &prepared.method,
                                 payload,
-                                &opening,
+                                opening,
                             )
                             .await
                             .map(Reply::Value),
                         None => prepared
                             .reference
-                            .rpc_call(&opening, &prepared.method, prepared.arguments)
+                            .rpc_call(opening, &prepared.method, prepared.arguments)
                             .await
                             .map(Reply::Value),
                     }
