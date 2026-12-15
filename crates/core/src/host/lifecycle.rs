@@ -156,10 +156,19 @@ impl Host {
         }
         let mut inner = self.inner.borrow_mut();
         inner.idle.clear();
-        let roots: Vec<_> = inner.roots.keys().copied().collect();
-        for root in roots {
-            let record = inner.roots.get_mut(&root).expect("root exists");
-            record.cancelled = true;
+        // An in-flight cleanup keeps the same authority as one started during shutdown.
+        let cancelled: Vec<_> = inner
+            .roots
+            .iter_mut()
+            .filter_map(|(&root, record)| {
+                if record.cleanup || record.cancelled {
+                    return None;
+                }
+                record.cancelled = true;
+                Some(root)
+            })
+            .collect();
+        for root in cancelled {
             inner.actions.push_back(Action::CancelRoot(root));
         }
         let tasks: Vec<_> = inner.tasks.keys().copied().collect();
