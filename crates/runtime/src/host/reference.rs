@@ -364,7 +364,7 @@ fn completion<T>(
     deadline: Option<std::time::Instant>,
     result: Result<T>,
 ) -> Result<T> {
-    if deadline.is_some_and(|at| at <= std::time::Instant::now()) {
+    if deadline.is_some_and(|at| at <= monotonic_now()) {
         signal.check_deadline(deadline)?;
     }
     // A native provider can cooperate with cancellation while its deadline is still open.
@@ -481,5 +481,85 @@ impl Reference {
             crate::Readable::wit(self.host.clone(), self.object, Some(self.released.clone()));
         view.value()?;
         Ok(view)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_native_callback_settling_after_cancellation_and_deadline_reports_the_first_cause() {
+        use crate::{Code, Service};
+        use futures::channel::oneshot;
+        use futures::executor::LocalPool;
+        use std::{
+            cell::Cell,
+            time::{Duration, Instant},
+        };
+
+        struct ResetClock;
+        impl Drop for ResetClock {
+            fn drop(&mut self) {
+                TEST_CLOCK.set(None);
+            }
+        }
+        let _reset = ResetClock;
+        let start = Instant::now();
+
+        for cancel_first in [true, false] {
+            TEST_CLOCK.set(Some(start));
+            let (entered, started) = oneshot::channel();
+            let (finish, settling) = oneshot::channel();
+            let (entered, settling) = (Cell::new(Some(entered)), Cell::new(Some(settling)));
+            let mut pool = LocalPool::new();
+            let host = Host::new(pool.spawner());
+            host.install(vec![Orb::new("late", 1).service(
+                Service::new("late::test", |_| Ok(())).method("finish", move |_, _, (): ()| {
+                    let settling = settling.take().unwrap();
+                    entered.take().unwrap().send(()).unwrap();
+                    async move {
+                        settling.await.unwrap();
+                        Ok(42_u32)
+                    }
+                }),
+            )])
+            .unwrap();
+            let reference = host
+                .get("late::test", vec!["main".into()], "caller")
+                .unwrap();
+            pool.run_until(reference.ready()).unwrap();
+
+            pool.run_until(host.root("caller", move |root| {
+                async move {
+                    let at = start + Duration::from_secs(1);
+                    let context = root.with_deadline(at)?;
+                    let settle = async {
+                        started.await.unwrap();
+                        if cancel_first {
+                            root.cancel().unwrap();
+                        }
+                        TEST_CLOCK.set(Some(at + Duration::from_millis(1)));
+                        if !cancel_first {
+                            root.cancel().unwrap();
+                        }
+                        finish.send(()).unwrap();
+                    };
+                    let (result, ()) =
+                        futures::join!(reference.call::<_, u32>(&context, "finish", ()), settle);
+                    let error = result.unwrap_err();
+                    let expected = if cancel_first {
+                        (Code::Cancelled, "root")
+                    } else {
+                        (Code::Expired, "deadline")
+                    };
+                    assert_eq!((error.code, error.reason.as_str()), expected);
+                    reference.release()
+                }
+                .boxed_local()
+            }))
+            .unwrap();
+            pool.run_until(host.close()).unwrap();
+        }
     }
 }

@@ -225,7 +225,7 @@ impl Context {
             match self.deadline {
                 Some(at) => {
                     futures_timer::Delay::new(
-                        at.saturating_duration_since(std::time::Instant::now()),
+                        at.saturating_duration_since(monotonic_now()),
                     )
                     .await
                 }

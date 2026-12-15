@@ -40,7 +40,7 @@ impl Cancellation {
     pub(super) fn cancel_because(&self, reason: &'static str) {
         if self.0.cancelled.get().is_none() {
             self.0.reason.set(reason);
-            self.0.cancelled.set(Some(std::time::Instant::now()));
+            self.0.cancelled.set(Some(monotonic_now()));
             if let Some(send) = self.0.send.borrow_mut().take() {
                 let _ = send.send(());
             }
@@ -51,7 +51,7 @@ impl Cancellation {
     #[doc(hidden)]
     pub fn check_deadline(&self, deadline: Option<std::time::Instant>) -> Result<()> {
         if deadline.is_some_and(|at| {
-            std::time::Instant::now() >= at
+            monotonic_now() >= at
                 && self
                     .0
                     .cancelled
