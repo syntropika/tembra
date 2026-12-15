@@ -4,6 +4,13 @@ use super::{ContextContract, ContextValue, invalid};
 use crate::{Code, Error, Host, Id, Reason, Result};
 use std::time::Instant;
 
+/// Allow up to 64 bindings and private frames on a branch to bound ancestry lookup cost.
+/// This is the kernel's original context-frame depth limit.
+const MAX_DEPTH: usize = 64;
+
+/// Allow 64 full-depth branches' worth of live frames per root to bound retained metadata.
+const MAX_ROOT_FRAMES: usize = 4096;
+
 pub(crate) struct ContextFrame {
     pub root: Id,
     pub parent: Id,
@@ -20,6 +27,7 @@ pub(crate) enum FrameValue {
 }
 
 impl crate::host::Inner {
+    /// Append an immutable frame within the per-branch and per-root budgets.
     fn push_frame(
         &mut self,
         root: Id,
@@ -40,9 +48,7 @@ impl crate::host::Inner {
             .roots
             .get(&root)
             .ok_or_else(|| invalid("context root has ended"))?;
-        // Bound each ancestry walk to 64 frames and all live branches of a root to 4096
-        // frames, leaving room for sibling calls without allowing unbounded retained metadata.
-        if depth > 64 || root_record.contexts.len() >= 4096 {
+        if depth > MAX_DEPTH || root_record.contexts.len() >= MAX_ROOT_FRAMES {
             return Err(Error::new(
                 Code::Exhausted,
                 Reason::Context,
@@ -79,13 +85,14 @@ impl crate::host::Inner {
     }
 
     /// Retain a nonempty frame for a call or child frame.
-    pub(crate) fn retain_frame(&mut self, frame: Id) {
+    pub(crate) fn retain_frame(&mut self, frame: Id) -> Result<()> {
         if frame != 0 {
             self.context_frames
                 .get_mut(&frame)
-                .expect("validated frame")
+                .ok_or_else(|| invalid("context frame has expired"))?
                 .references += 1;
         }
+        Ok(())
     }
 
     /// Return opaque leases for destruction after the kernel borrow is released.
@@ -94,18 +101,17 @@ impl crate::host::Inner {
         mut id: Id,
         leases: &mut Vec<crate::OpaqueContextValue>,
     ) {
-        while id != 0 {
-            let frame = self.context_frames.get_mut(&id).expect("retained frame");
+        while let Some(frame) = self.context_frames.get_mut(&id) {
             frame.references -= 1;
             if frame.references != 0 {
                 break;
             }
-            let frame = self.context_frames.remove(&id).expect("unreferenced frame");
-            self.roots
-                .get_mut(&frame.root)
-                .expect("frame retains root")
-                .contexts
-                .remove(&id);
+            let Some(frame) = self.context_frames.remove(&id) else {
+                break;
+            };
+            if let Some(root) = self.roots.get_mut(&frame.root) {
+                root.contexts.remove(&id);
+            }
             if let FrameValue::Binding(_, ContextValue::Opaque(lease)) = frame.value {
                 leases.push(lease);
             }

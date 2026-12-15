@@ -386,6 +386,10 @@ impl Inner {
     /// Retain physical call ownership and its reverse indexes together.
     fn retain_call(&mut self, call: Invocation, orb_owner: Id) -> Result<Invocation> {
         self.claim_observation_call(&call)?;
+        if let Err(error) = self.retain_frame(call.context) {
+            self.release_observation_call(call.id);
+            return Err(error);
+        }
         self.orb_roots.insert(orb_owner, call.root);
         self.owner_calls.insert(Owner::Host, call.id);
         self.owner_calls.insert(Owner::Orb(orb_owner), call.id);
@@ -403,7 +407,6 @@ impl Inner {
         if call.object != 0 {
             root.touched.insert(call.object);
         }
-        self.retain_frame(call.context);
         self.calls.insert(call.id, call.clone());
         Ok(call)
     }

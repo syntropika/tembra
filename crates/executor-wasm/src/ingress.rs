@@ -181,12 +181,14 @@ impl Exchange {
         self.request_waker.wake();
     }
 
-    /// Install the guest's response body before the head is published.
     /// Install the guest's response body, unless the call was already aborted: a response that
     /// arrives after a cancellation is refused and its body dropped here, so the guest's writer
     /// sees its reader gone and no application ever reads a body the call no longer delivers.
     fn respond(&self, body: UnsyncBoxBody<Bytes, HttpError>) -> bool {
-        let mut slot = self.response.lock().expect("ingress response");
+        let mut slot = self
+            .response
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.delivery.borrow().is_some() {
             drop(slot);
             drop(body);
