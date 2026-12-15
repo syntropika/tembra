@@ -7,7 +7,7 @@
 //! speaks the same private host protocol (see `component::worker`).
 use crate::protocol::GuestCommand;
 use crate::{Engine, abi::Operation, failure};
-pub(crate) use events::{EventBudget, EventReceiver, EventSender};
+pub(crate) use events::{EventBudget, EventReceiver, EventSendError, EventSender};
 use futures::{FutureExt, StreamExt, stream::FuturesUnordered};
 use serde_json::Value;
 use std::sync::Arc;
@@ -25,7 +25,8 @@ pub(crate) mod arguments;
 pub(crate) mod diagnostics;
 mod events;
 
-/// Blocking threads of one Store's runtime, used by upstream WASI filesystem calls.
+/// Allow two upstream WASI filesystem operations to make progress independently per Store.
+/// This keeps a spare worker for a filesystem call while bounding thread use across revisions.
 const STORE_BLOCKING_THREADS: usize = 2;
 /// Retain the existing Wasmtime interval of 10,000 fuel per scheduler turn.
 /// At the default fuel limit this divides a full callback into 10,000 fuel intervals.
@@ -316,7 +317,8 @@ impl Release {
     }
 }
 
-/// Stream imports one callback may have outstanding (requested, or delivered and being read).
+/// Bound pending and delivered stream imports to 16 per callback, since each import can pin
+/// an upstream invocation and its buffers. This leaves room for fan-out within one callback.
 const STREAM_IMPORTS: usize = 16;
 
 /// One answer to a guest's host request.
@@ -1302,7 +1304,7 @@ fn publish_after_shutdown(
     for (events, error) in terminal {
         // A command nobody awaits, such as a resource destruction or an environment release,
         // has no caller to receive its failure; report it rather than letting it pass silently.
-        if let Err(async_channel::SendError(Event::Done(Err(error)))) =
+        if let Err(EventSendError::Closed(Event::Done(Err(error)))) =
             events.send_blocking(Event::Done(Err(error)))
         {
             let _ = diagnostics.emit(

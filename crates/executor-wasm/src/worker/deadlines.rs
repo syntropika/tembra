@@ -167,7 +167,7 @@ fn cancellation_bypasses_a_full_callback_event_queue_and_settles() {
                     coded: false,
                     reply,
                 }),
-                Err(async_channel::TrySendError::Full(_))
+                Err(EventSendError::Full(_))
             ));
             full.send(()).unwrap();
             ended.await;

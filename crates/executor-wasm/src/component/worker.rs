@@ -1284,10 +1284,23 @@ fn acquire_request(
         asynchronous: true,
         reply,
     }) {
-        let Event::Host { reply, .. } = error.into_inner() else {
-            unreachable!("acquisition sends a host request")
-        };
-        let _ = reply.send(Err("host operation queue is full or closed".into()));
+        use crate::worker::EventSendError;
+        match error {
+            EventSendError::Full(Event::Host { reply, .. })
+            | EventSendError::Closed(Event::Host { reply, .. }) => {
+                let _ = reply.send(Err("host operation queue is full or closed".into()));
+            }
+            EventSendError::Size { bytes } => {
+                return Err(wasmtime::Error::msg(format!(
+                    "host packet size exceeded: {bytes}"
+                )));
+            }
+            _ => {
+                return Err(wasmtime::Error::msg(
+                    "could not queue reference acquisition",
+                ));
+            }
+        }
     }
     Ok(receive)
 }

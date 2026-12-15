@@ -486,6 +486,25 @@ test("malformed refused bytes are a transport failure, never a guessed code", as
   await expect(response.trailers).rejects.toThrow("cannot have a head");
 });
 
+test("a typed carrier size refusal after the head fails the pending read and trailers", async () => {
+  const f = fixture();
+  const served = exchange();
+  const { ended } = serve(f, served);
+  f.emit({ kind: "head", status: 200, fields: [] });
+  const response = await served.head;
+  const code = { tag: "HTTP-response-body-size", val: 9_000_000n } as const;
+  const reader = response.body[Symbol.asyncIterator]();
+  const failure = reader.next().catch((error: unknown) => error);
+  await tick();
+  expect(f.kinds()).toContain("pull");
+  f.emit({ kind: "refused", code: codeBytes(code) });
+  f.emit({ kind: "complete", result: '{"ok":"null"}' });
+  expect(await failure).toMatchObject({ code });
+  await expect(response.trailers).rejects.toMatchObject({ code });
+  expect(await ended).toBe("resolved");
+  expect(f.kinds()).not.toContain("disconnect");
+});
+
 test("an application body that never settles cannot hold the call", async () => {
   const f = fixture();
   const orphan = { nexts: 0, returns: 0 };

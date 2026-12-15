@@ -97,6 +97,10 @@ pub(crate) enum Delivery {
     Dropped,
     /// The body ended with an error.
     Failed,
+    /// The platform carrier refused the response's fields or body because of its size.
+    HeadersTooLarge,
+    BodyTooLarge,
+    TrailersTooLarge,
     /// The call's cancellation took the body away.
     Aborted,
     /// The call failed terminally (trap or timeout) before the body ended; whatever the guest
@@ -227,7 +231,8 @@ impl Exchange {
             receiver
                 .wait_for(Option::is_some)
                 .await
-                .map(|delivery| delivery.expect("delivered"))
+                .ok()
+                .and_then(|delivery| *delivery)
                 .unwrap_or(Delivery::Dropped)
         }
     }
@@ -243,6 +248,13 @@ impl Exchange {
             let delivery = async move {
                 match delivered.await {
                     Delivery::Eof => Ok(()),
+                    Delivery::HeadersTooLarge => {
+                        Err(HttpError::HttpResponseHeaderSectionSize(None))
+                    }
+                    Delivery::BodyTooLarge => Err(HttpError::HttpResponseBodySize(None)),
+                    Delivery::TrailersTooLarge => {
+                        Err(HttpError::HttpResponseTrailerSectionSize(None))
+                    }
                     _ => Err(HttpError::ConnectionTerminated),
                 }
             };
@@ -325,7 +337,12 @@ impl ResponseBody {
     ) -> Poll<(Option<BodyFrame>, Option<Delivery>)> {
         let exchange = &self.exchange;
         exchange.response_waker.register(cx.waker());
-        let mut response = exchange.response.lock().expect("ingress response");
+        let Ok(mut response) = exchange.response.lock() else {
+            return Poll::Ready((
+                Some(Err(BodyError("response body lock was poisoned".into()))),
+                Some(Delivery::Failed),
+            ));
+        };
         let Some(body) = response.as_mut() else {
             let frame = match *exchange.delivery.borrow() {
                 Some(Delivery::Aborted) => {
