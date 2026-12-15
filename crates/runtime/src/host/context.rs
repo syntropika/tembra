@@ -25,6 +25,8 @@ impl Host {
             frame,
             deadline,
             call: invocation,
+            #[cfg(feature = "rpc")]
+            check_rpc_entry: false,
             signal,
             _root_signal: root_signal,
             owner: None,
@@ -92,6 +94,9 @@ pub struct Context {
     pub(crate) host: Host,
     pub root: core::Id,
     call: Option<core::Invocation>,
+    /// A remote request can be cancelled between admission and the method's first poll.
+    #[cfg(feature = "rpc")]
+    pub(crate) check_rpc_entry: bool,
     /// Keep the invocation or root cancellation and its first cause alive.
     signal: Cancellation,
     /// Retain the root mirror while an entered call can outlive its caller.

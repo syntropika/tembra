@@ -292,11 +292,12 @@ impl Inner {
     pub(super) async fn call(self: &Rc<Self>, id: u64, prepared: PreparedCall) -> Result<Reply> {
         let state = self.clone();
         self.host
-            .root(&self.options.principal, move |ctx| {
+            .root(&self.options.principal, move |mut ctx| {
                 async move {
                     if state.closed.get() || state.requests.borrow().get(&id) == Some(&true) {
                         return Err(Error::new(Code::Cancelled, "request", "request cancelled"));
                     }
+                    ctx.check_rpc_entry = true;
                     state.calls.borrow_mut().insert(id, ctx.clone());
                     let _registration = CallRegistration { state: &state, id };
                     let opening = match prepared.deadline {

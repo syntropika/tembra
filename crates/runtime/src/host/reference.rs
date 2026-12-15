@@ -234,9 +234,11 @@ impl Reference {
         let entered = host.context(call.root, Some(call.clone()))?;
         let signal = entered.signal();
         let deadline = entered.deadline()?;
+        #[cfg(feature = "rpc")]
+        let check_rpc_entry = context.check_rpc_entry;
         let receive = self.host.spawn_managed_settling(call.id, async move {
-            // Normal root completion leaves admitted detached callbacks alive.
-            if let Err(error) = signal.check_deadline(deadline) {
+            #[cfg(feature = "rpc")]
+            if check_rpc_entry && let Err(error) = signal.check_deadline(deadline) {
                 return (Err(error), None);
             }
             let result = match (route, boundary) {
