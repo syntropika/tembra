@@ -123,12 +123,20 @@ test("queued arguments are captured, and queue bytes are bounded independently o
   wire.remote.close();
 });
 
-test("frames prepared before readiness are rechecked against the announced size", async () => {
-  const wire = connection({ maxFrame: 1024 });
-  const oversized = wire.remote.request("describe", "x".repeat(300));
+test("the announcement refuses oversized frames before offering credit", async () => {
+  const wire = connection({ maxFrame: 1024, maxQueued: 2 });
   const valid = wire.remote.installedOrbs();
+  const oversized = Array.from({ length: 2 }, () =>
+    wire.remote.request("describe", "x".repeat(300)),
+  );
+  const results = Promise.allSettled(oversized);
   wire.announce(1, 128);
-  await expect(oversized).rejects.toMatchObject({ reason: "frame_size" });
+  const refused = await Promise.race([results, new Promise((resolve) => setImmediate(resolve))]);
+  const sizeError = expect.objectContaining({ code: "exhausted", reason: "frame_size" });
+  expect(refused).toEqual([
+    { status: "rejected", reason: sizeError },
+    { status: "rejected", reason: sizeError },
+  ]);
   expect(wire.requests().map((value) => value.id)).toEqual([1]);
   wire.reply(1);
   expect(await valid).toBe(1);

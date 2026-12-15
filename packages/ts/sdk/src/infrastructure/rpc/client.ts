@@ -8,14 +8,7 @@ import { isContext } from "../../runtime/context.ts";
 import { atDeadline, interruption } from "../../runtime/deadlines.ts";
 import { bindReadiness } from "../../runtime/readiness.ts";
 
-import {
-  capture,
-  Channel,
-  DEFAULT_MAX_FRAME,
-  type Limits,
-  type Transport,
-  type Wire,
-} from "./channel.ts";
+import { Channel, DEFAULT_MAX_FRAME, type Limits, type Transport, type Wire } from "./channel.ts";
 import { RPC_VERSION, STREAM_END } from "./protocol.ts";
 import { RemoteStreams } from "./streams.ts";
 import { RemoteState } from "./state.ts";
@@ -24,6 +17,16 @@ import { bindWitReference } from "../../runtime/wit-client.ts";
 import { resourceBackend, resource, type RpcResource } from "./resources.ts";
 import type { CapturedInvocation } from "../../runtime/adapters.ts";
 import type { AcquisitionOptions } from "../../authoring/types.ts";
+
+/** Encode the remaining budget without changing the caller's payload. */
+function timedPayload(payload: unknown, deadline: number | undefined): unknown {
+  if (deadline === undefined) return payload;
+  const remaining = Math.floor(deadline - performance.now());
+  return {
+    ...(payload as object),
+    timeoutMs: Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, remaining)),
+  };
+}
 
 /** A lost connection revokes its references. Reconnect by creating a peer and acquiring current state. */
 export class RemoteHost {
@@ -97,8 +100,13 @@ export class RemoteHost {
           this.channel.limitSending(window.maxFrame);
           ready();
           const limit = Math.min(this.channel.maxPending, window.maxPending);
-          this.#releases.configure(limit);
-          this.#ordinary.configure(limit);
+          const refuse = (token: symbol) => {
+            const pending = this.#pending.get(token);
+            this.#pending.delete(token);
+            pending?.reject(new TembraError(Errors.Exhausted.FrameSize));
+          };
+          this.#releases.configure(limit, this.channel.frameLimit, refuse);
+          this.#ordinary.configure(limit, this.channel.frameLimit, refuse);
           return;
         }
         if (!this.#ready)
@@ -283,9 +291,8 @@ export class RemoteHost {
       };
       void (async () => {
         const provisional = this.#nextId();
-        const request = { id: provisional, op, payload };
-        const frame =
-          deadline === undefined ? this.channel.prepare(request) : capture(this.channel, request);
+        const request = { id: provisional, op, payload: timedPayload(payload, deadline) };
+        const frame = this.channel.prepare(request);
         // A codec may synchronously cancel while preparing the frame.
         check();
         window.submit(token, frame, stream, (captured) => {
@@ -333,17 +340,11 @@ export class RemoteHost {
       // A custom codec can reenter the client while it decodes or encodes.
       do {
         id = this.#nextId();
-        const payload =
-          deadline === undefined
-            ? captured.payload
-            : {
-                ...captured.payload,
-                timeoutMs: Math.max(
-                  0,
-                  Math.min(Number.MAX_SAFE_INTEGER, Math.floor(deadline - performance.now())),
-                ),
-              };
-        frame = capture(this.channel, { ...captured, id, payload });
+        frame = this.channel.prepare({
+          ...captured,
+          id,
+          payload: timedPayload(captured.payload, deadline),
+        });
       } while (id !== this.#nextId());
     }
     return { id, frame };

@@ -14,6 +14,7 @@ import { checkSignal } from "./signals.ts";
 
 interface CallObservation {
   abandon?: AbortSignal;
+  checkEntry?: boolean;
   observe?: boolean;
   settled?(completion: Promise<void>): void;
 }
@@ -161,6 +162,7 @@ export class Calls {
         ctx,
         undefined,
         {
+          checkEntry: true,
           settled: (actual) => {
             completion = actual;
           },
@@ -178,7 +180,7 @@ export class Calls {
     arguments_: unknown[],
     ctx: Context,
     capture?: CapturedInvocation,
-    { abandon, settled, observe }: CallObservation = {},
+    { abandon, checkEntry, settled, observe }: CallObservation = {},
   ): Promise<unknown> {
     const session = this.session;
     try {
@@ -281,6 +283,7 @@ export class Calls {
                 (!capture.dataResult || capture.receiver || capture.arguments?.owners.length)
               )
                 throw new Error("Provider does not support the matching WIT capability signature");
+              if (checkEntry) checkSignal(signal);
               const result = await native.invoke(invocation, arguments_, entered);
               checkCompletion();
               return result;
@@ -351,11 +354,12 @@ export class Calls {
             )
               throw new Error("Provider does not support the matching WIT capability signature");
             const data = capturedDataMethod(handle);
-            const result = await this.execute(() =>
-              data
+            const result = await this.execute(() => {
+              if (checkEntry) checkSignal(signal);
+              return data
                 ? data(environment.value, entered, arguments_, retain)
-                : handle(environment.value, entered, ...arguments_),
-            );
+                : handle(environment.value, entered, ...arguments_);
+            });
             checkCompletion();
             return result;
           } catch (error) {

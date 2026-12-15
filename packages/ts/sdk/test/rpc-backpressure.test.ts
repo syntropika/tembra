@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { jsonCodec } from "../src/codec.ts";
+import { KernelOp } from "../src/bridge/commands.ts";
 import { createHost, readyWithContext } from "../src/node.ts";
 import { orb } from "../src/orb.ts";
 import { RemoteHost, serve, type Transport } from "../src/rpc.ts";
@@ -396,6 +397,56 @@ test("an expired caller uses reserved control to cancel a just received request"
   }
 });
 
+test("a call cancelled after kernel admission settles without entering the method", async () => {
+  const wire = carrier();
+  const host = createHost();
+  let entered = 0;
+  await host.install(
+    orb({
+      name: "cancellable",
+      apiVersion: 1,
+      services: { cancellable: { methods: { run: () => ++entered } } },
+    }),
+  );
+  const server = serve(host, wire.server, { principal: "reader", maxPending: 1 });
+  const remote = new RemoteHost(wire.client);
+  const kernel = host.session.kernel;
+  const admitted = Promise.withResolvers<void>();
+  const original = kernel.command;
+  kernel.command = new Proxy(original, {
+    apply(target, receiver, args) {
+      const result = Reflect.apply(target, receiver, args);
+      if (args[0] === KernelOp.AdmitCall)
+        queueMicrotask(() => {
+          wire.client.sendControl!(jsonCodec.serialize({ op: "cancel", payload: { id: 2 } }));
+          admitted.resolve();
+        });
+      return result;
+    },
+  });
+  try {
+    const acquiring = remote.get("cancellable", "main");
+    await wire.read();
+    const reference = await acquiring;
+    const result = reference.run();
+    void result.catch(() => {});
+    await admitted.promise;
+    await wire.read();
+    await expect(result).rejects.toMatchObject({ code: "cancelled", reason: "root" });
+    expect(entered).toBe(0);
+    expect(host.diagnostics().calls).toBe(0);
+    kernel.command = original;
+    const healthy = reference.run();
+    await wire.read();
+    expect(await healthy).toBe(1);
+  } finally {
+    kernel.command = original;
+    remote.close();
+    server.close();
+    await host.close();
+  }
+});
+
 test("a call uses the exact negotiated limit with its actual timeout field", async () => {
   const wire = carrier();
   const host = createHost({ now: () => 0 });
@@ -406,7 +457,7 @@ test("a call uses the exact negotiated limit with its actual timeout field", asy
       services: { timed: { methods: { measure: (_state, _ctx, value: string) => value.length } } },
     }),
   );
-  const server = serve(host, wire.server, { principal: "reader", maxFrame: 1024 });
+  const server = serve(host, wire.server, { principal: "reader", maxFrame: 1024, maxPending: 1 });
   const remote = new RemoteHost(wire.client);
   const clock = spyOn(performance, "now").mockReturnValue(0);
   try {
@@ -421,6 +472,20 @@ test("a call uses the exact negotiated limit with its actual timeout field", asy
       };
       const length = 1024 - jsonCodec.serialize(base).byteLength;
       const result = reference.measure("x".repeat(length), root.withDeadline(99));
+      void result.catch(() => {});
+      const oversized = [length + 1, 5 * 1024].map((size) =>
+        reference.measure("x".repeat(size), root.withDeadline(99)),
+      );
+      const refused = await Promise.race([
+        Promise.allSettled(oversized),
+        new Promise((resolve) => setImmediate(resolve)),
+      ]);
+      const sizeError = expect.objectContaining({ code: "exhausted", reason: "frame_size" });
+      expect(refused).toEqual([
+        { status: "rejected", reason: sizeError },
+        { status: "rejected", reason: sizeError },
+      ]);
+      expect(wire.requests).toHaveLength(2);
       await wire.read();
       expect(await result).toBe(length);
       expect(jsonCodec.serialize(wire.requests.at(-1)).byteLength).toBe(1024);
