@@ -272,6 +272,11 @@ export class Calls {
             const cause = interruption(signal, at);
             if (cause !== undefined) throw cause;
           };
+          const checkMethodEntry = () => {
+            if (!checkEntry) return;
+            const cause = interruption(signal, deadline());
+            if (cause !== undefined) throw cause;
+          };
           let unlend: (() => void) | undefined;
           try {
             const loan = capture?.receiver?.lend();
@@ -283,7 +288,7 @@ export class Calls {
                 (!capture.dataResult || capture.receiver || capture.arguments?.owners.length)
               )
                 throw new Error("Provider does not support the matching WIT capability signature");
-              if (checkEntry) checkSignal(signal);
+              checkMethodEntry();
               const result = await native.invoke(invocation, arguments_, entered);
               checkCompletion();
               return result;
@@ -296,16 +301,17 @@ export class Calls {
             const prepared = capture && capturedMethod(handle, capture.signature);
             if (prepared) {
               // This channel never enters user arguments. A trusted intermediary cannot forward it.
-              const output = await this.execute(() =>
-                prepared.invoke(
+              const output = await this.execute(() => {
+                checkMethodEntry();
+                return prepared.invoke(
                   environment.value,
                   entered,
                   capture!.input,
                   loan?.receiver,
                   retain,
                   capture!.arguments,
-                ),
-              );
+                );
+              });
               if (output instanceof Encoded) {
                 checkCompletion();
                 capture!.output = output;
@@ -355,7 +361,7 @@ export class Calls {
               throw new Error("Provider does not support the matching WIT capability signature");
             const data = capturedDataMethod(handle);
             const result = await this.execute(() => {
-              if (checkEntry) checkSignal(signal);
+              checkMethodEntry();
               return data
                 ? data(environment.value, entered, arguments_, retain)
                 : handle(environment.value, entered, ...arguments_);

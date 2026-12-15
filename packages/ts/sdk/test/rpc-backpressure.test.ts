@@ -76,6 +76,7 @@ function carrier(
       capacity = Promise.withResolvers<void>();
       clientReceive(frame);
       returned.resolve();
+      return frame;
     },
   };
 }
@@ -397,9 +398,10 @@ test("an expired caller uses reserved control to cancel a just received request"
   }
 });
 
-test("a call cancelled after kernel admission settles without entering the method", async () => {
+/** Verify the server reply as well as the client outcome at the method-entry boundary. */
+async function checkEntryAfterAdmission(expired: boolean) {
   const wire = carrier();
-  const host = createHost();
+  const host = createHost({ now: () => 0 });
   let entered = 0;
   await host.install(
     orb({
@@ -408,17 +410,23 @@ test("a call cancelled after kernel admission settles without entering the metho
       services: { cancellable: { methods: { run: () => ++entered } } },
     }),
   );
-  const server = serve(host, wire.server, { principal: "reader", maxPending: 1 });
+  const server = serve(host, wire.server, {
+    principal: "reader",
+    maxPending: 1,
+  });
   const remote = new RemoteHost(wire.client);
   const kernel = host.session.kernel;
   const admitted = Promise.withResolvers<void>();
   const original = kernel.command;
+  let now = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => now);
   kernel.command = new Proxy(original, {
     apply(target, receiver, args) {
       const result = Reflect.apply(target, receiver, args);
       if (args[0] === KernelOp.AdmitCall)
         queueMicrotask(() => {
-          wire.client.sendControl!(jsonCodec.serialize({ op: "cancel", payload: { id: 2 } }));
+          if (expired) now = 11;
+          else wire.client.sendControl!(jsonCodec.serialize({ op: "cancel", payload: { id: 2 } }));
           admitted.resolve();
         });
       return result;
@@ -428,11 +436,15 @@ test("a call cancelled after kernel admission settles without entering the metho
     const acquiring = remote.get("cancellable", "main");
     await wire.read();
     const reference = await acquiring;
-    const result = reference.run();
+    const result = host.root((ctx) => reference.run(ctx.withDeadline(10)));
     void result.catch(() => {});
     await admitted.promise;
-    await wire.read();
-    await expect(result).rejects.toMatchObject({ code: "cancelled", reason: "root" });
+    const reply = jsonCodec.deserialize(await wire.read());
+    const expected = expired
+      ? { code: "expired", reason: "deadline" }
+      : { code: "cancelled", reason: "root" };
+    expect(reply).toMatchObject({ error: expected });
+    await expect(result).rejects.toMatchObject(expected);
     expect(entered).toBe(0);
     expect(host.diagnostics().calls).toBe(0);
     kernel.command = original;
@@ -441,11 +453,17 @@ test("a call cancelled after kernel admission settles without entering the metho
     expect(await healthy).toBe(1);
   } finally {
     kernel.command = original;
+    clock.mockRestore();
     remote.close();
     server.close();
     await host.close();
   }
-});
+}
+
+test("a call cancelled after kernel admission settles without entering the method", () =>
+  checkEntryAfterAdmission(false));
+test("a call expired after kernel admission settles without entering the method", () =>
+  checkEntryAfterAdmission(true));
 
 test("a call uses the exact negotiated limit with its actual timeout field", async () => {
   const wire = carrier();
