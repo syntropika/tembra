@@ -3,7 +3,8 @@ use super::{Command, Event};
 use crate::worker::EventSender;
 use crate::{Engine, abi};
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex};
+use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::oneshot;
 use wasmtime::{
     AsContextMut, Caller, ExternType, Linker, Memory, MemoryType, Module, Store, StoreLimits,
@@ -560,7 +561,7 @@ pub(super) async fn instantiate(
 /// Instantiate once, run commands serially, and quarantine the Store after a trap.
 pub(super) async fn run(
     engine: Engine,
-    commands: mpsc::Receiver<Command>,
+    mut commands: UnboundedReceiver<Command>,
     poison: Arc<Mutex<Option<String>>>,
     diagnostics: super::diagnostics::Diagnostics,
     standard: crate::io::StandardContext,
@@ -569,7 +570,7 @@ pub(super) async fn run(
     let outcome = async {
         let (mut store, driver) =
             instantiate(&engine, diagnostics, standard, transport.clone()).await?;
-        while let Ok(mut command) = commands.recv() {
+        while let Some(mut command) = commands.recv().await {
             let deadline = super::callback_deadline(
                 std::time::Duration::from_millis(engine.limits.timeout_ms),
                 command.deadline,
@@ -687,8 +688,7 @@ pub(super) async fn run(
     transport.drivers.settled().await;
     match outcome {
         Ok(terminal) => terminal,
-        Err(error) => commands
-            .try_iter()
+        Err(error) => std::iter::from_fn(|| commands.try_recv().ok())
             .map(|command| {
                 (
                     command.events,

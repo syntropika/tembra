@@ -97,8 +97,8 @@ fn factory_readiness_waits_for_the_permit_and_a_caller_can_cancel() {
         &engine,
         "readiness".into(),
         io,
-        |commands, _, _| async move {
-            while commands.recv().is_ok() {}
+        |mut commands, _, _| async move {
+            while commands.recv().await.is_some() {}
             Vec::new()
         },
     )
@@ -191,8 +191,8 @@ fn cancellation_bypasses_a_full_callback_event_queue_and_settles() {
         &engine,
         "saturated".into(),
         io,
-        |commands, _, _| async move {
-            let command = commands.recv().unwrap();
+        |mut commands, _, _| async move {
+            let command = commands.recv().await.unwrap();
             start.await.unwrap();
             let ended = scope.cancelled();
             // Fill the ordinary budget with two maximum-size packets.
@@ -227,7 +227,7 @@ fn cancellation_bypasses_a_full_callback_event_queue_and_settles() {
                 .send(Event::Done(Ok("null".into())))
                 .await
                 .unwrap();
-            while commands.recv().is_ok() {}
+            while commands.recv().await.is_some() {}
             Vec::new()
         },
     )

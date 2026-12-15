@@ -11,7 +11,7 @@ use std::{
     rc::Rc,
     sync::mpsc,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tembra::Host;
 use tembra_contracts::HttpGrant;
@@ -91,6 +91,19 @@ fn call_then(
     args: Value,
     after: impl FnOnce(),
 ) -> Value {
+    with_fetcher(engine, install, |call| {
+        let result = call(method, args);
+        after();
+        result
+    })
+}
+
+/// Run successive roots against the same fetcher revision.
+fn with_fetcher<T>(
+    engine: &Engine,
+    install: Install,
+    test: impl FnOnce(&mut dyn FnMut(&'static str, Value) -> Value) -> T,
+) -> T {
     let mut pool = LocalPool::new();
     let host = Host::new(pool.spawner());
     host.install(vec![
@@ -101,18 +114,17 @@ fn call_then(
     .unwrap();
     let reference = Rc::new(host.get(SERVICE, vec!["main".into()], "alice").unwrap());
     pool.run_until(reference.ready()).unwrap();
-    let called = reference.clone();
-    let result = pool
-        .run_until(host.root("alice", move |context| {
+    let result = test(&mut |method, args| {
+        let live = reference.clone();
+        pool.run_until(host.root("alice", move |context| {
             async move {
-                called
-                    .call_portable::<_, serde_json::Value>(&context, method, args)
+                live.call_portable::<_, serde_json::Value>(&context, method, args)
                     .await
             }
             .boxed_local()
         }))
-        .unwrap();
-    after();
+        .unwrap()
+    });
     reference.release().unwrap();
     pool.run_until(host.close()).unwrap();
     assert_eq!(engine.instances(), 0);
@@ -420,6 +432,43 @@ fn compiled_sends_are_cancelled_with_their_call() {
     }
 }
 
+/// A kept response's first-byte phase expires while the worker is between commands.
+#[test]
+#[ignore = "requires TEMBRA_WASM_HTTP_CLIENT"]
+fn compiled_retained_response_expires_between_calls() {
+    if component().is_none() {
+        return;
+    }
+    for engine in engines() {
+        let engine = engine
+            .http_idle_timeout(Duration::from_millis(200))
+            .unwrap();
+        let (sent, observed) = mpsc::channel();
+        let (address, closed) = peer(move |socket| {
+            request(socket);
+            let started = Instant::now();
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+                .unwrap();
+            thread::sleep(Duration::from_millis(404).saturating_sub(started.elapsed()));
+            // The host may have closed the connection by the time the peer writes.
+            let _ = socket.write_all(b"4\r\nlate\r\n0\r\n\r\n");
+            sent.send(started).unwrap();
+        });
+        with_fetcher(&engine, install(&[format!("http://{address}")]), |call| {
+            let kept = call("keep", json!(["http", address.to_string(), "/late"]));
+            assert_eq!(kept, json!({"tag": "ok", "val": 200}));
+            let started = observed.recv_timeout(Duration::from_secs(5)).unwrap();
+            thread::sleep(Duration::from_millis(454).saturating_sub(started.elapsed()));
+            assert_eq!(
+                call("close-kept", json!([])),
+                json!({"tag": "ok", "val": ""})
+            );
+        });
+        closed.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+}
+
 /// A response kept by one call stays open (revision-owned) while other calls run and complete,
 /// and a later call that consumes and closes it closes the connection while it runs.
 #[test]
@@ -445,55 +494,29 @@ fn compiled_retained_response_is_closed_by_a_later_call() {
             let _ = socket.read_to_end(&mut Vec::new());
             let _ = closed.send(std::time::Instant::now());
         });
-        let mut pool = LocalPool::new();
-        let host = Host::new(pool.spawner());
-        let origin = format!("http://{address}");
-        host.install(vec![
-            engine
-                .load(
-                    &artifact(&component().unwrap()),
-                    install(std::slice::from_ref(&origin)),
-                )
-                .unwrap(),
-        ])
-        .unwrap();
-        let reference = Rc::new(host.get(SERVICE, vec!["main".into()], "alice").unwrap());
-        pool.run_until(reference.ready()).unwrap();
-        let mut call = |method: &'static str, args: Value| {
-            let live = reference.clone();
-            pool.run_until(host.root("alice", move |context| {
-                async move {
-                    live.call_portable::<_, serde_json::Value>(&context, method, args)
-                        .await
-                }
-                .boxed_local()
-            }))
-            .unwrap()
-        };
-        let kept = call("keep", json!(["http", address.to_string(), "/events"]));
-        assert_eq!(kept, json!({"tag": "ok", "val": 200}));
-        // Another call completes without waiting for the idle retained driver.
-        let started = std::time::Instant::now();
-        let other = call("fetch", json!(["http", "127.0.0.1:9", "/"]));
-        assert_eq!(other["tag"], "err");
-        assert!(started.elapsed() < Duration::from_secs(2));
-        assert!(
-            observed.try_recv().is_err(),
-            "the kept response is still open"
-        );
-        // A later call consumes and closes it; the connection closes while that call runs.
-        let closed_value = call("close-kept", json!([]));
-        let returned = std::time::Instant::now();
-        assert_eq!(closed_value, json!({"tag": "ok", "val": "data: one\n\n"}));
-        let closed_at = observed.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(
-            closed_at < returned + Duration::from_millis(200),
-            "closed {:?} after the closing call returned",
-            closed_at.saturating_duration_since(returned)
-        );
-        reference.release().unwrap();
-        pool.run_until(host.close()).unwrap();
-        assert_eq!(engine.instances(), 0);
+        with_fetcher(&engine, install(&[format!("http://{address}")]), |call| {
+            let kept = call("keep", json!(["http", address.to_string(), "/events"]));
+            assert_eq!(kept, json!({"tag": "ok", "val": 200}));
+            // Another call completes without waiting for the idle retained driver.
+            let started = Instant::now();
+            let other = call("fetch", json!(["http", "127.0.0.1:9", "/"]));
+            assert_eq!(other["tag"], "err");
+            assert!(started.elapsed() < Duration::from_secs(2));
+            assert!(
+                observed.try_recv().is_err(),
+                "the kept response is still open"
+            );
+            // A later call consumes and closes it; the connection closes while that call runs.
+            let closed_value = call("close-kept", json!([]));
+            let returned = Instant::now();
+            assert_eq!(closed_value, json!({"tag": "ok", "val": "data: one\n\n"}));
+            let closed_at = observed.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(
+                closed_at < returned + Duration::from_millis(200),
+                "closed {:?} after the closing call returned",
+                closed_at.saturating_duration_since(returned)
+            );
+        });
     }
 }
 
