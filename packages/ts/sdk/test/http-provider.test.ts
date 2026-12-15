@@ -10,6 +10,7 @@ import {
   type HttpProviderRequest,
   type HttpProviderResponse,
 } from "../src/interpreter/http-provider.ts";
+import { holdHttpPhaseTimer } from "./http-phase-timer.ts";
 import {
   decoder,
   deferred,
@@ -24,14 +25,14 @@ import {
 } from "./standard-guest.ts";
 
 /** A provider whose requests the test observes and answers by hand. */
-function manual() {
+function manual(sent = (request: HttpProviderRequest) => request.sent()) {
   const requests: HttpProviderRequest[] = [];
   const answers: ((response: HttpProviderResponse | Promise<never>) => void)[] = [];
   const provider: HttpProvider = {
     reportsRequestSent: true,
     send(request) {
       requests.push(request);
-      request.sent();
+      sent(request);
       return new Promise((resolve) => answers.push(resolve));
     },
   };
@@ -57,7 +58,10 @@ function source(ack: Promise<void> = Promise.resolve()) {
 const field = (name: string, ...bytes: number[]): HttpField => [name, Uint8Array.from(bytes)];
 
 test.each([9, 41])("first byte at %i ms with a late first pull", async (at) => {
-  const { provider, answers } = manual();
+  let expire!: () => void;
+  const { provider, answers } = manual((request) => {
+    expire = holdHttpPhaseTimer(request);
+  });
   const { host, guest } = standard(provider);
   const signal = new AbortController().signal;
   const body = source();
@@ -86,7 +90,7 @@ test.each([9, 41])("first byte at %i ms with a late first pull", async (at) => {
     }
     now = 40;
     if (at === 41) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      expire();
       now = at;
       body.controller.enqueue(Uint8Array.of(42));
       expect(await guest.streamRead(stream, signal)).toBeUndefined();

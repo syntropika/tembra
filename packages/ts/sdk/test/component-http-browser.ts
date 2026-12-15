@@ -11,6 +11,7 @@ import type {
   HttpProvider,
   HttpProviderRequest,
 } from "../src/interpreter/http-provider.ts";
+import { holdHttpPhaseTimer } from "./http-phase-timer.ts";
 
 const ORIGIN = "https://compiled.example.test";
 const FETCHER = "http-client::example:fetch/fetcher@1.0.0";
@@ -583,13 +584,14 @@ export async function verifyCompiledHttpFirstByte(
   let now = performance.now();
   let sends = 0;
   let firstChunk!: ReadableStreamDefaultController<Uint8Array>;
+  let expire!: () => void;
   const provider: HttpProvider = {
     reportsRequestSent: true,
     async send(request) {
       sends++;
       if (request.pathWithQuery === "/missing-sent") return response("invalid");
       if (request.pathWithQuery.endsWith("-first-byte")) {
-        request.sent();
+        expire = holdHttpPhaseTimer(request);
         now += 8;
         return {
           status: 200,
@@ -650,7 +652,7 @@ export async function verifyCompiledHttpFirstByte(
         "headers received at 8 ms",
       );
       now += 32;
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      expire();
       firstChunk.enqueue(encode("late"));
       firstChunk.close();
       equal(ok(await client["close-kept"](), "late first pull"), "", "observed expiry wins");
