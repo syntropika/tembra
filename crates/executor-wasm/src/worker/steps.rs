@@ -114,12 +114,14 @@ impl Driver {
             .await? as usize;
         // Read through the current memory view; the call may have grown memory.
         let data = self.memory.data(&*store);
-        let total = data
-            .get(reply..reply + 4)
-            .map(|header| u32::from_le_bytes(header.try_into().expect("header")) as usize)
+        let header = data
+            .get(reply..)
+            .and_then(|data| data.first_chunk())
             .ok_or_else(|| violation("reply header is outside guest memory"))?;
+        let total = u32::from_le_bytes(*header) as usize;
         Ok(data
-            .get(reply..reply + total)
+            .get(reply..)
+            .and_then(|data| data.get(..total))
             .ok_or_else(|| violation("reply is outside guest memory"))?
             .to_vec())
     }
@@ -204,7 +206,7 @@ impl Driver {
                     pending.push(standard_effect(id, receive));
                     continue;
                 }
-                let receive = request(store.data(), text(packet)?, true);
+                let receive = request(store.data(), text(packet)?);
                 let refusals = store.data().refusals.clone();
                 pending.push(
                     async move {
@@ -212,8 +214,13 @@ impl Driver {
                             Ok((request, receive)) => match receive.await {
                                 Ok(Err(refusal)) => {
                                     // The guest may fail with this refusal, by its effect's id.
-                                    refusals.lock().expect("refusals").effect(id, request);
-                                    Err(refusal)
+                                    match refusals.lock() {
+                                        Ok(mut refusals) => {
+                                            refusals.effect(id, request);
+                                            Err(refusal)
+                                        }
+                                        Err(_) => Err("host refusal lock was poisoned".into()),
+                                    }
                                 }
                                 Ok(reply) => reply,
                                 Err(_) => Err("host callback scope ended".into()),
@@ -240,8 +247,8 @@ impl Driver {
                     _ = &mut cancelled, if !revoked => None,
                     ready = async {
                         if pending.is_empty() { futures::future::pending().await }
-                        else { pending.next().await.expect("nonempty effect queue") }
-                    } => Some(ready),
+                        else { pending.next().await }
+                    } => ready,
                 }
             });
             let first = if files {

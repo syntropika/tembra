@@ -40,7 +40,11 @@ fn portable_keyed_views_report_an_abandoned_reply_before_callback_completion() {
         .unwrap();
     for (environment, service) in [(1, Value::Null), (2, json!("compiledRouter"))] {
         port.begin(
-            json!({"kind":"create","environment":environment,"service":service}).to_string(),
+            json!([
+                null,
+                json!({"kind":"create","environment":environment,"service":service}).to_string()
+            ])
+            .to_string(),
             true,
         )
         .unwrap();
@@ -66,8 +70,12 @@ fn portable_keyed_views_report_an_abandoned_reply_before_callback_completion() {
         .bind("example:keyed/compiled-router@1.0.0", "probe", true)
         .unwrap();
     port.begin(
-        json!({"kind":"invoke","environment":2,"function":function,"args":["abandon-wait"]})
-            .to_string(),
+        json!([
+            null,
+            json!({"kind":"invoke","environment":2,"function":function,"args":["abandon-wait"]})
+                .to_string()
+        ])
+        .to_string(),
         false,
     )
     .unwrap();
@@ -113,7 +121,8 @@ fn portable_keyed_views_report_an_abandoned_reply_before_callback_completion() {
 /// Drive one exchange like the SDK mobile driver: host requests are answered as they arrive and
 /// the ticket finishes after the guest completed.
 fn exchange(port: &Arc<NativePort>, command: Value, declaration: bool) -> Value {
-    port.begin(command.to_string(), declaration).unwrap();
+    port.begin(json!([null, command.to_string()]).to_string(), declaration)
+        .unwrap();
     loop {
         let event: Value = serde_json::from_str(&block_on(port.receive()).unwrap()).unwrap();
         if event["event"] == "complete" {
@@ -156,6 +165,19 @@ fn portable_source_transport_preserves_factories_and_isolates_heaps() {
     let first = backend
         .open(artifact.clone(), "{}".into(), "{}".into(), None)
         .unwrap();
+    // A native sample that has already passed stays expired after bridge delivery.
+    let packet = json!({"kind":"create","environment":1,"service":null}).to_string();
+    let envelope = json!([first.clock(), packet]).to_string();
+    first.begin(envelope, true).unwrap();
+    let refused: Value = serde_json::from_str(&block_on(first.receive()).unwrap()).unwrap();
+    assert_eq!(refused["result"]["error"]["code"], "expired");
+    assert_eq!(refused["result"]["error"]["reason"], "deadline");
+    first.finish().unwrap();
+    first.begin(packet, true).unwrap();
+    let refused: Value = serde_json::from_str(&block_on(first.receive()).unwrap()).unwrap();
+    assert_eq!(refused["event"], "complete");
+    assert!(refused["result"].get("error").is_some());
+    first.finish().unwrap();
     let second = backend
         .open(artifact.clone(), "{}".into(), "{}".into(), None)
         .unwrap();
@@ -189,7 +211,11 @@ fn portable_source_transport_preserves_factories_and_isolates_heaps() {
     second.release(1).unwrap();
     second.shutdown().unwrap();
     assert_eq!(backend.instances(), 0);
-    assert!(first.begin(call().to_string(), false).is_err());
+    assert!(
+        first
+            .begin(json!([null, call().to_string()]).to_string(), false)
+            .is_err()
+    );
     let abandoned = backend
         .open(artifact, "{}".into(), "{}".into(), None)
         .unwrap();
@@ -200,7 +226,11 @@ fn portable_source_transport_preserves_factories_and_isolates_heaps() {
     );
     abandoned
         .begin(
-            json!({"kind":"create","environment":2,"service":"counter"}).to_string(),
+            json!([
+                null,
+                json!({"kind":"create","environment":2,"service":"counter"}).to_string()
+            ])
+            .to_string(),
             true,
         )
         .unwrap();
@@ -594,7 +624,11 @@ fn portable_cancel_interrupts_a_pending_http_send_without_quarantine() {
 
     // The caller aborts once the peer holds the request head: standard HTTP is native, so the
     // cancellation comes from another thread rather than from a host operation event.
-    port.begin(invoke("stalled").to_string(), false).unwrap();
+    port.begin(
+        json!([null, invoke("stalled").to_string()]).to_string(),
+        false,
+    )
+    .unwrap();
     let canceller = {
         let port = port.clone();
         std::thread::spawn(move || {
@@ -714,7 +748,12 @@ fn portable_compiled_handler_streams_through_the_typed_carrier() {
         true,
     );
     port.begin_ingress(
-        json!({"kind":"ingress","environment":2,"service":"handler","method":"handle"}).to_string(),
+        json!([
+            null,
+            json!({"kind":"ingress","environment":2,"service":"handler","method":"handle"})
+                .to_string()
+        ])
+        .to_string(),
         MobileRequestHead {
             method: "POST".into(),
             scheme: Some("http".into()),
@@ -772,7 +811,12 @@ fn portable_compiled_handler_streams_through_the_typed_carrier() {
     // A handler `error-code` arrives typed (standard codec bytes) before the completion, with
     // no head: `http-response-body-size(some(u64::MAX))`.
     port.begin_ingress(
-        json!({"kind":"ingress","environment":2,"service":"handler","method":"handle"}).to_string(),
+        json!([
+            null,
+            json!({"kind":"ingress","environment":2,"service":"handler","method":"handle"})
+                .to_string()
+        ])
+        .to_string(),
         MobileRequestHead {
             method: "GET".into(),
             scheme: None,
@@ -809,8 +853,12 @@ fn portable_compiled_handler_streams_through_the_typed_carrier() {
     // answers `unavailable/wasm_executor_quarantined` with the trap's message.
     let ingress = |path: &str| {
         port.begin_ingress(
-            json!({"kind":"ingress","environment":2,"service":"handler","method":"handle"})
-                .to_string(),
+            json!([
+                null,
+                json!({"kind":"ingress","environment":2,"service":"handler","method":"handle"})
+                    .to_string()
+            ])
+            .to_string(),
             MobileRequestHead {
                 method: "GET".into(),
                 scheme: None,

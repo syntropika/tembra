@@ -300,7 +300,10 @@ test(
         JSON.stringify(grants),
       );
       const created = port.declare(
-        JSON.stringify({ kind: "create", environment: 1, service: "probe" }),
+        JSON.stringify([
+          null,
+          JSON.stringify({ kind: "create", environment: 1, service: "probe" }),
+        ]),
         () => '{"ok":null}',
       );
       assert.ok("ok" in JSON.parse(created), created);
@@ -309,7 +312,10 @@ test(
         new Promise((resolve) => {
           const fn = artifact.bind(service, method, true);
           port.dispatch(
-            JSON.stringify({ kind: "invoke", environment: 1, function: fn, args }),
+            JSON.stringify([
+              null,
+              JSON.stringify({ kind: "invoke", environment: 1, function: fn, args }),
+            ]),
             (raw) => {
               const event = JSON.parse(raw);
               if (event.event !== "complete") return;

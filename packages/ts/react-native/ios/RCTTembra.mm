@@ -95,6 +95,14 @@ RCT_EXPORT_MODULE(NativeTembra)
 }
 
 /** Forward one host-owned execution operation to the Swift storage. */
+- (NSString *)portClock:(NSString *)handle port:(NSString *)port {
+  NSError *error = nil;
+  NSString *result = [_storage portClock:handle port:port error:&error];
+  if (error) { @throw [NSException exceptionWithName:@"TembraError" reason:error.localizedDescription userInfo:nil]; }
+  return result;
+}
+
+/** Forward one host-owned execution operation to the Swift storage. */
 - (NSString *)portDescription:(NSString *)handle port:(NSString *)port {
   NSError *error = nil;
   NSString *result = [_storage portDescription:handle port:port error:&error];

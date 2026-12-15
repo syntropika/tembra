@@ -109,6 +109,7 @@ class TembraModule(private val context: ReactApplicationContext) : NativeTembraS
     /** Open a source or compiled revision away from the JS event loop. */
     override fun openPort(handle: String, artifact: String, bindings: String, grants: String, cli: String, promise: Promise) = promise(promise) { execution(handle).open(artifact, bindings, grants, cli) }
     /** Read checked executable metadata. */
+    override fun portClock(handle: String, port: String): String = nativeCall { execution(handle).port(port).clock() }
     override fun portDescription(handle: String, port: String): String = nativeCall { execution(handle).description(port) }
     /** Transfer host-attributed guest diagnostics. */
     override fun portLogs(handle: String, port: String): String = nativeCall { execution(handle).logs(port) }

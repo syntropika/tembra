@@ -11,7 +11,7 @@
 //! response body between pulls and forwards each frame before recording the end of delivery, so
 //! the call's completion event can never overtake the last frame.
 use super::{Exchange, Head, IngressCall, RequestBody};
-use crate::worker::Event;
+use crate::worker::{Event, EventSender};
 use bytes::Bytes;
 use futures::{StreamExt, channel::mpsc};
 use http_body::{Body, Frame};
@@ -135,7 +135,7 @@ type Announcing = Pin<Box<dyn Future<Output = bool> + Send>>;
 /// The request body as the Store reads it: each read pulls one chunk from the platform.
 struct ForeignBody {
     supply: Arc<Mutex<Supply>>,
-    events: async_channel::Sender<Event>,
+    events: EventSender,
     /// The current pull's announcement, delayed by a full event queue. The queue wakes this
     /// read when it has room; nothing spins and nothing is buffered beyond this one event.
     announcing: Option<Announcing>,
@@ -158,7 +158,11 @@ impl Body for ForeignBody {
                 // The platform has not seen this pull yet; the queue wakes us with room, and a
                 // disconnect wakes us through the supply.
                 Poll::Pending => {
-                    let closed = self.supply.lock().expect("ingress supply").closed;
+                    let closed = self
+                        .supply
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .closed;
                     if !closed {
                         return Poll::Pending;
                     }
@@ -174,7 +178,10 @@ impl Body for ForeignBody {
                 }
             }
         }
-        let mut supply = self.supply.lock().expect("ingress supply");
+        let mut supply = self
+            .supply
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(answer) = supply.answer.take() {
             supply.pulled = false;
             let frame = match answer {
@@ -356,7 +363,7 @@ impl Drop for IngressPort {
 /// Build the call's typed payload from a platform head and start its response carrier.
 pub(crate) fn begin(
     head: IngressRequestHead,
-    events: async_channel::Sender<Event>,
+    events: EventSender,
 ) -> Result<(IngressCall, IngressPort)> {
     let method = http::Method::from_bytes(head.method.as_bytes())
         .map_err(|_| crate::failure("invalid request method"))?;
@@ -425,7 +432,7 @@ pub(crate) fn begin(
 
 /// Owns the response body between pulls and forwards its frames as events.
 struct Carrier {
-    events: async_channel::Sender<Event>,
+    events: EventSender,
     state: Arc<Mutex<Pulling>>,
 }
 
@@ -436,7 +443,10 @@ impl Carrier {
             return;
         };
         let (parts, body) = response.into_parts();
-        self.state.lock().expect("ingress pulling").headed = true;
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .headed = true;
         let head = IngressResponseHead {
             status: parts.status.as_u16(),
             fields: fields(&parts.headers),
@@ -467,7 +477,10 @@ impl Carrier {
                 None => (IngressResponseFrame::End, true),
             };
             {
-                let mut state = self.state.lock().expect("ingress pulling");
+                let mut state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 state.pending = false;
                 state.ended = terminal;
             }
@@ -501,13 +514,13 @@ mod tests {
     }
 
     /// A port and the Store-side body it feeds, without a Store.
-    fn pair() -> (IngressPort, ForeignBody, async_channel::Receiver<Event>) {
+    fn pair() -> (IngressPort, ForeignBody, crate::worker::EventReceiver) {
         queued(4)
     }
 
     /// A pair whose event queue holds `capacity` events.
-    fn queued(capacity: usize) -> (IngressPort, ForeignBody, async_channel::Receiver<Event>) {
-        let (events, receive) = async_channel::bounded(capacity);
+    fn queued(capacity: usize) -> (IngressPort, ForeignBody, crate::worker::EventReceiver) {
+        let (events, receive) = crate::worker::EventBudget::slots(capacity).channel();
         let supply = Arc::new(Mutex::new(Supply::default()));
         let (pulls, _requested) = mpsc::unbounded();
         let port = IngressPort {
@@ -634,7 +647,8 @@ mod tests {
     #[test]
     fn the_terminal_frame_is_queued_before_delivery_ends() {
         for pending in [0, 1, 5] {
-            let (events, receive) = async_channel::bounded(8);
+            let (events, receive) =
+                crate::worker::EventBudget::new(crate::Limits::default().packet_bytes).channel();
             let exchange = Exchange::new();
             let (head, published) = oneshot::channel();
             let (pulls, requested) = mpsc::unbounded();
@@ -696,7 +710,7 @@ mod tests {
 
     /// An unrelated event that fills the queue.
     fn filler() -> Event {
-        Event::Done(Ok("null".into()))
+        Event::Ingress(IngressEvent::RequestPull)
     }
 
     fn is_pull(event: Option<Event>) -> bool {
@@ -711,7 +725,10 @@ mod tests {
         // The pull waits for room instead of failing the body.
         assert!(poll_with(&mut body, &wakes).is_pending());
         assert!(poll_with(&mut body, &wakes).is_pending());
-        assert!(matches!(events.try_recv(), Ok(Event::Done(_))));
+        assert!(matches!(
+            events.try_recv(),
+            Ok(Event::Ingress(IngressEvent::RequestPull))
+        ));
         // Room wakes the read, which announces its one pull.
         assert!(wakes.0.load(std::sync::atomic::Ordering::SeqCst) >= 1);
         assert!(poll_with(&mut body, &wakes).is_pending());
@@ -785,7 +802,8 @@ mod tests {
 
     #[test]
     fn scheme_and_authority_are_supplied_together_or_not_at_all() {
-        let (events, _receive) = async_channel::bounded(4);
+        let (events, _receive) =
+            crate::worker::EventBudget::new(crate::Limits::default().packet_bytes).channel();
         for (scheme, authority) in [(Some("https"), None), (None, Some("example.test"))] {
             let error = begin(head(scheme, authority), events.clone())
                 .err()

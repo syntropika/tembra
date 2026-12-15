@@ -473,15 +473,20 @@ Shorter guest `first-byte-timeout` and `between-bytes-timeout` options take prec
 for their phases. A stalled read returns `connection-read-timeout`. Receiving body
 bytes resets the idle timer, so a steady SSE stream remains subject to its enclosing
 callback's deadline. WASI HTTP bodies use the standard bindings.
+A zero between-bytes timeout leaves the configured host idle limit in effect.
+The Store polls the response body before its idle timer so queued bytes can be delivered.
 
 Compiled components run on the same session owner as source Orbs: one Store per Orb
 revision on a dedicated Wasmtime worker, admitted one callback at a time, without
-occupying the libuv pool. They answer the same private host requests, so native, Node
-and mobile adapters use one port type for both kinds. A Rust caller can attach an
+occupying the libuv pool. Node and mobile stamp callbacks on the native monotonic
+clock so bridge delivery spends the original budget. Rust callers can attach an
 absolute monotonic deadline with `Context::with_deadline`. Descendant calls inherit it
 and may shorten it. When a callback has no propagated deadline, the native executor
 uses `Limits::timeout_ms` from admission, with a default of 30 seconds. An admitted
 callback that exceeds its deadline returns `expired/deadline` and quarantines the Orb.
+Each Store queues up to two configured packets of ordinary event credit, with
+one packet each reserved for authority checks and finalization. Each event also
+spends credit for its envelope so empty operations still have a bounded queue.
 
 Factory admission waits for the Store's availability. `Reference::ready_with_context`
 waits for shared activation under the caller's deadline and cancellation. A factory

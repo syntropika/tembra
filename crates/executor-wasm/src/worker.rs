@@ -7,7 +7,7 @@
 //! speaks the same private host protocol (see `component::worker`).
 use crate::protocol::GuestCommand;
 use crate::{Engine, abi::Operation, failure};
-use async_channel::{Receiver, Sender};
+pub(crate) use events::{EventBudget, EventReceiver, EventSender};
 use futures::{FutureExt, StreamExt, stream::FuturesUnordered};
 use serde_json::Value;
 use std::sync::Arc;
@@ -23,16 +23,15 @@ use tokio::sync::oneshot;
 
 pub(crate) mod arguments;
 pub(crate) mod diagnostics;
+mod events;
 
 /// Blocking threads of one Store's runtime, used by upstream WASI filesystem calls.
 const STORE_BLOCKING_THREADS: usize = 2;
-/// Use one ten-thousandth of the default fuel budget for each scheduler turn.
-/// This lets timers and I/O run during guest computation without yielding per instruction.
+/// Retain the existing Wasmtime interval of 10,000 fuel per scheduler turn.
+/// At the default fuel limit this divides a full callback into 10,000 fuel intervals.
+/// Batching fuel gives timers and I/O a polling opportunity during guest computation.
 pub(crate) const STORE_FUEL_YIELD_INTERVAL: u64 = 10_000;
 
-/// Keep the existing per-callback burst capacity for host requests and ingress events.
-/// The bound backpressures event producers while the driver handles earlier requests.
-const CALLBACK_EVENT_CAPACITY: usize = 128;
 #[cfg(test)]
 mod deadlines;
 mod runtime;
@@ -346,7 +345,7 @@ impl From<Value> for Reply {
 pub(crate) struct Command {
     pub(crate) operation: Operation,
     pub(crate) packet: String,
-    pub(crate) events: Sender<Event>,
+    pub(crate) events: EventSender,
     /// Absolute deadline of an admitted call. Queued cleanup starts its own budget on entry.
     pub(crate) deadline: Option<Instant>,
     /// The typed request and head channel of an incoming HTTP call; never serialized.
@@ -380,11 +379,11 @@ pub(crate) struct StreamCall {
 }
 
 /// Terminal completions that must wait until the Store and its runtime have stopped.
-pub(crate) type Terminal = Vec<(Sender<Event>, Failed)>;
+pub(crate) type Terminal = Vec<(EventSender, Failed)>;
 
 /// Keep the Store's permit together with the caller's deadline through dispatch.
 pub(crate) struct Admitted {
-    _permit: futures::lock::OwnedMutexGuard<()>,
+    _permit: tokio::sync::OwnedSemaphorePermit,
     pub(crate) deadline: Instant,
 }
 
@@ -393,9 +392,10 @@ struct Owner {
     thread: Option<thread::JoinHandle<()>>,
     busy: Cell<bool>,
     /// Cleanups queued during a callback stay with that driver's physical settlement.
-    cleanups: std::cell::RefCell<std::collections::VecDeque<Receiver<Event>>>,
+    cleanups: std::cell::RefCell<std::collections::VecDeque<EventReceiver>>,
+    event_budget: EventBudget,
     packet_bytes: usize,
-    admission: Arc<futures::lock::Mutex<()>>,
+    admission: Arc<tokio::sync::Semaphore>,
     remote_stream: tokio::sync::watch::Sender<bool>,
     poison: Arc<Mutex<Option<String>>>,
     /// Published only after Store, runtime and blocking work have physically exited.
@@ -415,7 +415,7 @@ impl Owner {
 
     /// Release buffered replies and refuse future calls; the first recorded reason wins.
     /// The abandoned callback's epoch ends first, so its pending standard work is revoked.
-    fn abandon(&self, events: &Receiver<Event>, reason: &str) {
+    fn abandon(&self, events: &EventReceiver, reason: &str) {
         self.io.scope().end_callback();
         close_replies(events);
         self.close_cleanups();
@@ -547,8 +547,10 @@ impl Session {
             thread: Some(thread),
             busy: Cell::new(false),
             cleanups: Default::default(),
+            event_budget: EventBudget::new(packet_bytes),
             packet_bytes,
-            admission: Arc::new(futures::lock::Mutex::new(())),
+            // One callback at a time owns this Store, including its physical cleanup.
+            admission: Arc::new(tokio::sync::Semaphore::new(1)),
             remote_stream: tokio::sync::watch::channel(false).0,
             poison,
             stopped,
@@ -560,7 +562,7 @@ impl Session {
     }
 
     /// Reserve the serialized interpreter before the host enters a synchronous factory.
-    pub(crate) async fn reserve_factory(&self) -> Result<futures::lock::OwnedMutexGuard<()>> {
+    pub(crate) async fn reserve_factory(&self) -> Result<tokio::sync::OwnedSemaphorePermit> {
         self.wait_admission().await
     }
 
@@ -669,7 +671,7 @@ impl Session {
             }
             return;
         }
-        let (events, receive) = async_channel::bounded(1);
+        let (events, receive) = self.0.event_budget.channel();
         if self.0.busy.get() && !poisoned {
             self.0.cleanups.borrow_mut().push_back(receive);
         } else {
@@ -691,7 +693,7 @@ impl Session {
 
     /// Submit one callback, refusing reentry before it could deadlock on this Store.
     #[cfg(test)]
-    pub(crate) fn begin(&self, operation: Operation, packet: String) -> Result<Receiver<Event>> {
+    pub(crate) fn begin(&self, operation: Operation, packet: String) -> Result<EventReceiver> {
         self.begin_with(operation, packet, Carrier::None, None)
     }
 
@@ -702,8 +704,8 @@ impl Session {
         packet: String,
         head: crate::ingress::IngressRequestHead,
         deadline: Option<Instant>,
-    ) -> Result<(Receiver<Event>, crate::ingress::IngressPort)> {
-        let (sender, events) = async_channel::bounded(CALLBACK_EVENT_CAPACITY);
+    ) -> Result<(EventReceiver, crate::ingress::IngressPort)> {
+        let (sender, events) = self.0.event_budget.channel();
         let (call, port) = crate::ingress::begin_carrier(head, sender.clone())?;
         let receive = self.submit(
             Operation::Start,
@@ -722,13 +724,13 @@ impl Session {
         packet: String,
         carrier: Carrier,
         deadline: Option<Instant>,
-    ) -> Result<Receiver<Event>> {
+    ) -> Result<EventReceiver> {
         self.submit(
             operation,
             packet,
             carrier,
             deadline,
-            async_channel::bounded(CALLBACK_EVENT_CAPACITY),
+            self.0.event_budget.channel(),
         )
     }
 
@@ -739,8 +741,8 @@ impl Session {
         packet: String,
         carrier: Carrier,
         deadline: Option<Instant>,
-        (send, receive): (Sender<Event>, Receiver<Event>),
-    ) -> Result<Receiver<Event>> {
+        (send, receive): (EventSender, EventReceiver),
+    ) -> Result<EventReceiver> {
         if let Some(error) = quarantine_error(&self.0.poison) {
             return Err(error);
         }
@@ -792,7 +794,7 @@ impl Session {
     }
 
     /// Close buffered reply senders and refuse future calls when a platform driver is abandoned.
-    pub(crate) fn abandon_exchange(&self, events: &Receiver<Event>) {
+    pub(crate) fn abandon_exchange(&self, events: &EventReceiver) {
         self.0.abandon(
             events,
             "platform callback driver ended before physical settlement",
@@ -901,7 +903,7 @@ impl Session {
         let mut cancelled = std::pin::pin!(cancelled.fuse());
         let mut expired = std::pin::pin!(expired.fuse());
         let mut admission = std::pin::pin!(self.wait_admission().fuse());
-        // Dropping the lock future leaves the queue without claiming the Store.
+        // Dropping the permit request leaves the queue without claiming the Store.
         let permit = futures::select_biased! {
             () = cancelled => {
                 return Err(callback_cause(cancellation, deadline)
@@ -920,16 +922,21 @@ impl Session {
     }
 
     /// Wait for the existing Store permit or refuse once a remote stream holds it.
-    async fn wait_admission(&self) -> Result<futures::lock::OwnedMutexGuard<()>> {
+    async fn wait_admission(&self) -> Result<tokio::sync::OwnedSemaphorePermit> {
         let mut state = self.0.remote_stream.subscribe();
         let remote_stream = std::pin::pin!(state.wait_for(|&held| held));
-        match futures::future::select(remote_stream, self.0.admission.clone().lock_owned()).await {
+        match futures::future::select(
+            remote_stream,
+            Box::pin(self.0.admission.clone().acquire_owned()),
+        )
+        .await
+        {
             futures::future::Either::Left(_) => Err(tembra::Error::new(
                 tembra::core::Code::Unavailable,
                 "wasm_executor_busy",
                 "the revision is producing a remote byte stream",
             )),
-            futures::future::Either::Right((permit, _)) => Ok(permit),
+            futures::future::Either::Right((permit, _)) => permit.map_err(failure),
         }
     }
 
@@ -1259,7 +1266,7 @@ impl Drop for StreamSlot<'_> {
 
 struct Busy<'a> {
     owner: &'a Owner,
-    events: &'a Receiver<Event>,
+    events: &'a EventReceiver,
     completed: bool,
 }
 impl Drop for Busy<'_> {
@@ -1325,7 +1332,7 @@ fn decode(result: std::result::Result<String, Failed>) -> Result<Value> {
 }
 
 /// Close an event stream and drop its buffered reply senders so no request outlives its driver.
-pub(crate) fn close_replies(events: &Receiver<Event>) {
+pub(crate) fn close_replies(events: &EventReceiver) {
     events.close();
     while let Ok(event) = events.try_recv() {
         drop(event);
@@ -1431,7 +1438,7 @@ mod tests {
     fn quarantine_waits_for_blocking_runtime_work() {
         let (started, ready) = mpsc::channel();
         let (release, blocked) = mpsc::channel();
-        let (events, receive) = async_channel::bounded(1);
+        let (events, receive) = EventBudget::new(crate::Limits::default().packet_bytes).channel();
         let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_stopped = stopped.clone();
         let thread = thread::spawn(move || {
@@ -1525,7 +1532,7 @@ mod tests {
         );
         // A busy callback owns queued cleanup receivers too. Abandonment must close them
         // before joining the worker, or their buffered synchronous replies can strand it.
-        let (queued, cleanup) = async_channel::bounded(1);
+        let (queued, cleanup) = EventBudget::new(crate::Limits::default().packet_bytes).channel();
         let (reply, mut answer) = oneshot::channel();
         queued
             .try_send(Event::Host {

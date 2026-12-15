@@ -1123,15 +1123,21 @@ test(
         assert.ok(
           "ok" in
             JSON.parse(
-              port.declare(JSON.stringify({ kind: "create", environment, service }), () => "null"),
+              port.declare(
+                JSON.stringify([null, JSON.stringify({ kind: "create", environment, service })]),
+                () => "null",
+              ),
             ),
         );
-      const packet = JSON.stringify({
-        kind: "ingress",
-        environment: 2,
-        service: "handler",
-        method: "handle",
-      });
+      const packet = JSON.stringify([
+        null,
+        JSON.stringify({
+          kind: "ingress",
+          environment: 2,
+          service: "handler",
+          method: "handle",
+        }),
+      ]);
       /** Serve one request; resolves with its completion once the port finished it. */
       const serve = (pathWithQuery) =>
         (pending = new Promise((resolve) => {

@@ -36,8 +36,9 @@ export class NodePort implements InterpreterPort {
 
   /** Keep factory calls synchronous while decoding each host request once. */
   declare(packet: string, scope: ExecutionScope): unknown {
-    const result = this.transport.declare(platformCallback(packet, scope), (request) =>
-      respond(() => scope.sync(decodeHostRequest(request))),
+    const result = this.transport.declare(
+      platformCallback(packet, scope, () => this.transport.clock()),
+      (request) => respond(() => scope.sync(decodeHostRequest(request))),
     );
     const cause = interruption(scope.signal, scope.deadline);
     if (cause !== undefined) throw cause;
@@ -56,68 +57,71 @@ export class NodePort implements InterpreterPort {
         scope.cancel();
         this.transport.cancel();
       };
-      this.transport.dispatch(platformCallback(packet, scope), (raw) => {
-        try {
-          const event = JSON.parse(raw);
-          if (event.event === "complete") {
-            signal?.removeEventListener("abort", cancel);
-            const cause = interruption(signal, scope.deadline);
-            scope.cancel();
-            Promise.allSettled([...pending])
-              .then(() => {
-                try {
-                  this.transport.finish();
-                  if (cause !== undefined) throw cause;
-                  if (failure !== undefined) throw failure;
-                  if (!Object.hasOwn(event.result, "ok")) throw fault(event.result.error);
-                  if (typeof event.result.ok !== "string")
-                    throw new Error("Invalid guest result packet");
-                  resolve(event.result.ok);
-                } catch (error) {
-                  reject(cause ?? error);
-                }
-              })
-              .catch(reject);
-          } else if (event.event === "host") {
-            if (!event.asynchronous)
-              this.transport.reply(
-                event.id,
-                respond(() => scope.sync(decodeHostRequest(event.packet))),
-              );
-            else {
-              let request!: ReturnType<typeof decodeAsyncHostRequest>;
-              const operation = Promise.resolve()
+      this.transport.dispatch(
+        platformCallback(packet, scope, () => this.transport.clock()),
+        (raw) => {
+          try {
+            const event = JSON.parse(raw);
+            if (event.event === "complete") {
+              signal?.removeEventListener("abort", cancel);
+              const cause = interruption(signal, scope.deadline);
+              scope.cancel();
+              Promise.allSettled([...pending])
                 .then(() => {
-                  request = decodeAsyncHostRequest(event.packet);
-                  return scope.async(request);
+                  try {
+                    this.transport.finish();
+                    if (cause !== undefined) throw cause;
+                    if (failure !== undefined) throw failure;
+                    if (!Object.hasOwn(event.result, "ok")) throw fault(event.result.error);
+                    if (typeof event.result.ok !== "string")
+                      throw new Error("Invalid guest result packet");
+                    resolve(event.result.ok);
+                  } catch (error) {
+                    reject(cause ?? error);
+                  }
                 })
-                .then(
-                  (value) =>
-                    scope.deliver(request, value, (value) =>
+                .catch(reject);
+            } else if (event.event === "host") {
+              if (!event.asynchronous)
+                this.transport.reply(
+                  event.id,
+                  respond(() => scope.sync(decodeHostRequest(event.packet))),
+                );
+              else {
+                let request!: ReturnType<typeof decodeAsyncHostRequest>;
+                const operation = Promise.resolve()
+                  .then(() => {
+                    request = decodeAsyncHostRequest(event.packet);
+                    return scope.async(request);
+                  })
+                  .then(
+                    (value) =>
+                      scope.deliver(request, value, (value) =>
+                        this.transport.reply(
+                          event.id,
+                          respond(() => value),
+                        ),
+                      ),
+                    (error) =>
                       this.transport.reply(
                         event.id,
-                        respond(() => value),
+                        respond(() => {
+                          throw error;
+                        }),
                       ),
-                    ),
-                  (error) =>
-                    this.transport.reply(
-                      event.id,
-                      respond(() => {
-                        throw error;
-                      }),
-                    ),
-                )
-                .catch((error) => {
-                  failure = error;
-                });
-              pending.add(operation);
-              operation.finally(() => pending.delete(operation));
-            }
-          } else throw new Error("Unknown interpreter event");
-        } catch (error) {
-          failure = error;
-        }
-      });
+                  )
+                  .catch((error) => {
+                    failure = error;
+                  });
+                pending.add(operation);
+                operation.finally(() => pending.delete(operation));
+              }
+            } else throw new Error("Unknown interpreter event");
+          } catch (error) {
+            failure = error;
+          }
+        },
+      );
       if (signal?.aborted) cancel();
       else signal?.addEventListener("abort", cancel, { once: true });
     });
@@ -154,7 +158,7 @@ export class NodePort implements InterpreterPort {
     const { method, scheme, authority, pathWithQuery, fields } = exchange.request;
     try {
       transport.ingress(
-        platformCallback(ingressPacket(dispatch), scope),
+        platformCallback(ingressPacket(dispatch), scope, () => this.transport.clock()),
         {
           method,
           ...(scheme === undefined ? {} : { scheme }),

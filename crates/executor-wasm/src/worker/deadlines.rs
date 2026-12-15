@@ -144,20 +144,31 @@ fn cancellation_bypasses_a_full_callback_event_queue_and_settles() {
             let command = commands.recv().unwrap();
             start.await.unwrap();
             let ended = scope.cancelled();
-            for id in 0..CALLBACK_EVENT_CAPACITY as u64 {
+            // Fill the ordinary budget with two maximum-size packets.
+            for _ in 0..2 {
                 let (reply, _) = oneshot::channel();
                 command
                     .events
                     .try_send(Event::Host {
-                        id,
-                        packet: "null".into(),
+                        id: request_id(),
+                        packet: " ".repeat(Limits::default().packet_bytes),
                         asynchronous: true,
                         coded: false,
                         reply,
                     })
                     .unwrap();
             }
-            assert!(command.events.is_full());
+            let (reply, _) = oneshot::channel();
+            assert!(matches!(
+                command.events.try_send(Event::Host {
+                    id: request_id(),
+                    packet: String::new(),
+                    asynchronous: true,
+                    coded: false,
+                    reply,
+                }),
+                Err(async_channel::TrySendError::Full(_))
+            ));
             full.send(()).unwrap();
             ended.await;
             command

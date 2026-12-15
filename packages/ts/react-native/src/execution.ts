@@ -250,6 +250,7 @@ export class MobileExecution implements MobileBackend {
     const wired = INGRESS.every((name) => typeof native[name] === "function");
     return {
       ingress: wired ? carrier(native, host, id, () => this.logs(host, id)) : undefined,
+      clock: () => native.portClock(host, id),
       description: () => native.portDescription(host, id),
       begin: (packet: string, declaration: boolean) =>
         native.portBegin(host, id, packet, declaration),

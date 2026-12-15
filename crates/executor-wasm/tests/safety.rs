@@ -42,7 +42,7 @@ globalThis.__tembraOrb = {services:{checks:{
       return results.length;
     }
     if (mode === "wait") { await tembra.wait(10); return 1; }
-    if (mode === "long-wait") { await tembra.wait(80); return 1; }
+    if (mode === "factory-overlap") { console.log("factory-overlap"); return 1; }
     if (mode === "state-checks") {
       const before = environment.state.value;
       for (const invalid of [NaN,undefined,new Date(0),1001,-0]) {
@@ -71,13 +71,23 @@ globalThis.__tembraOrb = {services:{checks:{
 fn scope_cleanup_and_termination() {
     let component =
         std::fs::read(std::env::var_os("TEMBRA_WASM_ENGINE").expect("TEMBRA_WASM_ENGINE")).unwrap();
+    let (entered, running) = futures::channel::oneshot::channel();
+    let entered = std::sync::Mutex::new(Some(entered));
+    let (resume, wait) = std::sync::mpsc::channel();
+    let wait = std::sync::Mutex::new(wait);
     let engine = Engine::new(Limits {
         timeout_ms: 500,
         ..Limits::default()
     })
     .unwrap()
     .interpreter(&component)
-    .unwrap();
+    .unwrap()
+    .on_log(move |record| {
+        if record.message == "factory-overlap" {
+            entered.lock().unwrap().take().unwrap().send(()).unwrap();
+            let _ = wait.lock().unwrap().recv();
+        }
+    });
     let contract = Contract::from_source("safety.wit", WIT, None).unwrap();
     let mut pool = LocalPool::new();
     let host = Host::new(pool.spawner());
@@ -166,19 +176,22 @@ fn scope_cleanup_and_termination() {
     let creating_host = host.clone();
     pool.run_until(host.root("alice", move |context| {
         async move {
-            let running = calls.call::<_, Value>(&context, "run", json!(["long-wait"]));
+            let calling = calls.call::<_, Value>(&context, "run", json!(["factory-overlap"]));
             let creating = async move {
-                futures_timer::Delay::new(Duration::from_millis(10)).await;
+                running.await.unwrap();
                 let reference = creating_host.get(
                     "safe::example:safety/checks",
                     vec!["during-call".into()],
                     "alice",
                 )?;
-                reference.ready().await?;
+                let mut ready = std::pin::pin!(reference.ready());
+                assert!(futures::poll!(&mut ready).is_pending());
+                resume.send(()).unwrap();
+                ready.await?;
                 reference.release()?;
                 Ok::<(), tembra::Error>(())
             };
-            let (called, created) = futures::join!(running, creating);
+            let (called, created) = futures::join!(calling, creating);
             assert_eq!(called?, 1);
             created?;
             Ok(())
@@ -379,16 +392,35 @@ fn an_answer_after_the_deadline_is_a_timeout() {
                 .boxed_local()
         }))
     };
+    let (open, loading) = futures::channel::oneshot::channel::<()>();
+    let loading = std::cell::Cell::new(Some(loading));
+    host.install(vec![tembra::Orb::new("readiness", 1).service(
+        tembra::Service::<()>::new_async("readiness::loading", move |_| {
+            let loading = loading.take().unwrap();
+            async move {
+                loading.await.unwrap();
+                Ok(())
+            }
+        }),
+    )])
+    .unwrap();
+    let loading = host
+        .get("readiness::loading", vec!["main".into()], "alice")
+        .unwrap();
     let started = late.clone();
     let result = pool.run_until(host.root("alice", move |context| {
         async move {
-            let at = std::time::Instant::now() + Duration::from_secs(1);
+            // Leave time for the worker to enter its log sink before the real deadline expires.
+            let at = Instant::now() + Duration::from_secs(1);
             let context = context.with_deadline(at)?;
+            let expiry = context.clone();
             let finish = async move {
                 blocked.await.unwrap();
-                futures_timer::Delay::new(at.saturating_duration_since(std::time::Instant::now()))
-                    .await;
+                let error = loading.ready_with_context(&expiry).await.unwrap_err();
+                assert_eq!(error.code, tembra::core::Code::Expired);
                 resume.send(()).unwrap();
+                open.send(()).unwrap();
+                loading.release().unwrap();
             };
             let (reply, ()) = futures::join!(
                 started.call::<_, Value>(&context, "answer", json!([])),

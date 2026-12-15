@@ -10,6 +10,7 @@ function fixture(events: unknown[]) {
   let finished = false;
   let cancelled = false;
   const port: MobilePort = {
+    clock: () => "0",
     description: () => "{}",
     begin() {},
     receive: async () => JSON.stringify(events.shift()),

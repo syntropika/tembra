@@ -117,12 +117,19 @@ export interface ExecutionScope {
     publish: (value: unknown) => boolean,
   ): void;
 }
-/** Carry the remaining monotonic budget beside the unchanged guest packet. */
-export function platformCallback(packet: string, scope: ExecutionScope): string {
+/** Stamp the callback on the native monotonic clock so bridge delay spends its original budget. */
+export function platformCallback(
+  packet: string,
+  scope: ExecutionScope,
+  clock: () => string,
+): string {
   const deadline = scope.deadline;
-  return deadline === undefined
-    ? packet
-    : JSON.stringify(["tembra-callback", Math.max(0, deadline - performance.now()), packet]);
+  if (deadline === undefined) return JSON.stringify([null, packet]);
+  const nativeNow = BigInt(clock());
+  // Sampling JS after native makes bridge sampling latency count against the deadline.
+  // JS milliseconds convert to the native epoch's microseconds before crossing the bridge.
+  const remaining = Math.max(0, Math.floor((deadline - performance.now()) * 1_000));
+  return JSON.stringify([(nativeNow + BigInt(remaining)).toString(), packet]);
 }
 
 /**

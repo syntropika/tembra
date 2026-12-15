@@ -48,12 +48,12 @@ use super::values;
 mod arguments;
 #[path = "state.rs"]
 mod wit_state;
+use crate::worker::EventSender;
 use crate::{
     Engine,
     abi::Operation,
     worker::{Command, Event, Failed, Pipe, PipeConsumer, StreamCall, Terminal},
 };
-use async_channel::Sender;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -202,7 +202,7 @@ pub(crate) struct ImportFunction {
 /// Immutable authority of one admitted call, shared by every thread of its task group.
 #[derive(Clone)]
 struct Authority {
-    events: Sender<Event>,
+    events: EventSender,
     /// Whether this callback owns a root that can issue dependency calls.
     imports: bool,
     /// Orb root environment whose handle table holds the dependency references and every
@@ -448,16 +448,17 @@ impl crate::http::Authority for GroupAuthority {
 }
 
 /// Ask the originating call's adapter to confirm its context is still admitted.
-async fn check_context(events: &Sender<Event>) -> Result<(), String> {
+async fn check_context(events: &EventSender) -> Result<(), String> {
     let (reply, receive) = oneshot::channel();
     events
-        .try_send(Event::Host {
+        .send_authority(Event::Host {
             coded: false,
             id: crate::worker::request_id(),
             packet: json!({"operation": "context.check"}).to_string(),
             asynchronous: false,
             reply,
         })
+        .await
         .map_err(|_| "the originating call has ended".to_owned())?;
     receive
         .await
@@ -1335,7 +1336,7 @@ fn request(
                     resource, &mut store,
                 )
                 .map_err(crate::failure)?;
-                Ok(json!(moves.push(resource.rep())))
+                Ok(json!(moves.push(resource.rep()).map_err(crate::failure)?))
             })
         })
         .collect::<tembra::Result<Vec<_>>>()
@@ -1602,7 +1603,7 @@ fn synchronous(
 /// The issuing call's channel, kept by an import that may need to ask the host again once its
 /// first answer arrives, after the import has suspended and the Store is out of reach.
 struct Channel {
-    events: Sender<Event>,
+    events: EventSender,
     packet_bytes: usize,
 }
 
@@ -1646,8 +1647,22 @@ impl Channel {
 
     /// Ask one request the kernel answers whether or not the call is cancelled.
     async fn ask(&self, packet: Value) -> wasmtime::Result<Value> {
-        let text = self
-            .publish(packet.to_string())?
+        let packet = packet.to_string();
+        if packet.len() > self.packet_bytes {
+            return Err(wasmtime::Error::msg("host packet limit exceeded"));
+        }
+        let (reply, receive) = oneshot::channel();
+        self.events
+            .send_authority(Event::Host {
+                coded: false,
+                id: crate::worker::request_id(),
+                packet,
+                asynchronous: false,
+                reply,
+            })
+            .await
+            .map_err(|_| wasmtime::Error::msg("host callback scope ended"))?;
+        let text = receive
             .await
             .map_err(|_| wasmtime::Error::msg("host callback scope ended"))?
             .map_err(wasmtime::Error::msg)?;
@@ -1721,10 +1736,8 @@ enum ContextAnswer {
     Outside,
     Local(Arc<Value>),
     Host(oneshot::Receiver<std::result::Result<String, String>>),
-    Cancel(
-        oneshot::Receiver<std::result::Result<String, String>>,
-        Channel,
-    ),
+    Cancelled(Channel),
+    Cancel(Channel),
     Unavailable,
 }
 
@@ -1762,16 +1775,8 @@ fn context_request(
             }
             None => json!({"operation": "context.principal"}),
         },
-        ("cancelled", []) => json!({"operation": "signal.cancelled"}),
-        ("cancel", []) => {
-            let channel = Channel::of(state, &authority);
-            return Ok(
-                match channel.publish(json!({"operation": "context.cancel"}).to_string()) {
-                    Ok(receive) => ContextAnswer::Cancel(receive, channel),
-                    Err(_) => ContextAnswer::Unavailable,
-                },
-            );
-        }
+        ("cancelled", []) => return Ok(ContextAnswer::Cancelled(Channel::of(state, &authority))),
+        ("cancel", []) => return Ok(ContextAnswer::Cancel(Channel::of(state, &authority))),
         ("log", [Val::Enum(level), Val::String(message)]) => {
             let level = serde_json::from_value::<crate::protocol::LogLevel>(json!(level))
                 .map_err(|_| wasmtime::Error::msg(format!("unknown log level {level}")))?;
@@ -1804,11 +1809,22 @@ async fn settle_context(
             Ok(Ok(text)) => json!({"tag":"ok", "val":serde_json::from_str::<Value>(&text)?}),
             _ => json!({"tag":"err", "val":"unavailable"}),
         },
-        ContextAnswer::Cancel(receive, channel) => match receive.await {
-            Ok(Ok(_)) => json!({"tag":"ok"}),
-            Ok(Err(_)) if channel.cancelled().await.unwrap_or(false) => json!({"tag":"ok"}),
-            _ => json!({"tag":"err", "val":"unavailable"}),
+        ContextAnswer::Cancelled(channel) => match channel.cancelled().await {
+            Ok(cancelled) => json!({"tag":"ok", "val":cancelled}),
+            Err(_) => json!({"tag":"err", "val":"unavailable"}),
         },
+        ContextAnswer::Cancel(channel) => {
+            if channel
+                .ask(json!({"operation":"context.cancel"}))
+                .await
+                .is_ok()
+                || channel.cancelled().await.unwrap_or(false)
+            {
+                json!({"tag":"ok"})
+            } else {
+                json!({"tag":"err", "val":"unavailable"})
+            }
+        }
     };
     store_result(results, lower_result(ty, &value)?)
 }
@@ -1911,7 +1927,7 @@ async fn settle_state(answer: StateAnswer, results: &mut [Val]) -> wasmtime::Res
 
 /// Send one synchronous declaration request through the command's own channel.
 async fn declaration(
-    events: &Sender<Event>,
+    events: &EventSender,
     packet: Value,
     limit: usize,
 ) -> std::result::Result<Value, Failed> {
@@ -2391,7 +2407,7 @@ async fn declare(
     layout: &Layout,
     environments: &mut Environments,
     runtime: Runtime<'_>,
-    events: &Sender<Event>,
+    events: &EventSender,
     limit: usize,
 ) -> std::result::Result<(), Failure> {
     let Runtime {
@@ -2649,7 +2665,7 @@ async fn declare_resources(
     object: Option<Object<'_>>,
     answer: &str,
     environments: &mut Environments,
-    events: &Sender<Event>,
+    events: &EventSender,
     limit: usize,
 ) -> std::result::Result<BTreeMap<String, u32>, Failure> {
     let declared: Value = serde_json::from_str(answer).map_err(|error| error.to_string())?;
@@ -2747,7 +2763,7 @@ async fn declare_state(
     interface: String,
     answer: &str,
     environments: &mut Environments,
-    events: &Sender<Event>,
+    events: &EventSender,
     limit: usize,
 ) -> std::result::Result<(), Failure> {
     let declared: Value = serde_json::from_str(answer).map_err(|error| error.to_string())?;
@@ -3076,16 +3092,17 @@ async fn keep(
 ///
 /// A refused release leaves the slot to its root environment's teardown; it never fails the
 /// Store. If the channel is gone, the slots not yet released stay queued for the next one.
-async fn release_dropped(dropped: &Dropped, (events, scope): &(Sender<Event>, u64)) {
+async fn release_dropped(dropped: &Dropped, (events, scope): &(EventSender, u64)) {
     let slots = dropped
         .lock()
         .map(|mut queue| std::mem::take(&mut *queue))
         .unwrap_or_default();
-    for (index, slot) in slots.iter().enumerate() {
+    let mut slots = slots.into_iter();
+    while let Some(slot) = slots.next() {
         let (reply, receive) = oneshot::channel();
         let packet = json!({"operation": "reference.release", "scope": scope, "id": slot});
         let sent = events
-            .send(Event::Host {
+            .send_finalization(Event::Host {
                 coded: false,
                 id: crate::worker::request_id(),
                 packet: packet.to_string(),
@@ -3096,7 +3113,7 @@ async fn release_dropped(dropped: &Dropped, (events, scope): &(Sender<Event>, u6
         if sent.is_err() {
             if let Ok(mut queue) = dropped.lock() {
                 let later = std::mem::take(&mut *queue);
-                queue.extend_from_slice(&slots[index..]);
+                queue.extend(std::iter::once(slot).chain(slots));
                 queue.extend(later);
             }
             return;
@@ -3304,14 +3321,16 @@ mod tests {
     /// The pre-send check refuses when the originating call ended or its adapter refuses.
     #[test]
     fn context_check_follows_the_originating_call() {
-        let (events, receive) = async_channel::bounded(1);
+        let (events, receive) =
+            crate::worker::EventBudget::new(crate::Limits::default().packet_bytes).channel();
         drop(receive);
         assert!(futures::executor::block_on(check_context(&events)).is_err());
         for (answer, admitted) in [
             (Ok("null".to_owned()), true),
             (Err("cancelled".into()), false),
         ] {
-            let (events, receive) = async_channel::bounded(1);
+            let (events, receive) =
+                crate::worker::EventBudget::new(crate::Limits::default().packet_bytes).channel();
             let responder = std::thread::spawn(move || {
                 let Ok(Event::Host {
                     packet,

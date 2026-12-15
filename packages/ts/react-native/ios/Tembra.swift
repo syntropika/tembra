@@ -143,6 +143,7 @@ extension Tembra {
         DispatchQueue.global(qos: .userInitiated).async { [self] in do { resolve(try execution(handle).open(artifact, bindings: bindings, grants: grants, cli: cli)) } catch { reject(diagnostic(error)) } }
     }
     /** Read checked executable metadata. */
+    @objc public func portClock(_ handle: String, port: String) throws -> String { try checked { try execution(handle).port(port).clock() } }
     @objc public func portDescription(_ handle: String, port: String) throws -> String { try checked { try execution(handle).description(port) } }
     /** Transfer bounded, host-attributed guest diagnostics. */
     @objc public func portLogs(_ handle: String, port: String) throws -> String { try checked { try execution(handle).logs(port) } }

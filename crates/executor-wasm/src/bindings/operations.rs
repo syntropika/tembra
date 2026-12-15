@@ -270,7 +270,10 @@ impl Environment {
                     known.as_deref(),
                     || Ok(value),
                 )?;
-                reply["portable"] = Value::Bool(true);
+                reply
+                    .as_object_mut()
+                    .ok_or_else(|| failure("expected a state snapshot object"))?
+                    .insert("portable".into(), Value::Bool(true));
                 Ok(reply)
             }
             Request::ResourceDeclare {

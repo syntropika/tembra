@@ -142,22 +142,39 @@ fn a_native_result_after_the_deadline_keeps_the_first_cause() {
         let resume = Cell::new(Some(resume));
         let mut pool = LocalPool::new();
         let host = Host::new(pool.spawner());
-        host.install(vec![Orb::new("late", 1).service(
-            Service::new("late::test", |_| Ok(())).method("finish", move |_, _, (): ()| {
-                let resume = resume.take().unwrap();
-                entered.take().unwrap().send(()).unwrap();
-                async move {
-                    resume.await.unwrap();
-                    Ok(42_u32)
-                }
-            }),
-        )])
+        let (open, opening) = oneshot::channel::<()>();
+        let opening = Cell::new(Some(opening));
+        host.install(vec![
+            Orb::new("late", 1)
+                .service(Service::<()>::new_async("late::loading", move |_| {
+                    let opening = opening.take().unwrap();
+                    async move {
+                        opening.await.unwrap();
+                        Ok(())
+                    }
+                }))
+                .service(Service::new("late::test", |_| Ok(())).method(
+                    "finish",
+                    move |_, _, (): ()| {
+                        let resume = resume.take().unwrap();
+                        entered.take().unwrap().send(()).unwrap();
+                        async move {
+                            resume.await.unwrap();
+                            Ok(42_u32)
+                        }
+                    },
+                )),
+        ])
         .unwrap();
         let reference = Rc::new(
             host.get("late::test", vec!["main".into()], "caller")
                 .unwrap(),
         );
         let called = reference.clone();
+        let observing = host.clone();
+        let loading = host
+            .get("late::loading", vec!["main".into()], "caller")
+            .unwrap();
         let error = pool
             .run_until(host.root("caller", move |root| {
                 async move {
@@ -168,8 +185,23 @@ fn a_native_result_after_the_deadline_keeps_the_first_cause() {
                         if cancel {
                             root.cancel().unwrap();
                         }
-                        futures_timer::Delay::new(at.saturating_duration_since(Instant::now()))
-                            .await;
+                        // Wait on a separate root so early cancellation does not release the callback.
+                        observing
+                            .root("caller", move |watcher| {
+                                async move {
+                                    let expiry = watcher.with_deadline(at)?;
+                                    assert_eq!(
+                                        loading.ready_with_context(&expiry).await.unwrap_err().code,
+                                        Code::Expired
+                                    );
+                                    open.send(()).unwrap();
+                                    loading.release()?;
+                                    Ok(())
+                                }
+                                .boxed_local()
+                            })
+                            .await
+                            .unwrap();
                         release.send(()).unwrap();
                     };
                     let (result, ()) =

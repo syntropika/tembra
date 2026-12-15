@@ -193,22 +193,38 @@ impl Engine {
     }
 }
 
-/// Decode a host-only envelope without re-encoding the guest's exact argument bytes.
-fn platform_callback(packet: String) -> Result<(String, Option<std::time::Instant>)> {
-    if !packet.starts_with("[\"tembra-callback\",") {
-        return Ok((packet, None));
-    }
-    let (_, milliseconds, packet): (String, f64, String) =
-        serde_json::from_str(&packet).map_err(failure)?;
-    let duration =
-        std::time::Duration::try_from_secs_f64(milliseconds / 1000.0).map_err(|error| {
-            tembra::Error::invalid(tembra::core::Reason::Deadline, error.to_string())
-        })?;
-    let deadline = crate::worker::callback_deadline(duration, None)?;
-    Ok((packet, Some(deadline)))
+/// Keep the same monotonic epoch for the SDK sample and every native callback deadline.
+fn platform_epoch() -> Instant {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    *EPOCH.get_or_init(Instant::now)
+}
+
+/// Decode the platform envelope without re-encoding the guest's exact argument bytes.
+fn platform_callback(envelope: &str) -> Result<(String, Option<Instant>)> {
+    let (deadline, packet): (Option<String>, String) =
+        serde_json::from_str(envelope).map_err(failure)?;
+    let deadline = deadline
+        .map(|deadline| {
+            let at = deadline.parse().map(std::time::Duration::from_micros).ok();
+            at.and_then(|at| platform_epoch().checked_add(at))
+                .ok_or_else(|| {
+                    tembra::Error::invalid(
+                        tembra::core::Reason::Deadline,
+                        "invalid platform deadline",
+                    )
+                })
+        })
+        .transpose()?;
+    Ok((packet, deadline))
 }
 
 impl InterpreterPort {
+    /// Sample the same epoch without reaching the Store worker.
+    #[doc(hidden)]
+    pub fn platform_clock() -> String {
+        platform_epoch().elapsed().as_micros().to_string()
+    }
+
     /// Queue pure guest-map cleanup after the kernel releases the environment's physical owners.
     pub fn release(&self, environment: u64) {
         self.session.release_environment(environment);
@@ -236,19 +252,35 @@ impl InterpreterPort {
         packet: String,
         host: impl FnMut(&str, bool) -> Result<Value>,
     ) -> Result<Value> {
-        let (packet, deadline) = platform_callback(packet)?;
+        let (packet, deadline) = platform_callback(&packet)?;
         self.session
             .blocking_with_deadline(Operation::Declare, packet, deadline, host)
     }
 
     /// Split a platform exchange into a local owner ticket and a Send event receiver.
     pub fn begin(&self, packet: String) -> Result<(PortTicket, PortEvents)> {
-        self.begin_operation(packet, Operation::Start)
+        self.begin_operation(packet, Operation::Start, None)
     }
 
     /// Suspend synchronous guest factories at host requests without calling into a foreign JS stack.
     pub fn begin_declaration(&self, packet: String) -> Result<(PortTicket, PortEvents)> {
-        self.begin_operation(packet, Operation::Declare)
+        self.begin_operation(packet, Operation::Declare, None)
+    }
+
+    /// Start one foreign callback using the platform envelope.
+    #[doc(hidden)]
+    pub fn begin_packet(
+        &self,
+        envelope: &str,
+        declaration: bool,
+    ) -> Result<(PortTicket, PortEvents)> {
+        let (packet, deadline) = platform_callback(envelope)?;
+        let operation = if declaration {
+            Operation::Declare
+        } else {
+            Operation::Start
+        };
+        self.begin_operation(packet, operation, deadline)
     }
 
     /// Start an incoming HTTP exchange of this revision's host-local handler.
@@ -265,10 +297,30 @@ impl InterpreterPort {
         packet: String,
         head: crate::ingress::IngressRequestHead,
     ) -> Result<(PortTicket, PortEvents, crate::ingress::IngressPort)> {
+        self.begin_ingress_with(packet, head, None)
+    }
+
+    /// Start one foreign HTTP callback using the same platform envelope as other callbacks.
+    #[doc(hidden)]
+    pub fn begin_ingress_packet(
+        &self,
+        envelope: &str,
+        head: crate::ingress::IngressRequestHead,
+    ) -> Result<(PortTicket, PortEvents, crate::ingress::IngressPort)> {
+        let (packet, deadline) = platform_callback(envelope)?;
+        self.begin_ingress_with(packet, head, deadline)
+    }
+
+    /// Enter one typed ingress exchange under the supplied deadline.
+    fn begin_ingress_with(
+        &self,
+        packet: String,
+        head: crate::ingress::IngressRequestHead,
+        deadline: Option<Instant>,
+    ) -> Result<(PortTicket, PortEvents, crate::ingress::IngressPort)> {
         if self.ingress.is_none() {
             return Err(failure("this revision serves no incoming HTTP handler"));
         }
-        let (packet, deadline) = platform_callback(packet)?;
         #[derive(serde::Deserialize)]
         #[serde(tag = "kind", rename_all = "lowercase")]
         enum Control {
@@ -286,8 +338,8 @@ impl InterpreterPort {
         &self,
         packet: String,
         operation: Operation,
+        deadline: Option<Instant>,
     ) -> Result<(PortTicket, PortEvents)> {
-        let (packet, deadline) = platform_callback(packet)?;
         let events =
             self.session
                 .begin_with(operation, packet, crate::worker::Carrier::None, deadline)?;
@@ -295,7 +347,7 @@ impl InterpreterPort {
     }
 
     /// Split one submitted exchange into its owner ticket and its event receiver.
-    fn exchange(&self, events: async_channel::Receiver<Event>) -> (PortTicket, PortEvents) {
+    fn exchange(&self, events: crate::worker::EventReceiver) -> (PortTicket, PortEvents) {
         let done = Arc::new(AtomicBool::new(false));
         let cancelled = Arc::new(OnceLock::new());
         (
@@ -322,7 +374,7 @@ impl InterpreterPort {
 /// The embedding thread retains this ticket until its receiver observes actual guest completion.
 pub struct PortTicket {
     session: Session,
-    events: async_channel::Receiver<Event>,
+    events: crate::worker::EventReceiver,
     done: Arc<AtomicBool>,
     cancelled: Arc<OnceLock<Instant>>,
     finished: bool,
@@ -362,7 +414,7 @@ impl Drop for PortTicket {
 
 /// This receiver contains no thread-affine kernel, callback or interpreter owner.
 pub struct PortEvents {
-    events: async_channel::Receiver<Event>,
+    events: crate::worker::EventReceiver,
     done: Arc<AtomicBool>,
     cancelled: Arc<OnceLock<Instant>>,
     deadline: Option<Instant>,

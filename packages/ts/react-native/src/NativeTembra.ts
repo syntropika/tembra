@@ -35,6 +35,7 @@ export interface Spec extends TurboModule {
     grants: string,
     cli: string,
   ): Promise<string>;
+  portClock(handle: string, port: string): string;
   portDescription(handle: string, port: string): string;
   portLogs(handle: string, port: string): string;
   portBegin(handle: string, port: string, packet: string, declaration: boolean): boolean;

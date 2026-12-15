@@ -1,7 +1,7 @@
 //! Own the Wasmtime Store, its bounded imported memory and the interpreter's imports on one worker.
 use super::{Command, Event};
+use crate::worker::EventSender;
 use crate::{Engine, abi};
-use async_channel::Sender;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, mpsc};
 use tokio::sync::oneshot;
@@ -16,7 +16,7 @@ pub(super) struct State {
     /// The instance's only linear memory, created by the host with the configured maximum.
     pub(super) memory: Option<Memory>,
     limits: StoreLimits,
-    pub(super) events: Option<Sender<Event>>,
+    pub(super) events: Option<EventSender>,
     pub(super) packet_bytes: usize,
     /// A synchronous reply waiting for the guest's matching `sync_read`.
     reply: Option<Vec<u8>>,
@@ -312,7 +312,6 @@ pub(crate) fn check(module: &Module) -> std::result::Result<(), String> {
 pub(super) fn request(
     state: &State,
     packet: String,
-    asynchronous: bool,
 ) -> std::result::Result<(u64, oneshot::Receiver<std::result::Result<String, String>>), String> {
     if packet.len() > state.packet_bytes {
         return Err("host packet limit exceeded".into());
@@ -327,7 +326,7 @@ pub(super) fn request(
             coded: false,
             id,
             packet,
-            asynchronous,
+            asynchronous: true,
             reply,
         })
         .map_err(|_| "host operation queue is full or closed")?;
@@ -365,8 +364,25 @@ async fn synchronous(state: &mut State, packet: String) -> std::result::Result<S
             .map(|value| value.to_string())
             .map_err(|error| error.to_string());
     }
-    let (id, reply) = request(state, packet, false)?;
-    match reply.await {
+    if packet.len() > state.packet_bytes {
+        return Err("host packet limit exceeded".into());
+    }
+    let id = super::request_id();
+    let (reply, receive) = oneshot::channel();
+    state
+        .events
+        .as_ref()
+        .ok_or("no active invocation")?
+        .send_authority(Event::Host {
+            id,
+            packet,
+            asynchronous: false,
+            coded: false,
+            reply,
+        })
+        .await
+        .map_err(|_| "host callback scope ended")?;
+    match receive.await {
         Ok(Err(refusal)) => {
             state
                 .refusals

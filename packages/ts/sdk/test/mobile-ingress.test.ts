@@ -34,7 +34,9 @@ function fixture(options: { ingress?: boolean } = {}) {
   let failReceive: ((error: unknown) => void) | undefined;
   const carrier: MobileIngressCarrier = {
     beginIngress(packet, head) {
-      journal.push(["begin", JSON.parse(packet), head]);
+      const [deadline, guest] = JSON.parse(packet);
+      expect(deadline).toBeNull();
+      journal.push(["begin", JSON.parse(guest), head]);
     },
     receiveIngress: () =>
       new Promise<MobileIngressEvent>((resolve, reject) => {
@@ -55,6 +57,7 @@ function fixture(options: { ingress?: boolean } = {}) {
     },
   };
   const port: MobilePort = {
+    clock: () => "0",
     description: () => "{}",
     begin() {
       throw new Error("ordinary begin is not used for ingress");

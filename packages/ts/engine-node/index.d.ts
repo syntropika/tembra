@@ -107,10 +107,13 @@ export type NodeIngressEvent =
 
 /** Scoped source or compiled Orb transport; application consumers should use the SDK facade. */
 export class NodeInterpreterPort {
+  /** Sample the native monotonic clock in microseconds. */
+  clock(): string;
   /** Cancel the active callback after its caller was cancelled. */
   cancel(): void;
   release(environment: number): void;
   description(): string;
+  /** Begin a factory with a platform envelope containing the native deadline and guest packet. */
   declare(packet: string, callback: (packet: string) => string): string;
   dispatch(packet: string, callback: (packet: string) => void): void;
   /** Start an incoming exchange; finish only after its complete event. */

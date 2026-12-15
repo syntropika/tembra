@@ -73,7 +73,10 @@ export interface MobileIngressCarrier {
   disconnect(): void;
 }
 export interface MobilePort {
+  /** Sample the native monotonic clock in microseconds. */
+  clock(): string;
   description(): string;
+  /** Begin with the JSON pair containing the native deadline and the guest packet. */
   begin(packet: string, declaration: boolean): void;
   receive(): Promise<string>;
   reply(id: number, packet: string): boolean;
@@ -180,13 +183,16 @@ export class MobileDriver implements InterpreterPort {
     );
     const { method, scheme, authority, pathWithQuery, fields } = exchange.request;
     try {
-      carrier.beginIngress(platformCallback(ingressPacket(dispatch), scope), {
-        method,
-        ...(scheme === undefined ? {} : { scheme }),
-        ...(authority === undefined ? {} : { authority }),
-        ...(pathWithQuery === undefined ? {} : { pathWithQuery }),
-        fields: fields.map(mobileField),
-      });
+      carrier.beginIngress(
+        platformCallback(ingressPacket(dispatch), scope, () => this.port.clock()),
+        {
+          method,
+          ...(scheme === undefined ? {} : { scheme }),
+          ...(authority === undefined ? {} : { authority }),
+          ...(pathWithQuery === undefined ? {} : { pathWithQuery }),
+          fields: fields.map(mobileField),
+        },
+      );
     } catch (error) {
       // Refused before admission: nothing native began.
       await exchanged.abandon(error);
@@ -223,7 +229,10 @@ export class MobileDriver implements InterpreterPort {
     scope: ExecutionScope,
     declaration: boolean,
   ): Promise<string> {
-    this.port.begin(platformCallback(packet, scope), declaration);
+    this.port.begin(
+      platformCallback(packet, scope, () => this.port.clock()),
+      declaration,
+    );
     const pending = new Set<Promise<void>>();
     let failure: unknown;
     let finished = false;

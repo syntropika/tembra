@@ -94,8 +94,9 @@ impl NodeInterpreter {
             Engine::new(configuration.limits)
                 .map_err(js_error)?
                 .on_log(move |record| {
-                    let packet = serde_json::to_string(record).expect("serializable log record");
-                    let _ = log.call(packet, ThreadsafeFunctionCallMode::NonBlocking);
+                    if let Ok(packet) = serde_json::to_string(record) {
+                        let _ = log.call(packet, ThreadsafeFunctionCallMode::NonBlocking);
+                    }
                 });
         if let Some(milliseconds) = configuration.http_idle_timeout_ms {
             engine = engine
@@ -215,6 +216,12 @@ impl NodeInterpreterPort {
         Ok(self.port()?.description().to_string())
     }
 
+    /// Sample the executor's monotonic clock without contacting the Store worker.
+    #[napi]
+    pub fn clock(&self) -> String {
+        tembra_executor_wasm::InterpreterPort::platform_clock()
+    }
+
     /// Execute a synchronous factory while the caller services only issued declaration operations.
     #[napi]
     pub fn declare(
@@ -255,7 +262,7 @@ impl NodeInterpreterPort {
         let replies = self.replies.clone();
         let sequence = self.sequence.clone();
         let bridge = events::spawn(callback, receive, replies, sequence).map_err(js_error)?;
-        let (ticket, events) = match port.begin(packet) {
+        let (ticket, events) = match port.begin_packet(&packet, false) {
             Ok(exchange) => exchange,
             // A refused entry, such as one into a quarantined revision, completes the exchange
             // with its code and reason; `finish` then joins the bridge that delivered it.
@@ -305,7 +312,7 @@ impl NodeInterpreterPort {
             path_with_query: head.path_with_query,
             fields: ingress_fields(head.fields),
         };
-        let (ticket, events, carrier) = match port.begin_ingress(packet, head) {
+        let (ticket, events, carrier) = match port.begin_ingress_packet(&packet, head) {
             Ok(exchange) => exchange,
             // A refused entry completes the exchange with its code and reason, as in `dispatch`.
             Err(refused) => {
@@ -436,7 +443,13 @@ pub(super) fn envelope<T: Serialize>(result: tembra::Result<T>) -> Value {
             message: error.message,
         }),
     };
-    serde_json::to_value(reply).expect("serializable platform reply")
+    serde_json::to_value(reply).unwrap_or_else(|error| {
+        serde_json::json!({"error": {
+            "code": "unavailable",
+            "reason": "platform_reply",
+            "message": error.to_string(),
+        }})
+    })
 }
 
 #[derive(Serialize, Deserialize)]
