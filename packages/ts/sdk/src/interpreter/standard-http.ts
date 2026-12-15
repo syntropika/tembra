@@ -15,13 +15,18 @@
  * call; a refusal is `error-code.HTTP-request-denied`, never a trap.
  */
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS } from "../runtime/deadlines.ts";
-import { httpRead, httpReadBudget } from "./http-timeouts.ts";
+import {
+  checkHttpProgress,
+  httpRead,
+  httpReadBudget,
+  httpReadWindow,
+  httpSend,
+} from "./http-timeouts.ts";
 import type { ErrorCode, Result } from "wasi:http/types@0.3.0";
 import {
   type HttpField,
   type HttpProvider,
   HttpProviderError,
-  type HttpProviderRequest,
   type HttpProviderResponse,
 } from "./http-provider.ts";
 import { METHODS, TYPES } from "./standard.ts";
@@ -356,9 +361,9 @@ class ReceivedBody implements Body {
 
   /** The next non-empty chunk; empty chunks are legal and are not the end of the body. */
   async #read(): Promise<Uint8Array | undefined> {
-    const at = performance.now() + (this.#received === 0 ? this.firstByte : this.betweenBytes);
+    const window = httpReadWindow(this.#received === 0 ? this.firstByte : this.betweenBytes);
     for (;;) {
-      const next = this.reader ? await this.#next(this.reader, at) : undefined;
+      const next = this.reader ? await this.#next(this.reader, window) : undefined;
       if (!next || next.done) {
         if (this.length !== undefined && BigInt(this.#received) !== this.length)
           throw new HttpProviderError({ tag: "HTTP-response-incomplete" });
@@ -367,7 +372,10 @@ class ReceivedBody implements Body {
       const chunk: unknown = next.value;
       if (!(chunk instanceof Uint8Array))
         throw new HttpProviderError(internal("the HTTP provider produced a non-byte chunk"));
-      if (!chunk.byteLength) continue;
+      if (!chunk.byteLength) {
+        checkHttpProgress(window);
+        continue;
+      }
       this.#received += chunk.byteLength;
       if (this.length !== undefined && BigInt(this.#received) > this.length)
         throw new HttpProviderError({
@@ -379,10 +387,13 @@ class ReceivedBody implements Body {
   }
 
   /** Track a provider read until its actual completion, even after the guest stops waiting. */
-  #next(reader: ReadableStreamDefaultReader<Uint8Array>, at: number) {
+  #next(
+    reader: ReadableStreamDefaultReader<Uint8Array>,
+    window: ReturnType<typeof httpReadWindow>,
+  ) {
     const read = reader.read();
     this.#reading = read.catch(() => {});
-    return httpRead(read, this.signal.signal, at);
+    return httpRead(read, this.signal.signal, window);
   }
 
   /** The guest stream ended; only an early drop or a failure releases the exchange. */
@@ -453,7 +464,7 @@ async function send(
   const declared = request.headers.get("content-length")[0];
   const upload = new Upload(body, declared && BigInt(digits(declared)));
   const signal = new AbortController();
-  const outgoing: HttpProviderRequest = Object.freeze({
+  const outgoing = {
     url: target.val.url,
     pathWithQuery: target.val.pathWithQuery,
     method,
@@ -462,7 +473,7 @@ async function send(
     trailers: upload.trailers,
     timeouts,
     signal: signal.signal,
-  });
+  };
   // A failed exchange ends the upload and settles the transmission future, even if the upload
   // itself had already completed.
   const fail = (code: ErrorCode) => {
@@ -471,17 +482,18 @@ async function send(
     body.settle(err(code));
     return err(code);
   };
-  const firstByteAt = performance.now() + httpReadBudget(idle, timeouts.firstByte);
-  const pending = call.host.physical(call.signal, () => provider.send(outgoing));
   let response: HttpProviderResponse;
+  let firstByte: number;
   try {
-    response = await httpRead(pending, call.signal, firstByteAt);
-  } catch (error) {
-    // A late response belongs to nobody; its body is cancelled under physical accounting.
-    pending.then(
+    ({ head: response, firstByte } = await httpSend(
+      provider,
+      outgoing,
+      call.signal,
+      idle,
+      (send) => call.host.physical(call.signal, send),
       (late) => discard(call.host, late),
-      () => {},
-    );
+    ));
+  } catch (error) {
     if (!call.signal?.aborted) return fail(errorCode(error));
     fail(internal("request was cancelled"));
     throw cancelled();
@@ -514,7 +526,7 @@ async function send(
     reader,
     response.trailers,
     length,
-    Math.max(0, firstByteAt - performance.now()),
+    firstByte,
     httpReadBudget(idle, timeouts.betweenBytes),
   );
   return ok(new HttpResponse(fields, received, response.status));

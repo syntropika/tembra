@@ -20,9 +20,8 @@ export interface HttpTimeouts {
 }
 
 /**
- * One outgoing request. The host applies `firstByte` while waiting for the response headers
- * and the first body byte, then applies `betweenBytes` for later reads. Only providers with
- * access to connection setup can apply `connect`.
+ * One outgoing request. The host applies `firstByte` from the send phase through the first
+ * body byte, then applies `betweenBytes` for later reads.
  */
 export interface HttpProviderRequest {
   /**
@@ -51,8 +50,10 @@ export interface HttpProviderRequest {
    */
   readonly trailers: Promise<readonly HttpField[] | undefined>;
   readonly timeouts: HttpTimeouts;
+  /** Mark connection setup complete and start the first-byte phase. */
+  sent(): void;
   /**
-   * Aborts when the originating callback is cancelled or the first-byte timeout expires before
+   * Aborts when the originating callback is cancelled or a phase timeout expires before
    * the response promise settled, and when the host releases the response early (dropped before
    * its end, a body failure, or retirement before its end). A cleanly ended response body does
    * not abort it. Retirement still errors any unfinished upload body and its trailers.
@@ -78,6 +79,8 @@ export interface HttpProviderResponse {
 
 /** A host HTTP transport. The promise is physical work: the host tracks it until it settles. */
 export interface HttpProvider {
+  /** Call `request.sent()` when connected and ready to send. Otherwise timing starts at entry. */
+  readonly reportsRequestSent?: boolean;
   send(request: HttpProviderRequest): Promise<HttpProviderResponse>;
 }
 

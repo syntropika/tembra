@@ -463,6 +463,8 @@ bodies and trailers. `fetchHttpProvider()` adapts Fetch to that contract, preser
 other platform rules. The Fetch adapter buffers uploads up to 8 MiB, combines duplicate
 response fields, cannot provide trailers or a separate connect timeout, and normalizes the URL
 path. A custom provider also receives the validated raw `pathWithQuery`.
+A provider that sets `reportsRequestSent` calls `request.sent()` to start the first-byte phase.
+For adapters without that phase, including Fetch, first-byte timing starts at provider entry.
 Fetch redirects are refused. Raw TCP has a separate optional socket-provider
 interface and no ambient browser implementation.
 
@@ -473,8 +475,7 @@ Shorter guest `first-byte-timeout` and `between-bytes-timeout` options take prec
 for their phases. A stalled read returns `connection-read-timeout`. Receiving body
 bytes resets the idle timer, so a steady SSE stream remains subject to its enclosing
 callback's deadline. WASI HTTP bodies use the standard bindings.
-A zero between-bytes timeout leaves the configured host idle limit in effect.
-The Store polls the response body before its idle timer so queued bytes can be delivered.
+A zero between-bytes timeout expires on the first pending read and allows bytes already queued.
 
 Compiled components run on the same session owner as source Orbs: one Store per Orb
 revision on a dedicated Wasmtime worker, admitted one callback at a time, without

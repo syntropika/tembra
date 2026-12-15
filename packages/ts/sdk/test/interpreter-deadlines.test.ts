@@ -4,7 +4,7 @@ import { createHost } from "../src/node.ts";
 import { TembraError } from "../src/error.ts";
 import { Errors } from "../src/errors.ts";
 import { Gate } from "../src/interpreter/gate.ts";
-import { httpRead, httpReadBudget } from "../src/interpreter/http-timeouts.ts";
+import { httpRead, httpReadBudget, httpReadWindow } from "../src/interpreter/http-timeouts.ts";
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS } from "../src/runtime/deadlines.ts";
 
 test("the factory gate observes Store admission and a cancelled waiter leaves the queue", async () => {
@@ -37,11 +37,17 @@ test("HTTP read timeout uses the configurable idle budget or the shorter guest t
   const timer = Promise.withResolvers<() => void>();
   const clock = spyOn(performance, "now").mockReturnValue(0);
   try {
-    const pending = httpRead(stalled, undefined, budget, undefined, (at, expire) => {
-      expect(at).toBe(budget);
-      timer.resolve(expire);
-      return () => {};
-    });
+    const pending = httpRead(
+      stalled,
+      undefined,
+      httpReadWindow(budget),
+      undefined,
+      (at, expire) => {
+        expect(at).toBe(budget);
+        timer.resolve(expire);
+        return () => {};
+      },
+    );
     (await timer.promise)();
     await expect(pending).rejects.toMatchObject({
       code: { tag: "connection-read-timeout" },

@@ -329,6 +329,8 @@ export async function verifyCompiledHttpFailures(
 ): Promise<void> {
   let calls = 0;
   let cancelled = 0;
+  const emptyChunks = 10_000;
+  let emptyReads = 0;
   const provider: HttpProvider = {
     async send(request) {
       calls++;
@@ -367,6 +369,26 @@ export async function verifyCompiledHttpFailures(
         return { status: 200, fields: [["content-length", encode("1")]], body: null };
       if (request.pathWithQuery === "/first-body")
         return { status: 200, fields: [], body: new ReadableStream<Uint8Array>({}) };
+      if (request.pathWithQuery === "/many-empty")
+        return {
+          status: 200,
+          fields: [],
+          body: new ReadableStream<Uint8Array>(
+            {
+              start(controller) {
+                controller.enqueue(encode("first"));
+              },
+              pull(controller) {
+                if (emptyReads++ < emptyChunks) controller.enqueue(new Uint8Array());
+                else {
+                  controller.enqueue(encode("late"));
+                  controller.close();
+                }
+              },
+            },
+            { highWaterMark: 0 },
+          ),
+        };
       if (request.pathWithQuery === "/empty")
         return {
           status: 200,
@@ -434,6 +456,13 @@ export async function verifyCompiledHttpFailures(
       "after-empty",
       "empty chunks are not EOF",
     );
+    const manyEmpty = ok(
+      await client.exchange(spec("/many-empty", { betweenBytes: 1_000_000n })),
+      "headers before empty chunks",
+    ) as Report;
+    error(manyEmpty.trailers, "ConnectionReadTimeout");
+    if (emptyReads === 0 || emptyReads > emptyChunks)
+      throw new Error(`expected the budget to expire during empty reads, got ${emptyReads}`);
     error(
       await client.exchange(
         spec("/upload-trailers", { method: "POST", chunks: [encode("abc")], trailerError: true }),
@@ -532,9 +561,31 @@ export async function verifyCompiledHttpFetchLimits(
     equal(fetches, 1, "supported Fetch request reaches platform once");
     const pending = client.exchange(spec("/delayed-headers", { connect: 0n }));
     await connected.promise;
-    await new Promise((resolve) => setTimeout(resolve, 0));
     headers.resolve();
     equal(decode((ok(await pending, "delayed Fetch headers") as Report).body), "ok", "Fetch body");
+  });
+}
+
+/** A reported connection phase spends its own budget before the response phase starts. */
+export async function verifyCompiledHttpConnectionPhase(
+  base: object,
+  components: PreparedComponent[],
+): Promise<void> {
+  const provider: HttpProvider = {
+    reportsRequestSent: true,
+    async send(request) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      request.sent();
+      return response("connected");
+    },
+  };
+  await using(base, components, provider, async (_host, client) => {
+    const result = ok(
+      await client.exchange(spec("/connect", { connect: 1_000_000_000n, firstByte: 10_000_000n })),
+      "connection setup outlasts the first-byte budget",
+    ) as Report;
+    equal(decode(result.body), "connected", "first-byte budget starts at send");
+    equal(result.trailers, { tag: "ok", val: [] }, "response completed");
   });
 }
 

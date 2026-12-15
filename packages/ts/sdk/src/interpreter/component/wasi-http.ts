@@ -10,16 +10,17 @@
  * requests and responses use the same resources through the private `ingress` bridge.
  */
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS } from "../../runtime/deadlines.ts";
-import { httpRead, httpReadBudget } from "../http-timeouts.ts";
+import {
+  checkHttpProgress,
+  httpRead,
+  httpReadBudget,
+  httpReadWindow,
+  httpSend,
+} from "../http-timeouts.ts";
 import type { HttpClient } from "../standard-http.ts";
 export type { HttpClient } from "../standard-http.ts";
 import type { ErrorCode } from "wasi:http/types@0.3.0";
-import {
-  type HttpField,
-  HttpProviderError,
-  type HttpProviderRequest,
-  type HttpProviderResponse,
-} from "../http-provider.ts";
+import { type HttpField, HttpProviderError, type HttpProviderResponse } from "../http-provider.ts";
 import {
   CONNECTION_TERMINATED,
   type HttpHandlerResponse,
@@ -374,10 +375,10 @@ export function httpImports(
       const reader = this.reader;
       const stream = hostBytes(
         async () => {
-          const at = performance.now() + (received === 0n ? this.firstByte : this.between);
+          const window = httpReadWindow(received === 0n ? this.firstByte : this.between);
           for (;;) {
             const next = reader
-              ? await host.physical(() => httpRead(reader.read(), this.exchange.signal, at))
+              ? await host.physical(() => httpRead(reader.read(), this.exchange.signal, window))
               : { done: true as const, value: undefined };
             if (next.done) {
               if (this.length !== undefined && received !== this.length)
@@ -388,7 +389,10 @@ export function httpImports(
               throw new HttpProviderError(
                 internal("the HTTP provider produced a non-byte chunk") as never,
               );
-            if (!next.value.byteLength) continue;
+            if (!next.value.byteLength) {
+              checkHttpProgress(window);
+              continue;
+            }
             received += BigInt(next.value.byteLength);
             if (this.length !== undefined && received > this.length)
               throw new HttpProviderError({
@@ -513,7 +517,7 @@ export function httpImports(
     const declared = request.headers.get("content-length")[0];
     const upload = body.upload(declared && BigInt(digits(declared)));
     const exchange = new AbortController();
-    const outgoing: HttpProviderRequest = Object.freeze({
+    const outgoing = {
       url: target.val.url,
       pathWithQuery: target.val.pathWithQuery,
       method,
@@ -522,7 +526,7 @@ export function httpImports(
       trailers: upload.trailers,
       timeouts,
       signal: exchange.signal,
-    });
+    };
     const fail = (code: ErrorCode) => {
       exchange.abort();
       body.settle(err(code));
@@ -533,22 +537,18 @@ export function httpImports(
     upload.completed.catch((error) => fail(errorCode(error)));
     const signal = host.signal();
     if (signal.aborted) return fail(internal("request was cancelled"));
-    let pending!: Promise<HttpProviderResponse>;
-    const firstByteAt = performance.now() + httpReadBudget(idle, timeouts.firstByte);
     let response: HttpProviderResponse;
+    let firstByte: number;
     try {
-      response = await httpRead(
-        host.physical(() => {
-          if (signal.aborted) return Promise.reject(cancelled());
-          return (pending = provider.send(outgoing));
-        }),
+      ({ head: response, firstByte } = await httpSend(
+        provider,
+        outgoing,
         signal,
-        firstByteAt,
-      );
+        idle,
+        (send) => host.physical(send),
+        discard,
+      ));
     } catch (error) {
-      // The provider's late result still belongs to the revision, although the caller stopped
-      // waiting. Release its body when it arrives instead of leaking the unread connection.
-      pending?.then(discard, () => {});
       if (signal.aborted) {
         // The caller observes cancellation separately. Let the guest finish this standard
         // result import cooperatively; throwing here would turn cancellation into a trap.
@@ -586,7 +586,7 @@ export function httpImports(
       reader,
       response.trailers,
       length,
-      Math.max(0, firstByteAt - performance.now()),
+      firstByte,
       httpReadBudget(idle, timeouts.betweenBytes),
       exchange,
       upload.abort,
