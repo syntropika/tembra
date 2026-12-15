@@ -626,3 +626,21 @@ test("the browser callback fallback allows more than ten seconds", async () => {
     await port.close();
   }
 });
+
+test("a plain browser source factory failure carries a Tembra code and reason", () => {
+  const port = new BrowserPort(
+    10000,
+    async () => {},
+    () => {},
+  );
+  port.guest = guest({
+    declare: () => ({ ok: false, value: "factory failed", interrupted: false }),
+  });
+  expect(() => port.declare("{}", scope())).toThrow(
+    expect.objectContaining({
+      code: "unavailable",
+      reason: "callback",
+      message: "factory failed",
+    }),
+  );
+});

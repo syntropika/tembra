@@ -16,7 +16,7 @@
 import type { CapturedInvocation, CapturedArguments, ResourceCapability } from "#tembra-adapters";
 import type { Declaration } from "../../authoring/declaration.ts";
 import type { DynamicReference } from "../../authoring/types.ts";
-import { callbackContext, type Context } from "../../runtime/context.ts";
+import { callbackContext, contextDeadline, type Context } from "../../runtime/context.ts";
 import { checkSignal, combinedSignal } from "../../runtime/signals.ts";
 import { acquireReference } from "../acquire.ts";
 import { check, encode, VALUE_LIMIT } from "../codec.ts";
@@ -178,7 +178,7 @@ export class ComponentScope {
     return {
       signal: context.signal,
       get deadline() {
-        return context.deadline();
+        return contextDeadline(context);
       },
       start: (timeout) => {
         context = callbackContext(context, performance.now() + timeout);

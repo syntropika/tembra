@@ -1,3 +1,4 @@
+import { failure } from "../error.ts";
 import { atDeadline, interruption } from "../runtime/deadlines.ts";
 import { reply } from "./codec.ts";
 import type { Completion, Guest, Outcome } from "./core.ts";
@@ -178,7 +179,7 @@ export class BrowserPort implements InterpreterPort {
     this.bounded(outcome.value);
     // A callback that failed with the host's refusal unchanged answers it.
     if (!outcome.ok)
-      throw this.#refusals.named ? this.#refusals.named.error : new Error(outcome.value);
+      throw this.#refusals.named ? this.#refusals.named.error : failure(outcome.value);
     return outcome.value;
   }
 

@@ -23,7 +23,7 @@ Expiry reports `expired/deadline`. A native provider that finishes after the dea
 reports expiry at settlement. Native providers can handle cancellation cooperatively
 and settle normally before their deadline. Physical work remains owned by the runtime after a caller stops waiting.
 
-Use `reference.ready_with_context(&ctx)` in Rust or `reference.readyWithContext(ctx)`
+Use `reference.ready_with_context(&ctx)` in Rust or `readyWithContext(reference, ctx)`
 in TypeScript to observe shared activation under the caller's authority. Each wait
 ends independently. The factory remains owned by the runtime, and its failure is shared
 by all references waiting on it.
@@ -75,3 +75,6 @@ Across hosts, `exportValues([Key])` selects scalar metadata explicitly.
 Infrastructure must send and restore it. Local opaque references cannot be exported.
 
 See [Rust frames](../crates/core/src/context_values/frames.rs) and [SDK context](../packages/ts/sdk/src/runtime/context.ts).
+
+RPC carries the remaining timeout in whole milliseconds when the call enters the
+transport. The server starts that budget on receipt, before it queues the call.

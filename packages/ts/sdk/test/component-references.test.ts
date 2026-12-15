@@ -241,7 +241,7 @@ function session() {
       requirement: (_: unknown, service: string) => ({ service, apiVersion: 1, methods: ["add"] }),
     },
     handles: {
-      readyWithContext(record: { key: string }, context: Context, ended: AbortSignal) {
+      waitForActivation(record: { key: string }, context: Context, ended: AbortSignal) {
         return waitWithin(
           ready.get(record.key) ?? Promise.resolve(),
           combinedSignal(context.signal, ended),

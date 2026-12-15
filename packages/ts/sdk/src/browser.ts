@@ -141,3 +141,5 @@ export type {
   StdioInput,
   StdioOutput,
 } from "./interpreter/standard-cli.ts";
+
+export { readyWithContext } from "./runtime/readiness.ts";

@@ -133,7 +133,6 @@ export interface ListenerOptions {
 /** The lifecycle operations of every reference. */
 export interface ReferenceBase {
   readonly ready: Promise<void>;
-  readyWithContext(context: Context): Promise<void>;
   readonly status: Status;
 
   /** Release this reference's ownership claim. */

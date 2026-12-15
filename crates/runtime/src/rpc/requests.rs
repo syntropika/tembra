@@ -2,6 +2,7 @@
 use super::*;
 use crate::portable::{ByteStream, Payload};
 use resources::Profile;
+use std::time::{Duration, Instant};
 
 /// Retire request IDs for the connection's lifetime. Releases can overtake queued IDs.
 #[derive(Default)]
@@ -41,6 +42,7 @@ pub(super) struct PreparedCall {
     arguments: Value,
     payload: Option<Payload>,
     stream: bool,
+    deadline: Option<Instant>,
 }
 
 struct CallRegistration<'a> {
@@ -177,8 +179,21 @@ impl Inner {
             arguments: Option<Vec<Value>>,
             input: Option<String>,
             capabilities: Option<Capabilities>,
+            #[serde(rename = "timeoutMs")]
+            timeout_ms: Option<u64>,
         }
         let input: Call = serde_json::from_value(payload).map_err(invalid)?;
+        // The largest exact integer a JavaScript peer can send has all mantissa bits set.
+        let max_timeout_ms = (1_u64 << f64::MANTISSA_DIGITS) - 1;
+        let deadline = input
+            .timeout_ms
+            .map(|ms| {
+                (ms <= max_timeout_ms)
+                    .then(|| Instant::now().checked_add(Duration::from_millis(ms)))
+                    .flatten()
+                    .ok_or_else(|| invalid("invalid call timeout"))
+            })
+            .transpose()?;
         let target = {
             let claims = self.claims.borrow();
             let claim = claims
@@ -254,7 +269,7 @@ impl Inner {
         let payload = match input.capabilities {
             Some(capabilities) => Some(self.prepare_resources(
                 &target,
-                profile.as_ref().expect("checked profile"),
+                profile.as_ref().ok_or_else(resources::unsupported)?,
                 &input.method,
                 arguments.clone(),
                 capabilities,
@@ -269,6 +284,7 @@ impl Inner {
             arguments,
             payload,
             stream,
+            deadline,
         })
     }
 
@@ -281,6 +297,10 @@ impl Inner {
                     if state.closed.get() || state.requests.borrow().get(&id) == Some(&true) {
                         return Err(Error::new(Code::Cancelled, "request", "request cancelled"));
                     }
+                    let ctx = match prepared.deadline {
+                        Some(at) => ctx.with_deadline(at)?,
+                        None => ctx,
+                    };
                     state.calls.borrow_mut().insert(id, ctx.clone());
                     let _registration = CallRegistration { state: &state, id };
                     match prepared.payload {
@@ -289,7 +309,7 @@ impl Inner {
                                 .call_stream(
                                     id,
                                     prepared.reference,
-                                    prepared.profile.expect("checked profile"),
+                                    prepared.profile.ok_or_else(resources::unsupported)?,
                                     &prepared.method,
                                     payload,
                                     &ctx,
@@ -300,7 +320,7 @@ impl Inner {
                             .call_resources(
                                 id,
                                 prepared.target,
-                                prepared.profile.expect("checked profile"),
+                                prepared.profile.ok_or_else(resources::unsupported)?,
                                 &prepared.method,
                                 payload,
                                 &ctx,

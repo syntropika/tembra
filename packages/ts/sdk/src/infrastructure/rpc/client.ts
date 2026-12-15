@@ -4,7 +4,9 @@ import { Status } from "../../bridge/identifiers.ts";
 import { RpcEvent, RpcOp } from "../../bridge/protocol.ts";
 import { isDescriptor, TembraError } from "../../error.ts";
 import { Errors } from "../../errors.ts";
-import type { Context } from "../../runtime/context.ts";
+import { isContext } from "../../runtime/context.ts";
+import { atDeadline, interruption } from "../../runtime/deadlines.ts";
+import { bindReadiness } from "../../runtime/readiness.ts";
 
 import { Channel, DEFAULT_MAX_FRAME, type Limits, type Transport, type Wire } from "./channel.ts";
 import { RPC_VERSION, STREAM_END } from "./protocol.ts";
@@ -180,8 +182,14 @@ export class RemoteHost {
     signal?: AbortSignal,
     received?: (value: any) => void,
     stream = false,
+    deadline?: number,
   ): Promise<any> {
-    if (signal) checkSignal(signal);
+    const check = () => {
+      if (deadline === undefined && signal) return checkSignal(signal);
+      const cause = interruption(signal, deadline);
+      if (cause !== undefined) throw cause;
+    };
+    check();
     if (this.channel.closed) throw new TembraError(Errors.Gone.Connection);
     const release = op === RpcOp.Release;
     const window = release ? this.#releases : this.#ordinary;
@@ -193,11 +201,31 @@ export class RemoteHost {
     const token = Symbol();
     let key: number | symbol = token;
     let abort: (() => void) | undefined;
+    let stop: (() => void) | undefined;
+    /** Reclaim a result whose caller stopped waiting after delivery. */
+    const discard = (id: number, value: any) => {
+      if (stream) this.#streams.validateHead(id, value);
+      else if (op === RpcOp.Get) this.#release(value?.reference);
+      else if (resources) this.#releaseResult(value);
+    };
+    /** Cancel delivered work through the transport's reserved control credit. */
+    const cancel = (id: number) => {
+      void this.channel
+        .sendControl({ op: RpcOp.Cancel, payload: { id } })
+        .catch((error) => this.channel.close(error));
+    };
     const result = new Promise((resolve, reject) => {
       const pending = {
         window,
         resolve: (id: number, value: any) => {
           try {
+            const cause = deadline === undefined ? undefined : interruption(signal, deadline);
+            if (cause !== undefined) {
+              discard(id, value);
+              if (stream) cancel(id);
+              reject(cause);
+              return;
+            }
             if (stream) {
               resolve(this.#streams.open(id, value, signal));
               return;
@@ -215,7 +243,8 @@ export class RemoteHost {
             reject(error);
           }
         },
-        reject,
+        reject: (error: unknown) =>
+          reject(deadline === undefined ? error : (interruption(signal, deadline) ?? error)),
       };
       this.#pending.set(token, pending);
       abort = () => {
@@ -224,24 +253,19 @@ export class RemoteHost {
           const id = key;
           this.#pending.set(id, {
             window,
-            resolve: (id, value) => {
-              if (stream) this.#streams.validateHead(id, value);
-              else if (op === RpcOp.Get) this.#release(value?.reference);
-              else if (resources) this.#releaseResult(value);
-            },
+            resolve: discard,
             reject: () => {},
           });
         } else {
           this.#pending.delete(token);
           window.release(token);
         }
-        reject(signal?.reason ?? new TembraError(Errors.Cancelled.Request));
-        if (typeof key === "number")
-          void this.channel
-            .sendControl({ op: RpcOp.Cancel, payload: { id: key } })
-            .catch((error) => this.channel.close(error));
+        const cause = deadline === undefined ? signal?.reason : interruption(signal, deadline);
+        reject(cause ?? new TembraError(Errors.Cancelled.Request));
+        if (typeof key === "number") cancel(key);
       };
       signal?.addEventListener("abort", abort, { once: true });
+      if (deadline !== undefined) stop = atDeadline(deadline, abort);
       /** Return only slots whose frame never reached the transport; uncertain writes close the peer. */
       const failed = (error: unknown) => {
         if (typeof key === "number") this.channel.close(error);
@@ -252,16 +276,24 @@ export class RemoteHost {
       };
       void (async () => {
         const provisional = this.#nextId();
-        const frame = this.channel.prepare({ id: provisional, op, payload });
+        // Reserve the widest safe millisecond field before arguments are captured in the queue.
+        const frame = this.channel.prepare({
+          id: provisional,
+          op,
+          payload:
+            deadline === undefined
+              ? payload
+              : { ...(payload as object), timeoutMs: Number.MAX_SAFE_INTEGER },
+        });
         // A codec may synchronously cancel while preparing the frame.
-        if (signal) checkSignal(signal);
+        check();
         window.submit(token, frame, stream, (captured) => {
           try {
-            const { id, frame } = this.#bindRequestId(provisional, captured);
+            const { id, frame } = this.#bindRequestId(provisional, captured, deadline);
             const write = this.channel.writePrepared(
               frame,
               () => {
-                if (signal) checkSignal(signal);
+                check();
                 this.#next = id;
                 key = id;
                 window.deliver(token, id);
@@ -281,6 +313,7 @@ export class RemoteHost {
       return await result;
     } finally {
       if (abort) signal?.removeEventListener("abort", abort);
+      stop?.();
     }
   }
 
@@ -291,15 +324,25 @@ export class RemoteHost {
     return id;
   }
 
-  /** Rebind captured bytes if another request entered transport first. */
-  #bindRequestId(provisional: number, frame: Uint8Array) {
+  /** Rebind captured bytes and spend time queued before taking ordinary write credit. */
+  #bindRequestId(provisional: number, frame: Uint8Array, deadline?: number) {
     let id = this.#nextId();
-    if (id !== provisional) {
+    if (id !== provisional || deadline !== undefined) {
       const captured = this.channel.codec.deserialize(frame) as Wire;
       // A custom codec can reenter the client while it decodes or encodes.
       do {
         id = this.#nextId();
-        frame = this.channel.prepare({ ...captured, id });
+        const payload =
+          deadline === undefined
+            ? captured.payload
+            : {
+                ...captured.payload,
+                timeoutMs: Math.max(
+                  0,
+                  Math.min(Number.MAX_SAFE_INTEGER, Math.floor(deadline - performance.now())),
+                ),
+              };
+        frame = this.channel.prepare({ ...captured, id, payload });
       } while (id !== this.#nextId());
     }
     return { id, frame };
@@ -374,11 +417,6 @@ export class RemoteHost {
     const id = acquired.reference as number;
     const target = {
       ready: Promise.resolve(),
-      /** The server has already completed activation when it returns this handle. */
-      async readyWithContext(context: Context) {
-        context.check();
-        check();
-      },
       /** Read connection-aware status without sending a request. */
       get status() {
         return released ? Status.Released : peer.channel.closed ? Status.Gone : Status.Live;
@@ -417,19 +455,26 @@ export class RemoteHost {
         if (typeof property !== "string" || !acquired.methods.includes(property)) return undefined;
         return async (...arguments_: unknown[]) => {
           check();
-          const last = arguments_.at(-1) as Context | undefined;
-          const signal =
-            last && typeof last.check === "function" && "signal" in last
-              ? (arguments_.pop() as Context).signal
-              : undefined;
-          return this.request(
+          const last = arguments_.at(-1);
+          const context = isContext(last) ? last : undefined;
+          if (context) arguments_.pop();
+          context?.check();
+          return this.#request(
             RpcOp.Call,
             { reference: id, method: property, arguments: arguments_ },
-            signal,
+            context?.signal,
+            undefined,
+            false,
+            context?.deadline(),
           );
         };
       },
     }) as DynamicReference;
+    bindReadiness(reference, async (context) => {
+      if (!isContext(context)) throw new TembraError(Errors.Forbidden.Context);
+      context.check();
+      check();
+    });
     bindWitReference(reference, (schema) =>
       resourceBackend(
         {
@@ -438,8 +483,15 @@ export class RemoteHost {
           resources: acquired.resources as unknown,
           signature: acquired.signature as unknown,
           check,
-          request: async (payload, _capture: CapturedInvocation, received, signal, stream) =>
-            this.#request(RpcOp.Call, payload, signal, received, stream),
+          request: async (payload, _capture: CapturedInvocation, received, context, stream) =>
+            this.#request(
+              RpcOp.Call,
+              payload,
+              context?.signal,
+              received,
+              stream,
+              context?.deadline(),
+            ),
           release: (item) => this.#releaseResource(item),
         },
         schema,

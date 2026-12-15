@@ -5,11 +5,11 @@ import type { Invocation } from "../bridge/kernel.ts";
 import { KernelOp, Outcome } from "../bridge/protocol.ts";
 import { isDescriptor, TembraError } from "../error.ts";
 import { Errors } from "../errors.ts";
-import { Context, context, deriveContext } from "./context.ts";
+import { Context, context, contextDeadline, deriveContext } from "./context.ts";
 import type { Environment, ReferenceRecord } from "./records.ts";
 import type { Session } from "./session.ts";
 import { Encoded } from "../interpreter/codec.ts";
-import { interruption, waitWithin } from "./deadlines.ts";
+import { interruption, trackCancellation, waitWithin } from "./deadlines.ts";
 import { checkSignal } from "./signals.ts";
 
 interface CallObservation {
@@ -39,6 +39,7 @@ export class Calls {
     let controller = session.controllers.get(root);
     if (!controller) {
       controller = new AbortController();
+      trackCancellation(controller.signal);
       try {
         session.kernel.command(KernelOp.CheckRoot, { root });
       } catch (error) {
@@ -55,6 +56,7 @@ export class Calls {
     let entry = this.#invocations.get(call);
     if (!entry) {
       const controller = new AbortController();
+      trackCancellation(controller.signal);
       const owner = this.signal(root);
       if (owner.aborted) return owner;
       try {
@@ -114,7 +116,11 @@ export class Calls {
       });
     // A newly issued root is live and uncancelled on this synchronous path. Register its
     // cancellation mirror before user code runs; admission still rechecks after every wait.
-    if (issuedRoot === undefined) session.controllers.set(root, new AbortController());
+    if (issuedRoot === undefined) {
+      const controller = new AbortController();
+      trackCancellation(controller.signal);
+      session.controllers.set(root, controller);
+    }
     const ctx = new Context(session, root);
     try {
       return await operation(ctx);
@@ -178,7 +184,7 @@ export class Calls {
     try {
       context(ctx, session);
       if (reference.released) throw new TembraError(Errors.Released.Reference);
-      await session.handles.readyWithContext(reference, ctx, abandon);
+      await session.handles.waitForActivation(reference, ctx, abandon);
       if (abandon) checkSignal(abandon);
       const admission = session.options.native?.admit?.(reference.id, method, ctx);
       let invocation: Invocation;
@@ -195,7 +201,7 @@ export class Calls {
       const entered = deriveContext(ctx, ctx.frame, invocation);
       const signal = entered.signal;
       const admitted = this.#invocations.get(invocation.id);
-      const deadline = () => admitted?.deadline ?? entered.deadline();
+      const deadline = () => admitted?.deadline ?? contextDeadline(entered);
       const cancel = () => {
         session.kernel.command(KernelOp.CancelCall, { call: invocation.id });
         session.lifecycle.flush();

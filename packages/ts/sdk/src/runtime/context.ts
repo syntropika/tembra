@@ -1,4 +1,5 @@
 import { ContextKey, ContextKind, readContextValue } from "../context-key.ts";
+import { Code } from "../bridge/identifiers.ts";
 import { KernelOp } from "../bridge/protocol.ts";
 import { Errors } from "../errors.ts";
 
@@ -10,7 +11,7 @@ import type {
 } from "../authoring/types.ts";
 import type { Invocation } from "../bridge/kernel.ts";
 import { TembraError } from "../error.ts";
-import { interruption } from "./deadlines.ts";
+import { interruption, trackCancellation } from "./deadlines.ts";
 import type { Session } from "./session.ts";
 
 const issued = new WeakMap<object, Context>();
@@ -30,6 +31,7 @@ export class Context {
 
   /** Derive one binding without changing identity or lifetime. */
   with<T>(key: ContextKey<T>, value: T): Context {
+    this.check();
     const source = key.source(value, this);
     const frame = this.session.kernel.command(KernelOp.ContextDerive, {
       root: this.root,
@@ -46,7 +48,8 @@ export class Context {
 
   /** Read the absolute deadline in milliseconds on the performance.now() clock. */
   deadline(): number | undefined {
-    return deadlines.get(this);
+    this.session.kernel.check(this.root, this.invocation?.id);
+    return contextDeadline(this);
   }
 
   /** Derive a deadline while retaining any earlier inherited deadline. */
@@ -54,12 +57,14 @@ export class Context {
     this.check();
     if (!Number.isFinite(deadline)) throw new TypeError("Deadline must be finite");
     const derived = new Context(this.session, this.root, this.invocation, this.frame);
-    deadlines.set(derived, Math.min(this.deadline() ?? deadline, deadline));
+    trackCancellation(derived.signal);
+    deadlines.set(derived, Math.min(contextDeadline(this) ?? deadline, deadline));
     return derived;
   }
 
   /** Read the nearest binding of this typed key. */
   value<T>(key: ContextKey<T>): T | undefined {
+    this.check();
     return readContextValue(this, key, this.frame);
   }
 
@@ -89,12 +94,18 @@ export class Context {
 
   /** Reject a cancelled root or expired invocation. */
   check(): void {
-    const at = this.deadline();
+    const at = contextDeadline(this);
+    try {
+      this.session.kernel.check(this.root, this.invocation?.id);
+    } catch (error) {
+      if (at === undefined || !(error instanceof TembraError) || error.code !== Code.Cancelled)
+        throw error;
+      throw interruption(this.signal, at) ?? error;
+    }
     if (at !== undefined) {
       const cause = interruption(this.signal, at);
       if (cause !== undefined) throw cause;
     }
-    this.session.kernel.check(this.root, this.invocation?.id);
   }
 
   /** Cancel the root and dispatch its cancellation actions. */
@@ -130,6 +141,11 @@ export class Context {
   }
 }
 
+/** Read the captured deadline for a physical observer that can outlive kernel authority. */
+export function contextDeadline(context: Context): number | undefined {
+  return deadlines.get(context);
+}
+
 /** Retain the deadline when changing the kernel frame or invocation. */
 export function deriveContext(
   context: Context,
@@ -137,14 +153,17 @@ export function deriveContext(
   invocation = context.invocation,
 ): Context {
   const derived = new Context(context.session, context.root, invocation, frame);
-  const at = context.deadline();
-  if (at !== undefined) deadlines.set(derived, at);
+  const at = contextDeadline(context);
+  if (at !== undefined) {
+    trackCancellation(derived.signal);
+    deadlines.set(derived, at);
+  }
   return derived;
 }
 
 /** Derive the admitted callback's deadline and publish it to its result observer. */
 export function callbackContext(context: Context, at: number): Context {
-  const deadline = context.deadline() ?? at;
+  const deadline = contextDeadline(context) ?? at;
   const derived = context.withDeadline(deadline);
   if (derived.invocation) context.session.calls.callbackDeadline(derived.invocation.id, deadline);
   return derived;

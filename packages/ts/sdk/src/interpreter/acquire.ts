@@ -41,7 +41,7 @@ export async function acquireReference<T>(
     context,
   );
   try {
-    await session.handles.readyWithContext(session.handles.reference(reference), context, ended);
+    await session.handles.waitForActivation(session.handles.reference(reference), context, ended);
     // The invocation, root or callback may have ended while readiness was pending.
     context.check();
     checkSignal(ended);

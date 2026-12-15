@@ -1,5 +1,6 @@
 import { TembraError } from "../error.ts";
 import { Errors } from "../errors.ts";
+import { trackCancellation } from "./deadlines.ts";
 /** Observe both browser signals and React Native's smaller AbortSignal implementation. */
 export function checkSignal(signal: AbortSignal): void {
   if (signal.aborted) throw signal.reason ?? new TembraError(Errors.Cancelled.Root);
@@ -7,7 +8,11 @@ export function checkSignal(signal: AbortSignal): void {
 
 /** Link cancellation to a callback lifetime and remove fallback listeners when either ends. */
 export function combinedSignal(owner: AbortSignal, ended: AbortSignal): AbortSignal {
-  if (typeof AbortSignal.any === "function") return AbortSignal.any([owner, ended]);
+  if (typeof AbortSignal.any === "function") {
+    const signal = AbortSignal.any([owner, ended]);
+    trackCancellation(signal, [owner, ended]);
+    return signal;
+  }
   const controller = new AbortController();
   const detach = () => {
     owner.removeEventListener("abort", cancelOwner);
@@ -27,5 +32,6 @@ export function combinedSignal(owner: AbortSignal, ended: AbortSignal): AbortSig
     owner.addEventListener("abort", cancelOwner, { once: true });
     ended.addEventListener("abort", cancelEnded, { once: true });
   }
+  trackCancellation(controller.signal, [owner, ended]);
   return controller.signal;
 }

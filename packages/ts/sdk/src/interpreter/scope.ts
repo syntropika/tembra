@@ -490,7 +490,7 @@ export class Scope {
         const session = this.declaration.session;
         const { reference } = this.reference(request, authority);
         if ("context" in authority) {
-          await session.handles.readyWithContext(
+          await session.handles.waitForActivation(
             session.handles.reference(reference),
             authority.context,
             ended,

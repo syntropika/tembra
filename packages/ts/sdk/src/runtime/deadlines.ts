@@ -7,21 +7,24 @@ export const DEFAULT_HTTP_IDLE_TIMEOUT_MS = 300_000;
 const abortTimes = new WeakMap<AbortSignal, { at: number }>();
 
 /** Record cancellation at delivery so a late timer cannot change the first cause. */
-function abortTime(signal: AbortSignal): number {
-  let time = abortTimes.get(signal);
-  if (!time) {
-    time = { at: signal.aborted ? performance.now() : Infinity };
-    abortTimes.set(signal, time);
-    const observed = time;
-    if (!signal.aborted)
-      signal.addEventListener("abort", () => (observed.at = performance.now()), { once: true });
-  }
-  return time.at;
+export function trackCancellation(signal: AbortSignal, sources: readonly AbortSignal[] = []): void {
+  if (abortTimes.has(signal)) return;
+  for (const source of sources) trackCancellation(source);
+  const delivered = () => {
+    let at = performance.now();
+    for (const source of sources) at = Math.min(at, abortTimes.get(source)?.at ?? Infinity);
+    return at;
+  };
+  const time = { at: signal.aborted ? delivered() : Infinity };
+  abortTimes.set(signal, time);
+  if (!signal.aborted)
+    signal.addEventListener("abort", () => (time.at = delivered()), { once: true });
 }
 
 /** Read the first cause for this absolute monotonic deadline and cancellation signal. */
 export function interruption(signal?: AbortSignal, deadline?: number): unknown {
-  const cancelled = signal ? abortTime(signal) : Infinity;
+  if (signal) trackCancellation(signal);
+  const cancelled = (signal && abortTimes.get(signal)?.at) ?? Infinity;
   if (deadline !== undefined && performance.now() >= deadline && deadline <= cancelled)
     return new TembraError(Errors.Expired.Deadline);
   if (signal?.aborted) {
@@ -54,6 +57,7 @@ export async function waitWithin<T>(
   signal?: AbortSignal,
   deadline?: number | (() => number | undefined),
 ): Promise<T> {
+  if (signal) trackCancellation(signal);
   const current = () => (typeof deadline === "function" ? deadline() : deadline);
   const check = () => {
     const cause = interruption(signal, current());

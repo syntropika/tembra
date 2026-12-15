@@ -1,6 +1,6 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { jsonCodec } from "../src/codec.ts";
-import { createHost } from "../src/node.ts";
+import { createHost, readyWithContext } from "../src/node.ts";
 import { orb } from "../src/orb.ts";
 import { RemoteHost, serve, type Transport } from "../src/rpc.ts";
 
@@ -11,6 +11,7 @@ function carrier() {
   let output: Uint8Array | undefined;
   let readable = Promise.withResolvers<void>();
   const controls: Uint8Array[] = [];
+  const requests: unknown[] = [];
   const closed: unknown[] = [];
   const blocked = Promise.withResolvers<void>();
   let capacity = Promise.withResolvers<void>();
@@ -38,7 +39,10 @@ function carrier() {
     },
   };
   const client: Transport = {
-    send: (frame) => serverReceive(frame),
+    send(frame) {
+      requests.push(jsonCodec.deserialize(frame));
+      serverReceive(frame);
+    },
     sendControl(frame) {
       controls.push(frame);
       serverReceive(frame);
@@ -55,6 +59,7 @@ function carrier() {
     server,
     client,
     controls,
+    requests,
     closed,
     blocked: blocked.promise,
     waitForReply: () => readable.promise,
@@ -227,3 +232,91 @@ for (const [frame, code, reason] of [
     await host.close();
   });
 }
+
+test("RPC deadlines spend time waiting for credit and cancellation bypasses saturated replies", async () => {
+  const wire = carrier();
+  const host = createHost({ now: () => 0 });
+  const entered = Promise.withResolvers<number | undefined>();
+  const cancelled = Promise.withResolvers<void>();
+  await host.install(
+    orb({
+      name: "deadline",
+      apiVersion: 1,
+      services: {
+        timed: {
+          methods: {
+            async block(_state, ctx) {
+              const stopped = Promise.withResolvers<void>();
+              ctx.signal.addEventListener("abort", () => stopped.resolve(), { once: true });
+              entered.resolve(ctx.deadline());
+              await stopped.promise;
+              cancelled.resolve();
+              ctx.check();
+            },
+            readyWithContext: (_state, ctx) => ctx.deadline(),
+          },
+        },
+      },
+    }),
+  );
+  // One running call and one buffered response exhaust the negotiated ordinary window.
+  const server = serve(host, wire.server, { principal: "reader", maxPending: 2 });
+  const remote = new RemoteHost(wire.client);
+  let now = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => now);
+  try {
+    const acquiring = remote.get("timed", "main");
+    await wire.read();
+    const reference = await acquiring;
+    await host.root(async (cancelRoot) => {
+      await readyWithContext(reference, cancelRoot);
+      const running = reference.block(cancelRoot.withDeadline(20));
+      expect(await entered.promise).toBe(20);
+      const filler = remote.installedOrbs();
+      await wire.waitForReply();
+      await host.root(async (queuedRoot) => {
+        const queued = reference.readyWithContext(queuedRoot.withDeadline(20));
+        expect(wire.requests).not.toContainEqual(
+          expect.objectContaining({
+            payload: expect.objectContaining({ method: "readyWithContext" }),
+          }),
+        );
+        now = 5;
+        cancelRoot.cancel();
+        await expect(running).rejects.toMatchObject({ code: "cancelled", reason: "root" });
+        await cancelled.promise;
+        expect(wire.controls.at(-1)).toBeDefined();
+        expect(jsonCodec.deserialize(wire.controls.at(-1)!)).toMatchObject({ op: "cancel" });
+        await wire.read();
+        await filler;
+        await wire.read();
+        await wire.read();
+        expect(await queued).toBe(20);
+        expect(wire.requests).toContainEqual(
+          expect.objectContaining({
+            payload: expect.objectContaining({ method: "readyWithContext", timeoutMs: 15 }),
+          }),
+        );
+      });
+    });
+    await host.root(async (lateRoot) => {
+      const reply = reference.readyWithContext(lateRoot.withDeadline(20));
+      await wire.waitForReply();
+      now = 20;
+      await wire.read();
+      await expect(reply).rejects.toMatchObject({ code: "expired", reason: "deadline" });
+    });
+    reference.release();
+    await host.root(async (ctx) => {
+      await expect(readyWithContext(reference, ctx)).rejects.toMatchObject({
+        code: "released",
+        reason: "reference",
+      });
+    });
+  } finally {
+    clock.mockRestore();
+    remote.close();
+    server.close();
+    await host.close();
+  }
+});

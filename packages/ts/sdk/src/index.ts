@@ -28,3 +28,5 @@ export {
   type WitResource,
   type WitClientSchema,
 } from "./runtime/wit-client.ts";
+
+export { readyWithContext } from "./runtime/readiness.ts";

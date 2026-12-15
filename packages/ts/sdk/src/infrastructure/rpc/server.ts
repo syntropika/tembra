@@ -34,7 +34,11 @@ export function serve(
     reservations: number;
   };
   type ReservedCall = { receiver: Claim; method: string; arguments: unknown[] };
-  type Request = { cancelled: boolean; call: ReservedCall | undefined };
+  type Request = {
+    cancelled: boolean;
+    call: ReservedCall | undefined;
+    deadline: number | TembraError | undefined;
+  };
   const references = new Map<number, Claim>();
   const calls = new Map<number, Context>();
   const requests = new Map<number, Request>();
@@ -57,6 +61,14 @@ export function serve(
       return;
     receiver.reservations++;
     return { receiver, method: payload.method, arguments: payload.arguments };
+  };
+
+  /** Convert a relative call budget when the frame arrives, before server-side queueing. */
+  const callDeadline = (timeout: unknown): Request["deadline"] => {
+    if (timeout === undefined) return undefined;
+    if (typeof timeout !== "number" || !Number.isSafeInteger(timeout) || timeout < 0)
+      return new TembraError(Errors.Invalid.RpcRequest, "Invalid call timeout");
+    return performance.now() + timeout;
   };
 
   /** Drop a revoked receiver after its last reserved call settles or is discarded. */
@@ -135,6 +147,7 @@ export function serve(
       const request: Request = {
         cancelled: false,
         call: message.op === RpcOp.Call ? reserveCall(message.payload) : undefined,
+        deadline: message.op === RpcOp.Call ? callDeadline(message.payload?.timeoutMs) : undefined,
       };
       requests.set(id, request);
       const execute = async (call: ReservedCall | undefined) => {
@@ -205,9 +218,12 @@ export function serve(
             return null;
           }
           case RpcOp.Call: {
+            const deadline = request.deadline;
+            if (deadline instanceof TembraError) throw deadline;
             if (!call) throw new TembraError(Errors.Forbidden.Method);
             return host.root(
-              async (ctx) => {
+              async (root) => {
+                const ctx = deadline === undefined ? root : root.withDeadline(deadline);
                 calls.set(id, ctx);
                 try {
                   return (
