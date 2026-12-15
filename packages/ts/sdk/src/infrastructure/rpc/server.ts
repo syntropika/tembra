@@ -65,7 +65,7 @@ export function serve(
 
   /** Convert a relative call budget when the frame arrives, before server-side queueing. */
   const callDeadline = (timeout: unknown): Request["deadline"] => {
-    if (timeout === undefined) return undefined;
+    if (timeout === undefined || timeout === null) return undefined;
     if (typeof timeout !== "number" || !Number.isSafeInteger(timeout) || timeout < 0)
       return new TembraError(Errors.Invalid.RpcRequest, "Invalid call timeout");
     return performance.now() + timeout;
@@ -223,6 +223,8 @@ export function serve(
             if (!call) throw new TembraError(Errors.Forbidden.Method);
             return host.root(
               async (root) => {
+                if (channel.closed || request.cancelled)
+                  throw new TembraError(Errors.Cancelled.Request);
                 const ctx = deadline === undefined ? root : root.withDeadline(deadline);
                 calls.set(id, ctx);
                 try {
@@ -276,7 +278,11 @@ export function serve(
           .catch((error) => channel.close(error));
       };
       if (release) dispatch();
-      else output.admit(dispatch);
+      // Let the reserved lane apply controls delivered in this receive turn.
+      else
+        queueMicrotask(() => {
+          if (!channel.closed) output.admit(dispatch);
+        });
     },
     (error) => {
       output.close(error);

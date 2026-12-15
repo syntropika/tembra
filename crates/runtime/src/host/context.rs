@@ -214,7 +214,7 @@ impl Context {
     }
 
     /// End a logical wait when this context expires or is cancelled.
-    pub(super) async fn wait<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
+    pub(crate) async fn wait<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
         self.check()?;
         let expired = async {
             match self.deadline {

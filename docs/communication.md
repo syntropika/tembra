@@ -196,6 +196,10 @@ do not imply closure.
 
 Run `just test-native-rpc` for actual Rust/SDK byte conformance.
 
+RPC call deadlines travel as relative budgets measured at send time and started on receipt, so
+transit time does not consume that budget on peers that share no clock. When its deadline expires,
+the caller sends cancellation through the reserved control path.
+
 ## RPC byte streams
 
 A checked WIT call to the Rust server can publish a byte stream as the whole result of an async
@@ -212,6 +216,9 @@ for await (const chunk of chunks) {
   await destination.write(chunk);
 }
 ```
+
+The call deadline covers opening the stream through its initial reply. After that reply the
+stream remains open until the producer ends or the consumer cancels or closes it.
 
 Breaking the loop or calling `chunks.return?.()` cancels the stream. Call `return()` explicitly
 when abandoning an iterator before the first read. A context signal supplied

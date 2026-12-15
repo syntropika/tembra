@@ -214,6 +214,51 @@ fn the_server_refuses_a_peer_above_its_stream_limit_and_recovers_after_cancellat
 }
 
 #[test]
+fn dropping_an_open_stream_while_it_waits_for_credit_returns_the_slot() {
+    let mut pair = Pair::new(1);
+    let mut expired = pair.stream_payload(TOTAL, None, None);
+    expired["timeoutMs"] = json!(0);
+    let error = pair
+        .pool
+        .run_until(pair.client.call_stream(expired))
+        .err()
+        .unwrap();
+    assert_eq!(
+        (error.code, error.reason.as_str()),
+        (Code::Expired, "deadline")
+    );
+    assert_eq!(pair.stats.started.get(), 0);
+
+    let mut payload = pair.stream_payload(TOTAL, None, None);
+    payload["timeoutMs"] = json!(60_000);
+    let stream = pair
+        .pool
+        .run_until(pair.client.call_stream(payload))
+        .unwrap();
+    pair.pool.run_until_stalled();
+    assert_eq!(
+        (
+            pair.stats.started.get(),
+            pair.stats.read.get(),
+            pair.stats.stopped.get()
+        ),
+        (1, 0, 0)
+    );
+
+    drop(stream);
+    pair.pool.run_until_stalled();
+    assert_eq!(pair.chunks.get(), 0);
+    assert_eq!(pair.stats.stopped.get(), 1);
+    let mut replacement = pair.request_stream(1, None, None).unwrap();
+    assert_eq!(
+        pair.pool.run_until(replacement.next()).unwrap().unwrap(),
+        vec![0]
+    );
+    assert!(pair.pool.run_until(replacement.next()).is_none());
+    pair.check_cleanup();
+}
+
+#[test]
 fn forty_concurrent_stream_calls_use_the_default_slots_in_call_order() {
     let mut pair = Pair::with_options(ClientOptions::default(), |_| {});
     let client = pair.client.clone();

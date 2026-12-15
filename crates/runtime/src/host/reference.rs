@@ -228,6 +228,10 @@ impl Reference {
         let signal = entered.signal();
         let deadline = entered.deadline()?;
         let receive = self.host.spawn_managed_settling(call.id, async move {
+            // Normal root completion leaves admitted detached callbacks alive.
+            if let Err(error) = signal.check_deadline(deadline) {
+                return (Err(error), None);
+            }
             let result = match (route, boundary) {
                 (Route::Portable(environment, handle, issuer), Some((encode, decode))) => {
                     let (arguments, receiver) = match encode(arguments)

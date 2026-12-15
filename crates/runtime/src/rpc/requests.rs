@@ -297,25 +297,16 @@ impl Inner {
                     if state.closed.get() || state.requests.borrow().get(&id) == Some(&true) {
                         return Err(Error::new(Code::Cancelled, "request", "request cancelled"));
                     }
-                    let ctx = match prepared.deadline {
-                        Some(at) => ctx.with_deadline(at)?,
-                        None => ctx,
-                    };
                     state.calls.borrow_mut().insert(id, ctx.clone());
                     let _registration = CallRegistration { state: &state, id };
+                    let opening = match prepared.deadline {
+                        Some(at) => ctx.with_deadline(at)?,
+                        None => ctx.clone(),
+                    };
+                    if prepared.stream {
+                        return state.call_stream(id, prepared, &ctx, &opening).await;
+                    }
                     match prepared.payload {
-                        Some(payload) if prepared.stream => {
-                            state
-                                .call_stream(
-                                    id,
-                                    prepared.reference,
-                                    prepared.profile.ok_or_else(resources::unsupported)?,
-                                    &prepared.method,
-                                    payload,
-                                    &ctx,
-                                )
-                                .await
-                        }
                         Some(payload) => state
                             .call_resources(
                                 id,
@@ -323,13 +314,13 @@ impl Inner {
                                 prepared.profile.ok_or_else(resources::unsupported)?,
                                 &prepared.method,
                                 payload,
-                                &ctx,
+                                &opening,
                             )
                             .await
                             .map(Reply::Value),
                         None => prepared
                             .reference
-                            .rpc_call(&ctx, &prepared.method, prepared.arguments)
+                            .rpc_call(&opening, &prepared.method, prepared.arguments)
                             .await
                             .map(Reply::Value),
                     }
@@ -345,12 +336,19 @@ impl Inner {
     async fn call_stream(
         &self,
         id: u64,
-        reference: Rc<Reference>,
-        profile: Profile,
-        method: &str,
-        payload: Payload,
+        prepared: PreparedCall,
         context: &Context,
+        opening: &Context,
     ) -> Result<Reply> {
+        let PreparedCall {
+            reference,
+            profile,
+            method,
+            payload,
+            ..
+        } = prepared;
+        let profile = profile.ok_or_else(resources::unsupported)?;
+        let payload = payload.ok_or_else(resources::unsupported)?;
         let current = self
             .host
             .rpc_contract(&reference)?
@@ -360,27 +358,35 @@ impl Inner {
         }
         let credit = self.reserve_stream(id)?;
         let head = self.encode(&json!({"id": id, "ok": {"stream": id}}))?;
-        let (issued, receive) = reference
-            .issue_portable::<_, ByteStream>(context, method, payload)
-            .await?;
-        let stream = match receive.await {
+        // The producer uses the receiving root. Only opening inherits the wire timer.
+        let mut issued = None;
+        let stream = opening
+            .wait(async {
+                let (call, receive) = reference
+                    .issue_portable::<_, ByteStream>(context, &method, payload)
+                    .await?;
+                issued = Some(call);
+                receive.await
+            })
+            .await;
+        let stream = match stream.and_then(|body| {
+            body.start_remote()?;
+            Ok(body)
+        }) {
             Ok(stream) => stream,
             Err(error) => {
-                issued.settled().await;
+                if let Some(issued) = issued {
+                    issued.cancel();
+                    issued.settled().await;
+                }
                 return Err(error);
             }
         };
-        if let Err(error) = context
-            .signal()
-            .check()
-            .and_then(|()| stream.start_remote())
-        {
-            drop(stream);
-            issued.settled().await;
-            return Err(error);
-        }
+        let Some(issued) = issued else {
+            return Err(Error::invalid("stream", "missing stream invocation"));
+        };
         let outcome = match self
-            .write(FrameKind::Ordinary, head, || {
+            .write_until(FrameKind::Ordinary, head, Some(opening), || {
                 // A stream occupies its own slot once the head enters the transport.
                 self.requests.borrow_mut().remove(&id);
                 credit.open.set(true);
@@ -389,8 +395,13 @@ impl Inner {
         {
             Ok(()) => self.transfer(id, stream, &credit, context).await,
             Err(error) => {
-                self.close(Some(error.clone()));
                 drop(stream);
+                issued.cancel();
+                if !credit.open.get() {
+                    issued.settled().await;
+                    return Err(error);
+                }
+                self.close(Some(error.clone()));
                 Err(error)
             }
         };

@@ -5,7 +5,10 @@ import { orb } from "../src/orb.ts";
 import { RemoteHost, serve, type Transport } from "../src/rpc.ts";
 
 /** Hold exactly one ordinary reply until the peer reads it. */
-function carrier() {
+function carrier(
+  deliver: (bytes: Uint8Array, receive: (bytes: Uint8Array) => void) => void = (bytes, receive) =>
+    receive(bytes),
+) {
   let serverReceive = (_bytes: Uint8Array) => {};
   let clientReceive = (_bytes: Uint8Array) => {};
   let output: Uint8Array | undefined;
@@ -41,11 +44,11 @@ function carrier() {
   const client: Transport = {
     send(frame) {
       requests.push(jsonCodec.deserialize(frame));
-      serverReceive(frame);
+      deliver(frame, serverReceive);
     },
     sendControl(frame) {
       controls.push(frame);
-      serverReceive(frame);
+      deliver(frame, serverReceive);
     },
     listen(receive) {
       clientReceive = receive;
@@ -313,6 +316,123 @@ test("RPC deadlines spend time waiting for credit and cancellation bypasses satu
         reason: "reference",
       });
     });
+  } finally {
+    clock.mockRestore();
+    remote.close();
+    server.close();
+    await host.close();
+  }
+});
+
+test("an expired caller uses reserved control to cancel a just received request", async () => {
+  let request: (() => void) | undefined;
+  const wire = carrier((bytes, receive) => {
+    const { op } = jsonCodec.deserialize(bytes) as { op: string };
+    if (op === "call") request = () => receive(bytes);
+    else {
+      if (op === "cancel") request?.();
+      receive(bytes);
+    }
+  });
+  const host = createHost({ now: () => 0 });
+  let entered = 0;
+  await host.install(
+    orb({
+      name: "timed",
+      apiVersion: 1,
+      services: {
+        timed: {
+          methods: {
+            run() {
+              return ++entered;
+            },
+          },
+        },
+      },
+    }),
+  );
+  const server = serve(host, wire.server, { principal: "reader" });
+  const remote = new RemoteHost(wire.client);
+  let now = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => now);
+  const timers: (() => void)[] = [];
+  const original = globalThis.setTimeout;
+  const timer = spyOn(globalThis, "setTimeout").mockImplementation(
+    new Proxy(original, {
+      apply(target, receiver, args: unknown[]) {
+        const [callback, ms] = args;
+        if (ms === 73 && typeof callback === "function") {
+          timers.push(() => Reflect.apply(callback, undefined, args.slice(2)));
+          return original(() => {}, 60_000).unref();
+        }
+        return Reflect.apply(target, receiver, args);
+      },
+    }),
+  );
+  try {
+    const acquiring = remote.get("timed", "main");
+    await wire.read();
+    const reference = await acquiring;
+    await host.root(async (root) => {
+      const outcome = reference.run(root.withDeadline(73));
+      expect(request).toBeDefined();
+      expect(timers.length).toBe(1);
+      expect(wire.controls).toHaveLength(1);
+      now = 100;
+      timers[0]!();
+      expect(wire.controls.map((bytes) => jsonCodec.deserialize(bytes)).at(-1)).toMatchObject({
+        op: "cancel",
+      });
+      await expect(outcome).rejects.toMatchObject({ code: "expired", reason: "deadline" });
+      await wire.read();
+      expect(entered).toBe(0);
+    });
+  } finally {
+    timer.mockRestore();
+    clock.mockRestore();
+    remote.close();
+    server.close();
+    await host.close();
+  }
+});
+
+test("a call uses the exact negotiated limit with its actual timeout field", async () => {
+  const wire = carrier();
+  const host = createHost({ now: () => 0 });
+  await host.install(
+    orb({
+      name: "timed",
+      apiVersion: 1,
+      services: { timed: { methods: { measure: (_state, _ctx, value: string) => value.length } } },
+    }),
+  );
+  const server = serve(host, wire.server, { principal: "reader", maxFrame: 1024 });
+  const remote = new RemoteHost(wire.client);
+  const clock = spyOn(performance, "now").mockReturnValue(0);
+  try {
+    const acquiring = remote.get("timed", "main");
+    await wire.read();
+    const reference = await acquiring;
+    await host.root(async (root) => {
+      const base = {
+        id: 2,
+        op: "call",
+        payload: { reference: 1, method: "measure", arguments: [""], timeoutMs: 99 },
+      };
+      const length = 1024 - jsonCodec.serialize(base).byteLength;
+      const result = reference.measure("x".repeat(length), root.withDeadline(99));
+      await wire.read();
+      expect(await result).toBe(length);
+      expect(jsonCodec.serialize(wire.requests.at(-1)).byteLength).toBe(1024);
+    });
+    const unset = remote.request("call", {
+      reference: 1,
+      method: "measure",
+      arguments: ["abc"],
+      timeoutMs: null,
+    });
+    await wire.read();
+    expect(await unset).toBe(3);
   } finally {
     clock.mockRestore();
     remote.close();

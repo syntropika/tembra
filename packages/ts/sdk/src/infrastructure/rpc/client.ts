@@ -8,7 +8,14 @@ import { isContext } from "../../runtime/context.ts";
 import { atDeadline, interruption } from "../../runtime/deadlines.ts";
 import { bindReadiness } from "../../runtime/readiness.ts";
 
-import { Channel, DEFAULT_MAX_FRAME, type Limits, type Transport, type Wire } from "./channel.ts";
+import {
+  capture,
+  Channel,
+  DEFAULT_MAX_FRAME,
+  type Limits,
+  type Transport,
+  type Wire,
+} from "./channel.ts";
 import { RPC_VERSION, STREAM_END } from "./protocol.ts";
 import { RemoteStreams } from "./streams.ts";
 import { RemoteState } from "./state.ts";
@@ -221,8 +228,8 @@ export class RemoteHost {
           try {
             const cause = deadline === undefined ? undefined : interruption(signal, deadline);
             if (cause !== undefined) {
+              cancel(id);
               discard(id, value);
-              if (stream) cancel(id);
               reject(cause);
               return;
             }
@@ -261,8 +268,8 @@ export class RemoteHost {
           window.release(token);
         }
         const cause = deadline === undefined ? signal?.reason : interruption(signal, deadline);
-        reject(cause ?? new TembraError(Errors.Cancelled.Request));
         if (typeof key === "number") cancel(key);
+        reject(cause ?? new TembraError(Errors.Cancelled.Request));
       };
       signal?.addEventListener("abort", abort, { once: true });
       if (deadline !== undefined) stop = atDeadline(deadline, abort);
@@ -276,15 +283,9 @@ export class RemoteHost {
       };
       void (async () => {
         const provisional = this.#nextId();
-        // Reserve the widest safe millisecond field before arguments are captured in the queue.
-        const frame = this.channel.prepare({
-          id: provisional,
-          op,
-          payload:
-            deadline === undefined
-              ? payload
-              : { ...(payload as object), timeoutMs: Number.MAX_SAFE_INTEGER },
-        });
+        const request = { id: provisional, op, payload };
+        const frame =
+          deadline === undefined ? this.channel.prepare(request) : capture(this.channel, request);
         // A codec may synchronously cancel while preparing the frame.
         check();
         window.submit(token, frame, stream, (captured) => {
@@ -342,7 +343,7 @@ export class RemoteHost {
                   Math.min(Number.MAX_SAFE_INTEGER, Math.floor(deadline - performance.now())),
                 ),
               };
-        frame = this.channel.prepare({ ...captured, id, payload });
+        frame = capture(this.channel, { ...captured, id, payload });
       } while (id !== this.#nextId());
     }
     return { id, frame };

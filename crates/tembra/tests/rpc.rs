@@ -1105,3 +1105,54 @@ fn release_revokes_authority_before_a_following_frame_is_prepared() {
     connection.close();
     pool.run_until(host.close()).unwrap();
 }
+
+#[test]
+fn cancellation_received_with_a_call_prevents_entry_and_reaches_running_methods() {
+    let mut pool = LocalPool::new();
+    let host = Host::new(pool.spawner());
+    let entered = Rc::new(Cell::new(0));
+    let effects = Rc::new(Cell::new(0));
+    let starts = entered.clone();
+    let writes = effects.clone();
+    host.install(vec![Orb::new("remote", 1).service(
+        Service::new("remote", |_| Ok(())).method("run", move |_, ctx, (): ()| {
+            let starts = starts.clone();
+            let writes = writes.clone();
+            async move {
+                starts.set(starts.get() + 1);
+                ctx.signal().cancelled().await;
+                ctx.check()?;
+                writes.set(writes.get() + 1);
+                Ok(())
+            }
+        }),
+    )])
+    .unwrap();
+    let (connection, frames) = connection(&host, options());
+    get(&connection, 1, "remote");
+    pool.run_until_stalled();
+    let receiver = response(&frames, 1)["ok"]["reference"].clone();
+    for (id, timeout, dispatch) in [(2, json!(10_000), false), (3, Value::Null, true)] {
+        request(
+            &connection,
+            id,
+            "call",
+            json!({
+                "reference": receiver, "method": "run", "arguments": [], "timeoutMs": timeout,
+            }),
+        );
+        if dispatch {
+            pool.run_until_stalled();
+            assert_eq!(entered.get(), 1);
+        }
+        connection
+            .receive(&serde_json::to_vec(&json!({"op":"cancel","payload":{"id":id}})).unwrap())
+            .unwrap();
+        pool.run_until_stalled();
+        assert_eq!(entered.get(), u32::from(dispatch));
+        assert_eq!(effects.get(), 0);
+        assert_eq!(response(&frames, id)["error"]["code"], "cancelled");
+    }
+    connection.close();
+    pool.run_until(host.close()).unwrap();
+}
