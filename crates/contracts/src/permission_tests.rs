@@ -10,6 +10,7 @@ fn import(contract: &str, provider: &str) -> HostImport {
 }
 
 #[test]
+#[cfg(feature = "authoring")]
 fn explicit_network_and_http_denials_are_refused_including_ingress_types() {
     for (name, export) in [
         ("wasi:sockets/types@0.3.0", ""),

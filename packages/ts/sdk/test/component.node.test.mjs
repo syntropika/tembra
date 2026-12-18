@@ -471,7 +471,7 @@ test(
 
 test(
   "a paused custom waterfall preserves its accumulated value after revocation",
-  { timeout: 60000 },
+  { skip: missing("TEMBRA_WASM_ENGINE"), timeout: 60000 },
   () =>
     scratch(async (directory) => {
       const guard = `${denialPackage}/guard@1.0.0`;
