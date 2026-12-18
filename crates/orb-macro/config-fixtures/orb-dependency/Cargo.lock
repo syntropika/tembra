@@ -264,7 +264,7 @@ dependencies = [
 
 [[package]]
 name = "tembra"
-version = "0.11.4"
+version = "0.11.5"
 dependencies = [
  "tembra-orb-macro",
  "wit-bindgen",
@@ -287,7 +287,7 @@ dependencies = [
 
 [[package]]
 name = "tembra-contracts"
-version = "0.11.4"
+version = "0.11.5"
 dependencies = [
  "anyhow",
  "heck",
@@ -301,11 +301,11 @@ dependencies = [
 
 [[package]]
 name = "tembra-core"
-version = "0.11.4"
+version = "0.11.5"
 
 [[package]]
 name = "tembra-orb-macro"
-version = "0.11.4"
+version = "0.11.5"
 dependencies = [
  "heck",
  "proc-macro2",
