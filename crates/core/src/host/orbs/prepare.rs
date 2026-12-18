@@ -6,6 +6,21 @@ impl Host {
     /// Check a replacement without changing installed state.
     /// Reject concurrent preparation and incompatible declarations.
     pub fn prepare(&self, declarations: Vec<Orb>, remove: Vec<String>) -> Result<Reload> {
+        self.prepare_replacement(declarations, remove, false)
+    }
+
+    /// Prepare a permission change for one installed isolated Orb.
+    /// The caller supplies the same artifact with its updated installation policy.
+    pub fn prepare_permissions(&self, declaration: Orb) -> Result<Reload> {
+        self.prepare_replacement(vec![declaration], vec![], true)
+    }
+
+    fn prepare_replacement(
+        &self,
+        declarations: Vec<Orb>,
+        remove: Vec<String>,
+        permissions: bool,
+    ) -> Result<Reload> {
         let mut inner = self.inner.borrow_mut();
         inner.open()?;
         if inner.pending.is_some() {
@@ -16,6 +31,28 @@ impl Host {
         }
         let version = inner.version.checked_add(1).ok_or_else(exhausted)?;
         let mut current = inner.current().clone();
+        let permission_owner = if permissions {
+            let candidate = &declarations[0];
+            let id = current
+                .get(&candidate.name)
+                .ok_or_else(|| gone(Reason::Orb))?;
+            let previous = &inner.orbs[id];
+            if !previous.declaration.isolated
+                || !candidate.isolated
+                || previous.declaration.api_version != candidate.api_version
+                || previous.declaration.services != candidate.services
+                || previous.declaration.hook_signatures != candidate.hook_signatures
+                || previous.declaration.hooks != candidate.hooks
+            {
+                return Err(Error::invalid(
+                    Reason::Orb,
+                    "permission replacement requires the same installed Orb contract",
+                ));
+            }
+            Some(previous.owner)
+        } else {
+            None
+        };
         let mut names = BTreeSet::new();
         for name in &remove {
             if !names.insert(name.clone()) {
@@ -157,6 +194,8 @@ impl Host {
             owners: reload.orbs.iter().map(|orb| orb.owner).collect(),
             gated: BTreeSet::new(),
             gated_orbs: BTreeMap::new(),
+            permission_owner,
+            permission_program: None,
         });
         Ok(reload)
     }

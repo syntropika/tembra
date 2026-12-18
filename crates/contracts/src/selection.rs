@@ -4,6 +4,15 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use tembra_core::{Code, Error, Result};
 
+/// The stable refusal returned when a guest uses a denied Orb import.
+pub fn permission_required() -> Error {
+    Error::new(
+        Code::Forbidden,
+        "permission_required",
+        "Import permission required.",
+    )
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OrbProvider {
@@ -18,6 +27,31 @@ impl PreparedContract {
         requires: &BTreeMap<String, OrbProvider>,
         grants: &Grants,
     ) -> Result<BTreeMap<String, Binding>> {
+        self.providers_with_denials(requires, grants, &BTreeSet::new())
+    }
+
+    /// Bind host-marked, declared optional imports to a denial instead of a provider.
+    pub fn providers_with_denials(
+        &self,
+        requires: &BTreeMap<String, OrbProvider>,
+        grants: &Grants,
+        denied: &BTreeSet<String>,
+    ) -> Result<BTreeMap<String, Binding>> {
+        let invalid = |message| Error::new(Code::Invalid, "wit_binding", message);
+        for key in denied {
+            let item = self.model().imports.iter().find(|entry| entry.key == *key);
+            let Some(Item::Interface(interface)) = item.map(|entry| &entry.item) else {
+                return Err(invalid(format!("{key}: denial requires a declared import")));
+            };
+            self.check_denied_import(key, interface)
+                .map_err(|error| invalid(error.to_string()))?;
+            if requires.contains_key(key) {
+                return Err(invalid(format!(
+                    "{key}: an import cannot be bound and denied"
+                )));
+            }
+            grants.check_denied_wasi(key)?;
+        }
         let mut bindings = BTreeMap::new();
         let mut used = BTreeSet::new();
         for entry in &self.model().imports {
@@ -28,6 +62,10 @@ impl PreparedContract {
                 continue;
             }
             let binding = entry.key.clone();
+            if denied.contains(&binding) {
+                bindings.insert(binding, Binding::Denied);
+                continue;
+            }
             if self.state_for_binding(&binding).is_some() {
                 bindings.insert(binding, Binding::Kernel);
                 continue;

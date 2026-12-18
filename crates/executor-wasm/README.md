@@ -504,3 +504,26 @@ waits for shared activation under the caller's deadline and cancellation. A fact
 failure keeps its typed error. Admitted callbacks retain physical ownership until
 their WASI work settles. A terminal failure quarantines the Orb and releases queued
 callers after the Store and blocking WASI operations have stopped.
+
+## Denied imports
+
+Rust embedders use `Install::deny_import(key)`. SDK hosts pass `deniedImports: [key]` with the
+artifact. Use exact versioned world import keys. Omitting both the provider and the denial still
+fails installation. The same import cannot have both a denial and a requirement or grant.
+Explicit WASI denials support the filesystem only. Remove filesystem grants before denying its
+imports. Installations that deny sockets, HTTP or other WASI interfaces are refused.
+
+- Denied WASI filesystem imports expose an empty preopen list. A guest looking up a path has
+  no matching preopen and receives the standard filesystem error. Deny each declared
+  filesystem interface the guest imports.
+- A denied Orb dependency has no provider claim. A source Orb can catch the failure with
+  `code: "forbidden"` and the stable reason `"permission_required"`.
+- A compiled dependency needs a recoverable WIT error result to handle the same failure.
+  Tembra supplies the `err` case of a `result` with a `code`, `reason`, `message` record, or
+  `"forbidden/permission_required"` for a string error, including reference-view acquisition.
+  Installation fails if an executable import cannot represent either denial. Checked reference
+  views fail at acquisition before issuing a handle.
+- A denied hook contribution stays out of dispatch and has no ordinary service entry.
+
+Use [permission replacement](../../docs/updates.md#changing-import-permissions) to grant or revoke
+imports for one installed Orb.

@@ -35,6 +35,9 @@ impl Inner {
                     self.scope_programs.remove(&scope, id);
                 }
             }
+            for scope in program.revoked_scopes {
+                self.scope_programs.remove(&scope, id);
+            }
             if let Some(scope) = program.activation_scope {
                 self.scope_activations.remove(&scope);
                 self.wake(WaitKey::Scope(scope));
@@ -161,6 +164,11 @@ impl Inner {
     /// Check indexed root and task ownership for an orb.
     pub(super) fn orb_busy(&self, owner: Id) -> bool {
         self.orb_roots.contains(&owner) || self.orb_tasks.contains(&owner)
+    }
+
+    /// Permission replacement waits for physical work without waiting for pinned roots.
+    pub(super) fn permission_busy(&self, owner: Id) -> bool {
+        self.owner_calls.contains(&Owner::Orb(owner)) || self.orb_tasks.contains(&owner)
     }
 
     /// Check whether an object still has roots or tasks.
@@ -319,7 +327,9 @@ impl Inner {
             && !self.orb_objects.contains(&id)
             && self.orbs.remove(&id).is_some()
         {
-            self.actions.push_back(Action::RetireOrb(id));
+            if !self.revoked_orbs.remove(&id) {
+                self.actions.push_back(Action::RetireOrb(id));
+            }
             self.contributions.retain(|c| c.orb != id);
         }
     }

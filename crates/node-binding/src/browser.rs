@@ -46,6 +46,36 @@ pub fn component_imports(bytes: napi::bindgen_prelude::Uint8Array) -> napi::Resu
     imports(&bytes).map_err(napi::Error::from_reason)
 }
 
+/// Exact callable members of a verified component's imported interfaces.
+#[napi]
+pub fn component_import_functions(
+    bytes: napi::bindgen_prelude::Uint8Array,
+) -> napi::Result<Vec<String>> {
+    use wasmparser::component_types::ComponentEntityType;
+    let names = imports(&bytes).map_err(napi::Error::from_reason)?;
+    let types = wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
+        .validate_all(&bytes)
+        .map_err(|error| napi::Error::from_reason(error.to_string()))?;
+    let mut functions = Vec::new();
+    for name in names {
+        let Some(item) = types.component_item_for_import(&name) else {
+            return Err(napi::Error::from_reason(format!(
+                "missing component import {name}"
+            )));
+        };
+        if let ComponentEntityType::Instance(instance) = item.ty {
+            functions.extend(
+                types[instance]
+                    .exports
+                    .iter()
+                    .filter(|(_, item)| matches!(item.ty, ComponentEntityType::Func(_)))
+                    .map(|(method, _)| format!("{name}#{method}")),
+            );
+        }
+    }
+    Ok(functions)
+}
+
 fn imports(bytes: &[u8]) -> Result<Vec<String>, String> {
     let mut names = Vec::new();
     // Nested modules and components open with their own header and close with `End`.

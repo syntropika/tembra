@@ -14,6 +14,9 @@ use tembra_core::{Code, Error, Result};
 )]
 enum Request {
     Describe {},
+    DeniedResult {
+        slot: u32,
+    },
     State {
         service: String,
         action: String,
@@ -28,6 +31,8 @@ enum Request {
         api_version: u32,
         #[serde(default)]
         requires: BTreeMap<String, OrbProvider>,
+        #[serde(default)]
+        denied_imports: BTreeSet<String>,
         #[serde(default)]
         grants: Grants,
         #[serde(default)]
@@ -168,21 +173,59 @@ impl PreparedContract {
 
     /// Reject export and selected Orb-import signatures outside the interpreter value profile.
     pub fn check_profiles(&self, bindings: &BTreeMap<String, Binding>) -> Result<()> {
-        self.check_value_profile().map_err(|error| {
-            Error::new(Code::Unsupported, "wit_value_profile", error.to_string())
-        })?;
+        self.check_install_profiles(bindings, false)
+    }
+
+    /// Check the export profile and the imports that use the selected transport.
+    fn check_install_profiles(
+        &self,
+        bindings: &BTreeMap<String, Binding>,
+        resources: bool,
+    ) -> Result<()> {
+        let check_import = if resources {
+            self.check_resource_profile().map_err(invalid)?;
+            Self::check_import_resource_profile
+        } else {
+            self.check_value_profile().map_err(|error| {
+                Error::new(Code::Unsupported, "wit_value_profile", error.to_string())
+            })?;
+            Self::check_import_value_profile
+        };
         for (name, binding) in bindings {
-            if matches!(binding, Binding::Orb { .. }) {
-                self.check_import_value_profile(name).map_err(invalid)?;
+            if matches!(binding, Binding::Orb { .. })
+                || matches!(binding, Binding::Denied) && !name.starts_with("wasi:")
+            {
+                check_import(self, name).map_err(invalid)?;
             }
         }
         Ok(())
+    }
+
+    /// Encode a denial in an import's own WIT result when it can represent the error.
+    pub fn denied_result(&self, slot: u32) -> Option<Value> {
+        let error = crate::permission_required();
+        [
+            serde_json::json!({"tag": "err", "val": {
+                "code": error.code.as_str(), "reason": error.reason, "message": error.message
+            }}),
+            serde_json::json!({"tag": "err", "val": "forbidden/permission_required"}),
+        ]
+        .into_iter()
+        .find(|value| self.from_resource_wire(slot, false, value.clone()).is_ok())
+    }
+
+    /// Require a compatible error result before linking a denied compiled function.
+    pub fn check_denied_result(&self, slot: u32) -> Result<Value> {
+        self.denied_result(slot).ok_or_else(|| {
+            invalid("a denied compiled import must return a compatible WIT result error")
+        })
     }
 
     /// Answer the install-time metadata queries; value checks use bound slots instead.
     fn query(&self, request: Request, resources: bool) -> Result<Value> {
         match request {
             Request::Describe {} => Ok(self.describe()),
+            Request::DeniedResult { slot } => self.check_denied_result(slot),
             Request::State {
                 service,
                 action,
@@ -221,23 +264,14 @@ impl PreparedContract {
                 name,
                 api_version,
                 requires,
+                denied_imports,
                 grants,
                 filesystem,
                 network,
                 http,
             } => {
-                let bindings = self.providers(&requires, &grants)?;
-                if resources {
-                    self.check_resource_profile().map_err(invalid)?;
-                    for (binding, provider) in &bindings {
-                        if matches!(provider, Binding::Orb { .. }) {
-                            self.check_import_resource_profile(binding)
-                                .map_err(invalid)?;
-                        }
-                    }
-                } else {
-                    self.check_profiles(&bindings)?;
-                }
+                let bindings = self.providers_with_denials(&requires, &grants, &denied_imports)?;
+                self.check_install_profiles(&bindings, resources)?;
                 let plan = self.plan(&name, api_version, &bindings).map_err(invalid)?;
                 grants.check(&plan.host_imports, &filesystem, &network, &http)?;
                 Ok(serde_json::json!({
@@ -252,17 +286,7 @@ impl PreparedContract {
                 value,
                 bindings,
             } => {
-                if resources {
-                    self.check_resource_profile().map_err(invalid)?;
-                    for (binding, provider) in &bindings {
-                        if matches!(provider, Binding::Orb { .. }) {
-                            self.check_import_resource_profile(binding)
-                                .map_err(invalid)?;
-                        }
-                    }
-                } else {
-                    self.check_profiles(&bindings)?;
-                }
+                self.check_install_profiles(&bindings, resources)?;
                 let services = self
                     .check_implementation(&name, api_version, value.clone())
                     .map_err(invalid)?;

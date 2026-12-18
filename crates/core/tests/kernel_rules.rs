@@ -32,3 +32,27 @@ fn a_host_lifetime_object_never_lingers_and_belongs_to_the_host() {
     assert!(!admits_principal(Lifetime::Host, "alice"));
     assert!(admits_principal(Lifetime::Referenced, "alice"));
 }
+
+#[test]
+fn permission_commit_requires_its_prepared_program() {
+    use tembra_core::{Host, Orb};
+    let host = Host::new();
+    let mut orb = Orb::new("plugin", 1);
+    orb.isolated = true;
+    let installed = host.prepare(vec![orb.clone()], vec![]).unwrap();
+    host.commit(installed.id, vec![]).unwrap();
+    let pending = host.prepare_permissions(orb).unwrap();
+    assert!(
+        host.gate_orbs(pending.id, &[installed.orbs[0].owner])
+            .unwrap()
+    );
+    assert_eq!(
+        host.commit(pending.id, vec![]).unwrap_err().reason,
+        "program_phase"
+    );
+    let program = host.reload_registered_scopes(pending.id, 1000).unwrap();
+    assert!(host.reload_registered_scopes(pending.id, 1000).is_err());
+    assert!(host.commit(pending.id, vec![]).is_err());
+    assert_eq!(host.version(), installed.code_version);
+    host.abort_program(program).unwrap();
+}

@@ -254,6 +254,25 @@ export async function verifyBrowserInterpreter(engine?: URL): Promise<void> {
     await host.reload([calculator]);
     equal(await calculation.read(), 24);
     equal(await calculation["resource-value"](), 42);
+    stage = "declared denials";
+    await host.replacePermissions({
+      artifact: calculator.artifact,
+      deniedImports: Object.keys(requires),
+    });
+    await host.replacePermissions({
+      artifact: await source("reader"),
+      deniedImports: ["wasi:filesystem/types@0.3.0", "wasi:filesystem/preopens@0.3.0"],
+    });
+    const denied = await calculation.sum({ values: [2, 4, 6] }).then(
+      () => undefined,
+      (error: { code: string; reason: string }) => error,
+    );
+    equal(denied?.code, "forbidden");
+    equal(denied?.reason, "permission_required");
+    equal(await calculation.recover(), 42);
+    await rejects(reader.read("/data/input.txt"));
+    equal(await writer.read("/data/input.txt"), "changed");
+    equal(mounts, 3);
     stage = "cancellation";
     await rejects(
       host.root(async (context) => {

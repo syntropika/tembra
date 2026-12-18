@@ -5,6 +5,31 @@ impl Host {
     /// Replace implementations through kernel-owned preparation, publication and physical cleanup.
     /// The operation remains owned by the host if its observer stops waiting.
     pub async fn reload(&self, orbs: Vec<Orb>, deadline_ms: u64) -> Result<core::Version> {
+        self.run_replacement(orbs, vec![], deadline_ms, false).await
+    }
+
+    /// Apply new grants and denials to one installed, isolated Orb using the same artifact.
+    /// Cancels old calls and awaits Store retirement, even if a root pins the old version.
+    pub async fn replace_permissions(&self, orb: Orb, deadline_ms: u64) -> Result<core::Version> {
+        self.run_replacement(vec![orb], vec![], deadline_ms, true)
+            .await
+    }
+
+    /// Withdraw named Orbs through kernel-owned preparation, publication and physical cleanup.
+    /// Retained roots keep their version.
+    /// The operation remains owned by the host if its observer stops waiting.
+    pub async fn remove(&self, names: Vec<String>, deadline_ms: u64) -> Result<core::Version> {
+        self.run_replacement(vec![], names, deadline_ms, false)
+            .await
+    }
+
+    async fn run_replacement(
+        &self,
+        orbs: Vec<Orb>,
+        remove: Vec<String>,
+        deadline_ms: u64,
+        permissions: bool,
+    ) -> Result<core::Version> {
         if self.0.external_actions.get() {
             return Err(Error::invalid(
                 Reason::Driver,
@@ -12,25 +37,9 @@ impl Host {
             ));
         }
         let host = self.clone();
-        self.spawn(async move { host.replace(orbs, vec![], deadline_ms).await })?
+        self.spawn(async move { host.replace(orbs, remove, deadline_ms, permissions).await })?
             .await
             .map_err(|_| Error::invalid(Reason::Executor, "replacement executor stopped"))?
-    }
-
-    /// Withdraw named Orbs through kernel-owned preparation, publication and physical cleanup.
-    /// Retained roots keep their version.
-    /// The operation remains owned by the host if its observer stops waiting.
-    pub async fn remove(&self, names: Vec<String>, deadline_ms: u64) -> Result<core::Version> {
-        if self.0.external_actions.get() {
-            return Err(Error::invalid(
-                Reason::Driver,
-                "the shared JS adapter owns withdrawal",
-            ));
-        }
-        let host = self.clone();
-        self.spawn(async move { host.replace(vec![], names, deadline_ms).await })?
-            .await
-            .map_err(|_| Error::invalid(Reason::Executor, "withdrawal executor stopped"))?
     }
 
     /// Resolve candidate metadata only while its callbacks are being captured.
@@ -49,6 +58,7 @@ impl Host {
         orbs: Vec<Orb>,
         remove: Vec<String>,
         deadline_ms: u64,
+        permissions: bool,
     ) -> Result<core::Version> {
         let current = self.kernel().installed_orbs();
         let replacing = current
@@ -101,10 +111,15 @@ impl Host {
             ));
         }
         self.validate_hooks(&orbs)?;
-        let reload = self.kernel().prepare(
-            orbs.iter().map(|orb| orb.metadata.clone()).collect(),
-            remove,
-        )?;
+        let reload = if permissions {
+            self.kernel()
+                .prepare_permissions(orbs[0].metadata.clone())?
+        } else {
+            self.kernel().prepare(
+                orbs.iter().map(|orb| orb.metadata.clone()).collect(),
+                remove,
+            )?
+        };
         let ids = reload.orbs.iter().map(|orb| orb.id).collect::<Vec<_>>();
         self.0
             .pending_orbs
@@ -123,6 +138,12 @@ impl Host {
                 .orb_factories
                 .borrow_mut()
                 .insert(info.id, orb.factory);
+            if let Some(retirement) = orb.retirement {
+                self.0
+                    .orb_retirements
+                    .borrow_mut()
+                    .insert(info.id, retirement);
+            }
             self.0.orbs.borrow_mut().insert(info.id, orb.services);
             {
                 // Factories bind candidate handles before publication. Failed candidates use
@@ -216,12 +237,13 @@ impl Host {
     }
 
     /// Remove callbacks for a physically discarded candidate, leaving installed versions intact.
-    fn forget_candidates(&self, ids: &[core::Id]) {
+    pub(super) fn forget_candidates(&self, ids: &[core::Id]) {
         for id in ids {
             self.0.orbs.borrow_mut().remove(id);
             self.0.orb_factories.borrow_mut().remove(id);
             self.0.orb_errors.borrow_mut().remove(id);
             self.0.pending_orbs.borrow_mut().remove(id);
+            self.0.orb_retirements.borrow_mut().remove(id);
             {
                 self.0.hooks.declarations.borrow_mut().remove(id);
                 self.0

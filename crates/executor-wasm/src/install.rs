@@ -1,7 +1,11 @@
 //! Installation chooses dependency providers and permissions; artifacts carry neither authority.
 use crate::Grants;
 use serde::Deserialize;
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::Arc,
+};
 use tembra_contracts::OrbProvider;
 
 #[derive(Default, Deserialize)]
@@ -9,6 +13,7 @@ use tembra_contracts::OrbProvider;
 pub struct Install {
     pub(crate) requires: BTreeMap<String, OrbProvider>,
     pub grants: Grants,
+    pub(crate) denied_imports: BTreeSet<String>,
     /// Standard CLI data of this Orb; empty by default, never inherited from the host process.
     pub cli: Cli,
 }
@@ -77,6 +82,12 @@ impl Install {
                 api_version,
             },
         );
+        self
+    }
+
+    /// Deny an exact WIT import key without selecting a provider or supplying a grant.
+    pub fn deny_import(mut self, import: impl Into<String>) -> Self {
+        self.denied_imports.insert(import.into());
         self
     }
 

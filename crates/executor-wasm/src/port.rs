@@ -82,9 +82,15 @@ impl Engine {
             artifact.implementation,
             tembra_contracts::ArtifactImplementation::Source(_)
         );
+        for name in &plan.denied_wasi {
+            grants.check_denied_wasi(name)?;
+        }
         let imports = bindings
             .iter()
-            .filter(|(_, binding)| matches!(binding, Binding::Orb { .. }))
+            .filter(|(name, binding)| {
+                matches!(binding, Binding::Orb { .. })
+                    || matches!(binding, Binding::Denied) && !plan.denied_wasi.contains(*name)
+            })
             .map(|(name, _)| name);
         if capabilities && !source {
             contract.check_resource_profile().map_err(failure)?;
@@ -151,8 +157,13 @@ impl Engine {
         let (session, description, (services, hooks, ingress)) = match &artifact.implementation {
             tembra_contracts::ArtifactImplementation::Source(source) => {
                 contract.check_source_kernel().map_err(failure)?;
-                let io =
-                    crate::io::SourceIo::new(&self.providers, &plan.host_imports, grants, cli)?;
+                let io = crate::io::SourceIo::with_denials(
+                    &self.providers,
+                    &plan.host_imports,
+                    grants,
+                    cli,
+                    plan.denied_wasi.iter().cloned(),
+                )?;
                 let session = Session::start(self.clone(), name.into(), io)?;
                 let description = session.load(source, contract)?;
                 let checked = checked(&description)?;

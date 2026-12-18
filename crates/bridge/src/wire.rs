@@ -920,6 +920,7 @@ union! {
         Adopt = "adopt" { replacements: Vec<Replacement> },
         Start = "start" { scope: Ident },
         Drop = "drop" { scope: Ident },
+        Retire = "retire" { orb: Ident },
     }
 }
 
@@ -975,6 +976,7 @@ impl From<core::Effect> for Effect {
             },
             E::Start { scope } => Self::Start { scope: id(scope) },
             E::Drop { scope } => Self::Drop { scope: id(scope) },
+            E::Retire { orb } => Self::Retire { orb: id(orb) },
         }
     }
 }

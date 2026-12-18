@@ -295,6 +295,14 @@ export async function verifyCompiledFilesystemLifetime(
         }
         value(await fresh.retain("/data"));
         await fresh["drop-retained"]();
+        value(await fresh.retain("/data"));
+        await host.replacePermissions({
+          artifact: await artifact(),
+          deniedImports: ["wasi:filesystem/types@0.3.0", "wasi:filesystem/preopens@0.3.0"],
+        });
+        equal(ledger.descriptors, 0, "revocation closes the retained descriptor before returning");
+        equal(ledger.mounts, 0, "denied filesystem opens no mount");
+        equal((await fresh.retain("/data")).tag, "err", "denied compiled Orb has no preopens");
       } finally {
         fresh.release();
       }

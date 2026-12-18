@@ -108,6 +108,7 @@ export function declaredHooks(bindings: readonly HookBinding[]): Record<string, 
 /** One isolated revision translates callbacks into ordinary SDK declarations and calls. */
 export class Revision {
   readonly gate = new Gate();
+  readonly deniedImports = new Set<string>();
   readonly imports = new Map<string, string>();
   /** Checked reference views use the Orb table, shared by the compiled Store. */
   readonly views = new Map<string, ReferenceBinding>();
@@ -225,6 +226,9 @@ export class Revision {
     installation: InstallationPlan,
   ): OrbDefinition {
     const { importServices: imports } = installation;
+    for (const [binding, provider] of Object.entries(installation.bindings))
+      if (provider.kind === "denied" && !binding.startsWith("wasi:"))
+        this.deniedImports.add(binding);
     const checked = query<CheckedImplementation>(this.contract, {
       kind: "implementation",
       name: identity.name,

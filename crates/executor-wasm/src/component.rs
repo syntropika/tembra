@@ -86,6 +86,7 @@ fn layout(
     services: &[ServiceBinding],
     bindings: &BTreeMap<String, Binding>,
     hooks: &tembra_contracts::HookPlan,
+    actual: Option<&BTreeMap<String, BTreeSet<String>>>,
 ) -> Result<worker::Layout> {
     let mut exports = Vec::new();
     // Every callable export is keyed by its function id: the export slot `bind` returns, the
@@ -147,16 +148,17 @@ fn layout(
     // links the same type, and distinct resources (even with equal names) never share one.
     let mut payloads = BTreeMap::<(String, String), u32>::new();
     for entry in &contract.model().imports {
-        let contribution = hooks
-            .contributions
-            .iter()
-            .any(|contribution| contribution.binding == entry.key);
         let role = match bindings.get(&entry.key) {
-            Some(Binding::Orb { .. }) if contribution => worker::Role::Contribution,
+            Some(Binding::Orb { .. } | Binding::Denied)
+                if hooks.is_contribution_import(&entry.key) =>
+            {
+                worker::Role::Contribution
+            }
             Some(Binding::Orb { .. }) => worker::Role::Dependency,
             Some(Binding::Kernel) => worker::Role::Kernel,
             Some(Binding::Hook) => worker::Role::Hook,
-            Some(Binding::Host { .. }) | None => continue,
+            Some(Binding::Denied) if !entry.key.starts_with("wasi:") => worker::Role::Denied,
+            Some(Binding::Host { .. } | Binding::Denied) | None => continue,
         };
         let Item::Interface(interface) = &entry.item else {
             return Err(failure("Orb import must be an interface"));
@@ -182,6 +184,14 @@ fn layout(
         let functions = interface
             .functions
             .iter()
+            .filter(|function| {
+                role != worker::Role::Denied
+                    || actual.is_none_or(|imports| {
+                        imports
+                            .get(&entry.key)
+                            .is_some_and(|methods| methods.contains(&function.name))
+                    })
+            })
             .map(|function| {
                 let asynchronous = match function.kind {
                     FunctionKind::Freestanding
@@ -206,6 +216,8 @@ fn layout(
                     return Ok(worker::ImportFunction {
                         name: function.name.clone(),
                         spelling: javascript_name(&function.name),
+                        denied_result: (role == worker::Role::Denied)
+                            .then(|| json!({"tag": "err", "val": "forbidden/permission_required"})),
                         asynchronous: true,
                         receiver: None,
                         owned_results: false,
@@ -224,6 +236,17 @@ fn layout(
                 Ok(worker::ImportFunction {
                     name: function.name.clone(),
                     spelling: javascript_name(&function.name),
+                    denied_result: if role == worker::Role::Denied && view.is_none() {
+                        Some(contract.check_denied_result(slot).map_err(|error| {
+                            tembra::Error::new(
+                                error.code,
+                                error.reason,
+                                format!("{}#{}: {}", entry.key, function.name, error.message),
+                            )
+                        })?)
+                    } else {
+                        None
+                    },
                     asynchronous,
                     receiver: payload(signature.receiver)?,
                     owned_results: signature.owned_results,
@@ -310,6 +333,7 @@ pub(crate) fn check_component_imports(
     engine: &wasmtime::Engine,
     component: &wasmtime::component::Component,
     grants: &Grants,
+    denied_wasi: &BTreeSet<String>,
 ) -> Result<()> {
     use wasmtime::component::types::ComponentItem;
     // Request and response types are admitted without an outgoing grant only for a binary that
@@ -322,7 +346,7 @@ pub(crate) fn check_component_imports(
         let ComponentItem::ComponentInstance(instance) = item.ty else {
             continue;
         };
-        if !name.starts_with("wasi:") {
+        if !name.starts_with("wasi:") || denied_wasi.contains(name) {
             continue;
         }
         if instance
@@ -353,13 +377,37 @@ impl Engine {
         else {
             return Err(failure("compiled execution requires a component artifact"));
         };
-        let layout = layout(&artifact.contract, services, bindings, hooks)?;
         // Admit the binary's actual imports before preparing any provider: a refused
         // installation opens no CLI file and invokes no configured factory. The worker keeps the
         // engine's shared component while its Store lives, so the cache serves other loads of the
         // artifact meanwhile.
         let component = self.compiled(bytes)?;
-        check_component_imports(&self.engine, &component, grants)?;
+        check_component_imports(&self.engine, &component, grants, &plan.denied_wasi)?;
+        let actual = component
+            .component_type()
+            .imports(&self.engine)
+            .filter_map(|(name, item)| {
+                let wasmtime::component::types::ComponentItem::ComponentInstance(instance) =
+                    item.ty
+                else {
+                    return None;
+                };
+                matches!(bindings.get(name), Some(Binding::Denied)).then(|| {
+                    let methods = instance
+                        .exports(&self.engine)
+                        .filter(|(_, item)| {
+                            matches!(
+                                item.ty,
+                                wasmtime::component::types::ComponentItem::ComponentFunc(_)
+                            )
+                        })
+                        .map(|(name, _)| name.to_owned())
+                        .collect();
+                    (name.to_owned(), methods)
+                })
+            })
+            .collect();
+        let layout = layout(&artifact.contract, services, bindings, hooks, Some(&actual))?;
         let prepared = self.providers.context(&plan.host_imports, grants, cli)?;
         // The WASI context and whether the bound name-lookup provider grants resolution.
         let wasi = (prepared.wasi, prepared.resolve);
@@ -475,7 +523,7 @@ mod state_tests {
             .check_implementation("typed", 1, implementation.clone())
             .unwrap();
         let hooks = contract.check_hooks(&implementation, &bindings).unwrap();
-        let layout = layout(&contract, &services, &bindings, &hooks).unwrap();
+        let layout = layout(&contract, &services, &bindings, &hooks, None).unwrap();
         assert!(!layout.state_init);
         assert_eq!(layout.states.len(), 1);
         assert_eq!(layout.imports[0].role, worker::Role::Kernel);
@@ -558,7 +606,7 @@ mod state_tests {
             .check_implementation("counter", 1, implementation.clone())
             .unwrap();
         let hooks = contract.check_hooks(&implementation, &bindings).unwrap();
-        let layout = layout(&contract, &services, &bindings, &hooks).unwrap();
+        let layout = layout(&contract, &services, &bindings, &hooks, None).unwrap();
         assert!(layout.state_init);
         assert!(layout.resource_init);
         assert!(layout.service_resource_init);
@@ -616,7 +664,7 @@ mod context_tests {
             .check_implementation("aware", 1, implementation.clone())
             .unwrap();
         let hooks = contract.check_hooks(&implementation, &bindings).unwrap();
-        let layout = layout(&contract, &services, &bindings, &hooks).unwrap();
+        let layout = layout(&contract, &services, &bindings, &hooks, None).unwrap();
         assert!(layout.context);
         assert!(!layout.state_init && !layout.resource_init);
         assert_eq!(
@@ -694,7 +742,7 @@ mod hook_tests {
             .check_implementation("gate", 1, implementation.clone())
             .unwrap();
         let hooks = contract.check_hooks(&implementation, &bindings).unwrap();
-        let layout = layout(&contract, &services, &bindings, &hooks).unwrap();
+        let layout = layout(&contract, &services, &bindings, &hooks, None).unwrap();
         assert_eq!(
             layout
                 .exports
@@ -763,7 +811,7 @@ mod admission_tests {
         let engine = crate::Engine::new(crate::Limits::default()).unwrap();
         let bytes = wat::parse_str(wat).unwrap();
         let component = wasmtime::component::Component::new(&engine.engine, bytes).unwrap();
-        check_component_imports(&engine.engine, &component, grants)
+        check_component_imports(&engine.engine, &component, grants, &Default::default())
     }
 
     #[test]
@@ -792,8 +840,22 @@ mod admission_tests {
         let path = std::env::var_os("TEMBRA_WASM_PROBE").expect("TEMBRA_WASM_PROBE");
         let engine = crate::Engine::new(crate::Limits::default()).unwrap();
         let component = wasmtime::component::Component::from_file(&engine.engine, path).unwrap();
-        check_component_imports(&engine.engine, &component, &grants(false, true)).unwrap();
-        assert!(check_component_imports(&engine.engine, &component, &grants(true, false)).is_err());
+        check_component_imports(
+            &engine.engine,
+            &component,
+            &grants(false, true),
+            &Default::default(),
+        )
+        .unwrap();
+        assert!(
+            check_component_imports(
+                &engine.engine,
+                &component,
+                &grants(true, false),
+                &Default::default()
+            )
+            .is_err()
+        );
     }
 }
 
@@ -831,7 +893,7 @@ mod resource_link_tests {
             .iter()
             .map(|import| ((*import).to_owned(), orb()))
             .collect();
-        layout(contract, &[], &bindings, &Default::default())
+        layout(contract, &[], &bindings, &Default::default(), None)
             .unwrap()
             .imports
             .into_iter()

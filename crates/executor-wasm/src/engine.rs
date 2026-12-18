@@ -351,9 +351,11 @@ impl Engine {
     /// Materialize one closed artifact through the common native Orb installation model.
     pub fn load(&self, bytes: &[u8], install: crate::Install) -> Result<Orb> {
         let artifact = tembra_contracts::Artifact::decode(bytes).map_err(failure)?;
-        let bindings = artifact
-            .contract
-            .providers(&install.requires, &install.grants)?;
+        let bindings = artifact.contract.providers_with_denials(
+            &install.requires,
+            &install.grants,
+            &install.denied_imports,
+        )?;
         let port = self.open(
             &artifact,
             &bindings,

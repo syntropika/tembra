@@ -31,11 +31,22 @@ pub(crate) fn orb(
             Ok(Roles::default())
         }
     };
-    let mut orb = Orb::new(&metadata.name, metadata.api_version).isolated();
+    let retirement = session.clone();
+    let mut orb = Orb::new(&metadata.name, metadata.api_version)
+        .isolated()
+        .on_revoke(move || retirement.close());
+    let denied = bindings
+        .iter()
+        .filter(|(binding, choice)| {
+            matches!(choice, tembra_contracts::Binding::Denied) && !binding.starts_with("wasi:")
+        })
+        .map(|(binding, _)| (binding.clone(), None));
     let imports = contract
         .import_services(bindings)
         .map_err(failure)?
         .into_iter()
+        .map(|(binding, service)| (binding, Some(service)))
+        .chain(denied)
         .filter(|(binding, _)| {
             !hooks
                 .contributions
@@ -81,7 +92,9 @@ pub(crate) fn orb(
                     return Err(failure("ambiguous import method"));
                 }
             }
-            let requirement = requirement(&metadata.requires, &service);
+            let requirement = service
+                .as_ref()
+                .and_then(|service| requirement(&metadata.requires, service));
             Ok((
                 binding.clone(),
                 Rc::new(Import {

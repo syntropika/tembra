@@ -1,6 +1,14 @@
 import type { Lifetime } from "../bridge/identifiers.ts";
 import type { KernelOrb } from "../bridge/kernel.ts";
+import { Code } from "../bridge/identifiers.ts";
 import { failure } from "../error.ts";
+
+/** The structured refusal shared by source imports and compiled dependency diagnostics. */
+export const permissionRequired = {
+  code: Code.Forbidden,
+  reason: "permission_required",
+  message: "Import permission required.",
+} as const;
 
 /** A host-owned system directory registered as a filesystem provider. */
 export interface DirectoryFilesystem {
@@ -55,7 +63,8 @@ export type ProviderBinding =
   | { kind: "orb"; name: string; api_version: number }
   | { kind: "host"; provider: string }
   | { kind: "kernel" }
-  | { kind: "hook" };
+  | { kind: "hook" }
+  | { kind: "denied" };
 /** Checked install metadata; the kernel's generated types own shared lifecycle records. */
 export interface InstallationPlan {
   bindings: Record<string, ProviderBinding>;

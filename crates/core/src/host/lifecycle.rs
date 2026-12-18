@@ -237,6 +237,7 @@ impl Host {
         inner.orb_versions = Index::default();
         inner.orbs.clear();
         inner.orb_min.clear();
+        inner.revoked_orbs.clear();
         inner.current_owners.clear();
         inner.idle.clear();
         {

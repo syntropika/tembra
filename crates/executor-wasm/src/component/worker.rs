@@ -172,6 +172,8 @@ pub(crate) struct Import {
 pub(crate) enum Role {
     /// A selected Orb provider, called through the root's dependency reference.
     Dependency,
+    /// A denied import returns a local refusal.
+    Denied,
     /// A type anchor of a contribution; calling it traps.
     Contribution,
     /// One of the kernel's own interfaces (state, resources, context), served for the call that
@@ -185,6 +187,8 @@ pub(crate) struct ImportFunction {
     pub name: String,
     /// JavaScript spelling used by the private `reference.call` request.
     pub spelling: String,
+    /// A denial that fits the function's WIT error result.
+    pub denied_result: Option<Value>,
     /// `async func` imports are linked as concurrent host functions.
     pub asynchronous: bool,
     /// The dynamic type of the implicit `self` borrow, for resource methods.
@@ -932,6 +936,29 @@ fn link_imports(linker: &mut Linker<State>, layout: &Layout) -> wasmtime::Result
         }
         for function in &import.functions {
             match import.role {
+                Role::Denied => {
+                    let result = function.denied_result.clone();
+                    if function.asynchronous {
+                        instance.func_new_concurrent(
+                            &function.name,
+                            move |accessor: &Accessor<State>, ty, params, results| {
+                                let result = accessor.with(|mut store| {
+                                    deny_import(&mut store, &ty, params, result.as_ref())
+                                });
+                                Box::pin(async move { store_result(results, result?) })
+                            },
+                        )?;
+                    } else {
+                        instance.func_new_async(
+                            &function.name,
+                            move |mut store, ty, params, results| {
+                                let result = deny_import(&mut store, &ty, params, result.as_ref());
+                                Box::new(async move { store_result(results, result?) })
+                            },
+                        )?;
+                    }
+                    continue;
+                }
                 Role::Contribution => {
                     let message = format!(
                         "hook import {} is a contribution type anchor and cannot be called",
@@ -1165,6 +1192,26 @@ fn link_imports(linker: &mut Linker<State>, layout: &Layout) -> wasmtime::Result
     Ok(())
 }
 
+/// Settle a denied component import without issuing a provider callback.
+fn deny_import(
+    mut store: impl wasmtime::AsContextMut<Data = State>,
+    ty: &ComponentFunc,
+    params: &[Val],
+    result: Option<&Value>,
+) -> wasmtime::Result<Option<Val>> {
+    import_authority(store.as_context().data())?;
+    // The canonical call still transferred its owned arguments. Release those slots locally.
+    let params = if matches!(params.first(), Some(Val::Resource(resource)) if !resource.owned()) {
+        &params[1..]
+    } else {
+        params
+    };
+    drop(import_arguments(&mut store, params)?);
+    // Only methods on an unissued checked reference view have no result here.
+    let value = result.ok_or_else(|| wasmtime::Error::msg("reference handle was never issued"))?;
+    lower_result(ty, value)
+}
+
 /// Split a resource method's implicit `self` from its data arguments. The borrow names a slot
 /// of this importer's own table; nothing else can select an owned resource.
 fn select(
@@ -1307,23 +1354,11 @@ fn acquire_request(
 
 /// Capture the issuing task group's authority and publish one bounded `reference.call` request.
 ///
-/// `selected` is the importer table slot a resource method's `self` named; every other function
-/// calls through the import's declared reference.
-fn request(
+/// Lift an import's data and retain any transferred argument handles.
+fn import_arguments(
     mut store: impl wasmtime::AsContextMut<Data = State>,
-    (binding, method): &(String, String),
-    selected: Option<u32>,
     params: &[Val],
-    stream: Option<Arc<Mutex<Pipe>>>,
-) -> wasmtime::Result<oneshot::Receiver<std::result::Result<String, String>>> {
-    let authority = import_authority(store.as_context().data())?;
-    let id = match selected {
-        Some(slot) => slot,
-        None => *authority
-            .handles
-            .get(binding)
-            .ok_or_else(|| wasmtime::Error::msg("dependency import has no declared reference"))?,
-    };
+) -> wasmtime::Result<(Vec<Value>, crate::worker::arguments::Moves)> {
     let dropped = store.as_context().data().dropped.clone();
     let mut moves = crate::worker::arguments::Moves::new(Vec::new(), dropped);
     let args = params
@@ -1354,6 +1389,27 @@ fn request(
         })
         .collect::<tembra::Result<Vec<_>>>()
         .map_err(|error| wasmtime::Error::msg(error.to_string()))?;
+    Ok((args, moves))
+}
+
+/// `selected` is the importer table slot a resource method's `self` named; every other function
+/// calls through the import's declared reference.
+fn request(
+    mut store: impl wasmtime::AsContextMut<Data = State>,
+    (binding, method): &(String, String),
+    selected: Option<u32>,
+    params: &[Val],
+    stream: Option<Arc<Mutex<Pipe>>>,
+) -> wasmtime::Result<oneshot::Receiver<std::result::Result<String, String>>> {
+    let authority = import_authority(store.as_context().data())?;
+    let id = match selected {
+        Some(slot) => slot,
+        None => *authority
+            .handles
+            .get(binding)
+            .ok_or_else(|| wasmtime::Error::msg("dependency import has no declared reference"))?,
+    };
+    let (args, moves) = import_arguments(&mut store, params)?;
     let packet = json!({
         "operation": "reference.call",
         "scope": authority.scope,

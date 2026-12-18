@@ -615,6 +615,16 @@ async function contributions(adapters: Adapters, base: object): Promise<void> {
       same(await runner.choose(2), 84, "choice decided by the source contributor");
       same(await source.read(), { audit: 12, choices: 2 }, "source contributor counts");
       same(await compiled.read(), { audit: 12, choices: 3 }, "compiled contributor counts");
+      await host.replacePermissions({
+        artifact: await artifact("hook-compiled"),
+        deniedImports: HOOKS,
+      });
+      same(
+        await runner.run({ value: 3, blocked: false }),
+        { value: 5, blocked: true },
+        "denied contributor skipped",
+      );
+      same(await compiled.read(), { audit: 0, choices: 0 }, "denied contributor observed no calls");
     } finally {
       for (const reference of [runner, source, compiled]) reference.release();
     }

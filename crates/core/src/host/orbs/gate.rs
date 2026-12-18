@@ -32,6 +32,35 @@ impl Host {
         Ok(objects.iter().all(|id| !inner.gate_object_busy(*id)))
     }
 
+    /// Fence the old Orb before cancelling its calls, leaving their enclosing roots live.
+    pub(crate) fn gate_permissions(&self, ticket: Id, owner: Id) -> Result<bool> {
+        let (calls, tasks) = {
+            let mut inner = self.inner.borrow_mut();
+            let pending = inner
+                .pending
+                .as_mut()
+                .filter(|pending| {
+                    pending.reload.id == ticket && pending.permission_owner == Some(owner)
+                })
+                .ok_or_else(|| conflict(Reason::ReloadTicket))?;
+            pending.gated_orbs.insert(owner, BTreeSet::new());
+            (
+                inner
+                    .owner_calls
+                    .members(&Owner::Orb(owner))
+                    .collect::<Vec<_>>(),
+                inner.orb_tasks.members(&owner).collect::<Vec<_>>(),
+            )
+        };
+        for call in calls {
+            self.cancel_call(call)?;
+        }
+        for task in tasks {
+            self.stop_task(task)?;
+        }
+        Ok(!self.inner.borrow().permission_busy(owner))
+    }
+
     /// Drains an exclusive orb-owned resource, including hook invocations without an object.
     pub fn gate_orbs(&self, ticket: Id, owners: &[Id]) -> Result<bool> {
         let mut inner = self.inner.borrow_mut();

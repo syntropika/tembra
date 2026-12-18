@@ -35,6 +35,7 @@ export interface HookDefinition {
   /** Execute a hook with its admitted participants. */
   run(context: Context, input: any, participants: readonly Participant[]): Completion<unknown>;
 }
+/** A retired participant resolves to `skipParticipant` before invoking its callback. */
 export type Participant = (
   context: Context,
   input: any,
@@ -78,6 +79,8 @@ export interface Grants {
 }
 
 export interface LoadOptions {
+  /** Exact declared WIT import keys to link without granting authority. */
+  deniedImports?: readonly string[];
   requires?: Readonly<Record<string, OrbProvider>>;
   grants?: Grants;
   cli?: CliOptions;

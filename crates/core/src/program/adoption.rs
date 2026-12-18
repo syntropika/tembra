@@ -32,9 +32,33 @@ impl Host {
     }
 
     /// Wait for admitted owners before closing exclusive resources.
-    pub(super) fn advance_gate(&self, program: &mut Program) -> Result<Option<Step>> {
+    pub(super) fn advance_gate(&self, id: Id, program: &mut Program) -> Result<Option<Step>> {
         let ticket = program.ticket.expect("reload");
-        if !self.gate(ticket, &program.objects)? || !self.gate_orbs(ticket, &program.orbs)? {
+        if let Some(owner) = program.permission_owner {
+            if !self.gate_permissions(ticket, owner)? {
+                program.waiting.insert(WaitKey::Owner(Owner::Orb(owner)));
+                return Ok(Some(Step::Wait {
+                    deadline: program.deadline,
+                }));
+            }
+            let mut inner = self.inner.borrow_mut();
+            program.revoked_orbs = inner
+                .orbs
+                .values()
+                .filter(|orb| orb.owner == owner && !inner.revoked_orbs.contains(&orb.id))
+                .map(|orb| orb.id)
+                .collect();
+            program.revoked_scopes = program
+                .revoked_orbs
+                .iter()
+                .flat_map(|orb| inner.orb_scopes.members(orb))
+                .collect();
+            for scope in &program.revoked_scopes {
+                if !inner.scope_programs.members(scope).any(|owner| owner != id) {
+                    inner.scope_programs.insert(*scope, id);
+                }
+            }
+        } else if !self.gate(ticket, &program.objects)? || !self.gate_orbs(ticket, &program.orbs)? {
             program.waiting.extend(
                 program
                     .objects
@@ -107,7 +131,8 @@ impl Host {
         program: &mut Program,
         effects: &mut Vec<Effect>,
     ) -> Result<Option<Step>> {
-        if self.inner.borrow().closing {
+        let closing = self.inner.borrow().closing;
+        if closing && (program.phase == Phase::Resume || program.revoked_orbs.is_empty()) {
             program.phase = if program.phase == Phase::Resume {
                 Phase::AbortDrop
             } else {
@@ -138,7 +163,9 @@ impl Host {
             }
         }
         let mut inner = self.inner.borrow_mut();
-        let scopes: Vec<_> = if program.phase == Phase::Resume {
+        let scopes: Vec<_> = if closing {
+            Vec::new()
+        } else if program.phase == Phase::Resume {
             program
                 .replacements
                 .iter()
@@ -160,6 +187,13 @@ impl Host {
         }
         program.phase = if program.phase == Phase::Resume {
             Phase::AbortDrop
+        } else if !program.revoked_orbs.is_empty() {
+            // The old definitions may still be visible to version-pinned roots. The gate
+            // prevents entry and these scopes retire before reload acknowledges revocation.
+            program.scopes.clone_from(&program.revoked_scopes);
+            program.retained.clear();
+            inner.begin_cleanup(&program.scopes);
+            Phase::Revoke
         } else {
             Phase::Complete
         };

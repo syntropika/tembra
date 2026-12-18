@@ -195,6 +195,11 @@ other orbs, see [the Rust WIT resource example](../examples/rust-orb-wit-resourc
 same artifact runs in browsers through an adapter the application's build prepares from it, see
 [browser preparation](tooling.md#prepare-a-compiled-orb-for-browsers).
 
+Call `Install::deny_import("example:tools/search@1.0.0")` to load a source or compiled Orb
+with that import denied. Pass the same artifact with revised installation options to
+`Host::replace_permissions` to grant or revoke permissions. See
+[denied imports](../crates/executor-wasm/README.md#denied-imports) for the guest-visible behavior.
+
 ## Orb distribution packages
 
 The `wasm` feature also supports the [.orb ZIP format](typescript.md#orb-distribution-packages).

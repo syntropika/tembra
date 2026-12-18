@@ -176,6 +176,7 @@ export async function prepareBrowserComponent(
     artifact: sha256,
     maximumPages: PREPARED_MAXIMUM_PAGES,
     imports,
+    callableImports: engine.componentImportFunctions(artifact),
     suspending,
     promising,
   };

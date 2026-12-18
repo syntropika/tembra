@@ -420,8 +420,8 @@ pub(crate) struct Admitted {
 }
 
 struct Owner {
-    commands: Option<mpsc::Sender<Command>>,
-    thread: Option<thread::JoinHandle<()>>,
+    commands: std::cell::RefCell<Option<mpsc::Sender<Command>>>,
+    thread: std::cell::RefCell<Option<thread::JoinHandle<()>>>,
     busy: Cell<bool>,
     /// Cleanups queued during a callback stay with that driver's physical settlement.
     cleanups: std::cell::RefCell<std::collections::VecDeque<EventReceiver>>,
@@ -455,15 +455,21 @@ impl Owner {
     }
 }
 
-impl Drop for Owner {
+impl Owner {
     /// Close the command stream and join only this interpreter's worker.
-    fn drop(&mut self) {
+    fn close(&self) {
         self.io.scope().end_callback();
         self.close_cleanups();
-        self.commands.take();
-        if let Some(thread) = self.thread.take() {
+        self.commands.borrow_mut().take();
+        if let Some(thread) = self.thread.borrow_mut().take() {
             let _ = thread.join();
         }
+    }
+}
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -490,6 +496,11 @@ impl Drop for RemoteStreamAdmission {
 }
 
 impl Session {
+    /// Close a revoked Store after its scopes have settled.
+    pub(crate) fn close(&self) {
+        self.0.close();
+    }
+
     /// Whether two environments belong to the same physical Store revision.
     pub(crate) fn same_revision(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
@@ -575,8 +586,8 @@ impl Session {
             })
             .map_err(failure)?;
         Ok(Self(Rc::new(Owner {
-            commands: Some(send),
-            thread: Some(thread),
+            commands: Some(send).into(),
+            thread: Some(thread).into(),
             busy: Cell::new(false),
             cleanups: Default::default(),
             event_budget: EventBudget::new(packet_bytes),
@@ -719,7 +730,7 @@ impl Session {
             remote_stream: None,
             arguments: None,
         };
-        if let Some(sender) = &self.0.commands {
+        if let Some(sender) = self.0.commands.borrow().as_ref() {
             let _ = sender.send(command);
         }
     }
@@ -815,6 +826,7 @@ impl Session {
         if self
             .0
             .commands
+            .borrow()
             .as_ref()
             .is_none_or(|sender| sender.send(command).is_err())
         {

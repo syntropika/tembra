@@ -78,7 +78,7 @@ impl Host {
             let mut effects = Vec::new();
             let step = match program.phase {
                 Phase::Stop => self.advance_stop(id, program, &mut effects)?,
-                Phase::Gate => self.advance_gate(program)?,
+                Phase::Gate => self.advance_gate(id, program)?,
                 Phase::CloseExclusive => self.advance_close_exclusive(program, &mut effects)?,
                 Phase::Open => self.advance_open(program, &mut effects)?,
                 Phase::Prepare => self.advance_prepare(program, &mut effects)?,
@@ -90,6 +90,7 @@ impl Host {
                 Phase::Adopt => self.advance_adopt(program, &mut effects)?,
                 Phase::Start | Phase::Resume => self.advance_start(program, &mut effects)?,
                 Phase::AbortStop => self.advance_abort_stop(program, &mut effects)?,
+                Phase::Revoke => self.advance_cleanup_close(id, program, &mut effects)?,
                 Phase::AbortClose if program.ticket.is_none() => {
                     self.advance_cleanup_close(id, program, &mut effects)?
                 }

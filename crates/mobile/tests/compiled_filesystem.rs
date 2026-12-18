@@ -98,6 +98,37 @@ fn portable_compiled_filesystem_enforces_standard_preopen_permissions() {
         port.shutdown().unwrap();
         assert_eq!(backend.instances(), 0);
     }
+    let grants = json!({"system":["clocks"]});
+    let plan: Value = serde_json::from_str(
+        &artifact.request(
+            json!({
+                "kind":"install", "name":"probe", "apiVersion":1, "grants":grants,
+                "deniedImports":["wasi:filesystem/types@0.3.0", "wasi:filesystem/preopens@0.3.0"],
+            })
+            .to_string(),
+        ),
+    )
+    .unwrap();
+    let port = backend
+        .open(
+            artifact,
+            plan["ok"]["bindings"].to_string(),
+            grants.to_string(),
+            None,
+        )
+        .unwrap();
+    exchange(
+        &port,
+        json!({"kind":"create","environment":1,"service":"probe"}),
+        true,
+    );
+    assert_eq!(
+        call(&port, &contract, "open", "/data/input")["ok"]["tag"],
+        "err"
+    );
+    port.release(1).unwrap();
+    port.shutdown().unwrap();
+    assert_eq!(backend.instances(), 0);
 }
 
 /// A trap answers `unavailable/wasm_executor`, and the next entry, which the quarantined revision

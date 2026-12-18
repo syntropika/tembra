@@ -74,11 +74,23 @@ pub(crate) struct SourceIo {
 }
 
 impl SourceIo {
+    /// Prepare a Store that has no explicitly denied WASI links.
     pub(crate) fn new(
         providers: &crate::providers::Providers,
         imports: &[tembra_contracts::HostImport],
         grants: &crate::Grants,
         cli: &crate::Cli,
+    ) -> Result<Self> {
+        Self::with_denials(providers, imports, grants, cli, std::iter::empty())
+    }
+
+    /// Link denied standard interfaces using the same Store with empty capability grants.
+    pub(crate) fn with_denials(
+        providers: &crate::providers::Providers,
+        imports: &[tembra_contracts::HostImport],
+        grants: &crate::Grants,
+        cli: &crate::Cli,
+        denied_wasi: impl Iterator<Item = String>,
     ) -> Result<Self> {
         let scope = CallbackScope::default();
         let prepared = providers.context(imports, grants, cli)?;
@@ -91,6 +103,7 @@ impl SourceIo {
             allowed: imports
                 .iter()
                 .map(|import| import.contract.clone())
+                .chain(denied_wasi)
                 .collect(),
         };
         Ok(Self {

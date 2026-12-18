@@ -65,6 +65,7 @@ export interface BrowserCore {
 export function instrumentCore(bytes: Uint8Array, maximumPages: number): BrowserCore;
 
 /** Build-time browser preparation: the exact versioned top-level import names of a component. */
+export function componentImportFunctions(component: Uint8Array): string[];
 export function componentImports(component: Uint8Array): string[];
 
 /** Isolated Wasmtime backend used by Tembra's optional interpreter facade. */

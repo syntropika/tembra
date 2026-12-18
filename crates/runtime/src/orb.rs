@@ -367,10 +367,13 @@ impl Provider {
     }
 }
 
+pub(crate) type OrbRetirement = Box<dyn FnOnce()>;
+
 /// Native Orb declarations compile with the application and dispatch typed Rust callbacks.
 pub struct Orb {
     pub(crate) metadata: core::Orb,
     pub(crate) factory: Factory,
+    pub(crate) retirement: Option<OrbRetirement>,
     pub(crate) services: BTreeMap<String, Implementation>,
     pub(crate) hooks: BTreeMap<String, crate::hooks::Signature>,
     pub(crate) contributions: Vec<crate::hooks::Contribution>,
@@ -382,6 +385,7 @@ impl Orb {
         Self {
             metadata: core::Orb::new(name, api_version),
             factory: Rc::new(|_| Ok(Rc::new(()) as Data)),
+            retirement: None,
             services: BTreeMap::new(),
             hooks: BTreeMap::new(),
             contributions: Vec::new(),
@@ -404,6 +408,13 @@ impl Orb {
     /// Mark an executor-backed orb whose every revision owns a private resource realm.
     pub fn isolated(mut self) -> Self {
         self.metadata.isolated = true;
+        self
+    }
+
+    /// Release an isolated adapter after a revocation settles its complete revision.
+    #[doc(hidden)]
+    pub fn on_revoke(mut self, operation: impl FnOnce() + 'static) -> Self {
+        self.retirement = Some(Box::new(operation));
         self
     }
 

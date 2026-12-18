@@ -68,6 +68,9 @@ pub enum Effect {
     Drop {
         scope: Id,
     },
+    Retire {
+        orb: Id,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -96,6 +99,7 @@ enum Phase {
     Prepared,
     Adopt,
     Start,
+    Revoke,
     Drop,
     Complete,
     AbortStop,
@@ -134,6 +138,9 @@ pub(crate) struct Program {
     expected: BTreeMap<Id, Snapshot>,
     objects: Vec<Id>,
     orbs: Vec<Id>,
+    pub(crate) revoked_scopes: Vec<Id>,
+    pub(crate) revoked_orbs: Vec<Id>,
+    permission_owner: Option<Id>,
     exclusive: Vec<Resource>,
     retained: BTreeSet<Id>,
     pub(crate) deadline: Option<u64>,
@@ -189,6 +196,9 @@ impl Program {
             expected: BTreeMap::new(),
             objects: Vec::new(),
             orbs: Vec::new(),
+            revoked_scopes: Vec::new(),
+            revoked_orbs: Vec::new(),
+            permission_owner: None,
             exclusive: Vec::new(),
             retained: BTreeSet::new(),
             deadline: None,

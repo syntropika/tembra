@@ -541,3 +541,82 @@ fn compiled_commands_cannot_cross_execution_entrypoints() {
     );
     ticket.finish().unwrap();
 }
+
+#[test]
+fn a_compiled_dependency_returns_denial_in_its_wit_result() {
+    let wit = "package example:denied@1.0.0;
+        interface dependency { read: func() -> result<u32, string>; }
+        interface api { read: func() -> result<u32, string>; health: func() -> u32; }
+        world consumer { import dependency; export api; }";
+    let module = r#"(module
+        (import "example:denied/dependency@1.0.0" "read" (func $read (param i32)))
+        (memory (export "memory") 1)
+        (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32) i32.const 64)
+        (func (export "example:denied/api@1.0.0#read") (result i32)
+            i32.const 16 call $read i32.const 16)
+        (func (export "example:denied/api@1.0.0#health") (result i32) i32.const 42))"#;
+    let bytes = encode(wit, "consumer", module, "consumer", &Default::default());
+    let engine = Engine::new(Limits::default()).unwrap();
+    let orb = engine
+        .load(
+            &bytes,
+            Install::default().deny_import("example:denied/dependency@1.0.0"),
+        )
+        .unwrap();
+    assert!(orb.declaration().requires.is_empty());
+    let mut pool = LocalPool::new();
+    let host = Host::new(pool.spawner());
+    host.install(vec![orb]).unwrap();
+    let reference = reference(
+        &mut pool,
+        &host,
+        "consumer::example:denied/api@1.0.0",
+        "alice",
+    );
+    pool.run_until(host.root("alice", move |context| {
+        async move {
+            assert_eq!(
+                reference
+                    .call::<_, Value>(&context, "read", json!([]))
+                    .await?,
+                json!({"tag":"err","val":"forbidden/permission_required"}),
+            );
+            assert_eq!(
+                reference
+                    .call::<_, Value>(&context, "health", json!([]))
+                    .await?,
+                42
+            );
+            Ok(())
+        }
+        .boxed_local()
+    }))
+    .unwrap();
+    pool.run_until(host.close()).unwrap();
+}
+
+#[test]
+fn an_infallible_compiled_dependency_cannot_be_denied() {
+    for engine in [
+        Engine::new(Limits::default()).unwrap(),
+        Engine::interpreted(Limits::default()).unwrap(),
+    ] {
+        let error = engine
+            .load(
+                &artifact("consumer", CONSUMER, "consumer"),
+                Install::default().deny_import(MATH),
+            )
+            .err()
+            .unwrap();
+        assert_eq!(
+            (error.code, error.reason.as_str()),
+            (Code::Invalid, "wit_contract")
+        );
+        assert!(error.message.contains(&format!("{MATH}#double")), "{error}");
+        assert!(
+            error.message.contains("compatible WIT result error"),
+            "{error}"
+        );
+        assert_eq!(engine.instances(), 0);
+    }
+}

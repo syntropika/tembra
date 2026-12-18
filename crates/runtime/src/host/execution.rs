@@ -300,6 +300,13 @@ impl Host {
     fn immediate(&self, effect: &core::Effect) -> Result<Option<core::Id>> {
         match effect {
             core::Effect::Adopt { .. } => {}
+            core::Effect::Retire { orb } => {
+                let retire = self.0.orb_retirements.borrow_mut().remove(orb);
+                self.forget_candidates(&[*orb]);
+                if let Some(retire) = retire {
+                    retire();
+                }
+            }
             core::Effect::Validate { scope, .. } => {
                 let checks = self
                     .0

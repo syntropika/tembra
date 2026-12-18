@@ -2,6 +2,7 @@ import { orb } from "./authoring/orb.ts";
 import type {
   AcquisitionOptions,
   Completion,
+  OrbArtifact,
   OrbInput,
   HostOptions,
   LoadOptions,
@@ -63,6 +64,11 @@ export class Host {
   /** Prepare and commit a replacement using the kernel's lifecycle order. */
   reload(definitions: readonly OrbInput[], options?: ReloadOptions) {
     return this.session.replacements.replace(definitions, options);
+  }
+
+  /** Apply updated grants and denials to the same artifact, cancelling and retiring its old revision. */
+  replacePermissions(orb: OrbArtifact, options?: ReloadOptions) {
+    return this.session.replacements.replace([orb], options, [], true);
   }
 
   /** Build a replacement candidate without adopting it. */

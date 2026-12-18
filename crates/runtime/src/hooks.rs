@@ -3,6 +3,7 @@ use crate::{Context, Error, Host, Result, core};
 use futures::{FutureExt, future::LocalBoxFuture};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
+use std::ops::ControlFlow;
 use std::{any::TypeId, future::Future, rc::Rc};
 
 pub(crate) type Compose<A, R> =
@@ -89,7 +90,8 @@ impl<A: Clone + Serialize + DeserializeOwned + 'static> Hook<A, ()> {
                 let decode = participant.clone();
                 async move {
                     for operation in plan.iter() {
-                        host.hook_participant::<A, ()>(*operation, &ctx, input.clone(), &decode)
+                        let _ = host
+                            .hook_participant::<A, ()>(*operation, &ctx, input.clone(), &decode)
                             .await?;
                     }
                     Ok(())
@@ -114,9 +116,12 @@ impl<A: Serialize + DeserializeOwned + 'static> Hook<A, A> {
                 let decode = participant.clone();
                 async move {
                     for operation in plan.iter() {
-                        input = host
+                        input = match host
                             .hook_participant(*operation, &ctx, input, &decode)
-                            .await?;
+                            .await?
+                        {
+                            ControlFlow::Continue(value) | ControlFlow::Break(value) => value,
+                        };
                     }
                     Ok(input)
                 }
@@ -194,9 +199,16 @@ impl<A: Serialize + DeserializeOwned + 'static> Hook<A, A> {
                         return Ok(input);
                     }
                     for operation in plan.iter() {
-                        input = host
+                        match host
                             .hook_participant(*operation, &ctx, input, &decode)
-                            .await?;
+                            .await?
+                        {
+                            ControlFlow::Continue(value) => input = value,
+                            ControlFlow::Break(value) => {
+                                input = value;
+                                continue;
+                            }
+                        }
                         if should_stop(&input) {
                             break;
                         }
@@ -228,11 +240,11 @@ where
                 let decode = participant.clone();
                 async move {
                     for operation in plan.iter() {
-                        let result = host
+                        if let ControlFlow::Continue(Some(result)) = host
                             .hook_participant(*operation, &ctx, input.clone(), &decode)
-                            .await?;
-                        if result.is_some() {
-                            return Ok(result);
+                            .await?
+                        {
+                            return Ok(Some(result));
                         }
                     }
                     Ok(None)

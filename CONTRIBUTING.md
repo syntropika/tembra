@@ -80,6 +80,14 @@ A change keeps each invariant below. Each one names the tests that guard it, and
   - `a_platform_port_answers_the_native_codes` in `crates/executor-wasm/tests/compiled_probe.rs`, for a compiled Orb served through a platform port (`cargo test --locked -p tembra-executor-wasm`), and `a_source_guest_that_rethrows_a_refusal_answers_its_code` in `crates/executor-wasm/tests/safety.rs`, for a source Orb that fails with a host's refusal (`just test-wasm-acceptance`, which builds the interpreter it needs).
   - `a trap answers the same reasons in the native worker and in the JS component adapter` and `a TypeScript dependency's refusal traps its compiled caller alike in both hosts` in `packages/ts/sdk/test/component.node.test.mjs`, for the same component on both hosts (`just test-wasm-acceptance`).
   - `portable_refused_entry_after_a_trap_keeps_its_code_and_reason` in `crates/mobile/tests/compiled_filesystem.rs`, for an entry the mobile port refuses after a trap (`just test-mobile-wasm`).
+- Explicit denials carry no provider authority. Permission replacement cancels the affected
+  Orb's calls and releases its previous Stores even while another root pins their code version.
+  Ordinary replacement preserves version pins and their existing admission rules.
+  - `crates/executor-wasm/tests/storage.rs`, `hooks.rs` and `compiled_imports.rs` cover admission,
+    descriptor retirement, retained references, hot replacement and hook dispatch
+    (`just test-hook-lifecycle`).
+  - The browser interpreter, compiled filesystem and compiled reference-view scenarios exercise
+    denied imports with real artifacts (`just test-wasm-acceptance`).
 - An isolated callback's effective deadline reaches every descendant. The first of cancellation and expiry determines the error when the callback ends without a value. Factory readiness waiters can end independently of shared activation. A paused HTTP consumer applies backpressure, and the idle timer runs while a read waits for data.
   - `crates/executor-wasm/src/worker/deadlines.rs`, `crates/executor-wasm/tests/compiled_imports.rs` and `crates/tembra/tests/call_context.rs`, for deadline inheritance, late results, cancellable readiness and cancellation with a full event queue (`just test-hook-lifecycle`).
   - `crates/executor-wasm/src/http/transport.rs`, for idle and connection timeout precedence with paused time (`cargo test --locked -p tembra-executor-wasm`).

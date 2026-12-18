@@ -3,6 +3,9 @@ import { TembraError } from "../error.ts";
 import { Errors } from "../errors.ts";
 import type { HookDefinition } from "./types.ts";
 
+/** A captured participant was retired before dispatch. Custom hooks advance without applying it. */
+export const skipParticipant = Symbol("tembra.skip-participant");
+
 /** Run participants in order with the same input. */
 export function series(): HookDefinition {
   return {
@@ -20,7 +23,10 @@ export function waterfall(): HookDefinition {
     capabilities: [HookCapability.Transform],
     /** Feed each result into the next participant. */
     async run(ctx, value, participants) {
-      for (const participant of participants) value = await participant(ctx, value);
+      for (const participant of participants) {
+        const result = await participant(ctx, value);
+        if (result !== skipParticipant) value = result;
+      }
       return value;
     },
   };
@@ -34,7 +40,7 @@ export function bail(): HookDefinition {
     async run(ctx, value, participants) {
       for (const participant of participants) {
         const result = await participant(ctx, value);
-        if (result !== undefined) return result;
+        if (result !== skipParticipant && result !== undefined) return result;
       }
     },
   };
@@ -51,7 +57,9 @@ export function parallel(): HookDefinition {
       );
       const error = settled.find((result) => result.status === "rejected");
       if (error?.status === "rejected") throw error.reason;
-      return settled.map((result) => (result.status === "fulfilled" ? result.value : undefined));
+      return settled.flatMap((result) =>
+        result.status === "fulfilled" && result.value !== skipParticipant ? [result.value] : [],
+      );
     },
   };
 }
@@ -84,7 +92,8 @@ export function middleware(
           return pending;
         };
         try {
-          return await participant(ctx, value, next);
+          const result = await participant(ctx, value, next);
+          return result === skipParticipant ? await next(value) : result;
         } finally {
           open = false;
           // A detached continuation still owns physical work until it settles.
