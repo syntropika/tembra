@@ -40,9 +40,20 @@ pub struct ContributionBinding {
 pub struct HookPlan {
     pub hooks: Vec<HookBinding>,
     pub contributions: Vec<ContributionBinding>,
+    #[serde(skip)]
+    denied_contributions: BTreeSet<String>,
 }
 
 impl HookPlan {
+    /// Identify contribution imports independently of whether their callbacks are dispatched.
+    pub fn is_contribution_import(&self, binding: &str) -> bool {
+        self.denied_contributions.contains(binding)
+            || self
+                .contributions
+                .iter()
+                .any(|entry| entry.binding == binding)
+    }
+
     /// Hook callbacks are extension operations, not ordinary services or service dependencies.
     pub fn apply(&self, plan: &mut crate::Plan) {
         let exports: BTreeSet<_> = self
@@ -50,6 +61,7 @@ impl HookPlan {
             .iter()
             .map(|hook| hook.name.as_str())
             .chain(self.contributions.iter().map(|hook| hook.name.as_str()))
+            .chain(self.denied_contributions.iter().map(String::as_str))
             .collect();
         let prefix = format!("{}::", plan.orb.name);
         plan.orb.services.retain(|service| {
@@ -363,6 +375,11 @@ impl PreparedContract {
             }
         }
         for (binding, priority) in &implementation.contributes {
+            if matches!(bindings.get(binding), Some(Binding::Denied)) {
+                // Both WIT sides were validated above. Keep the callback out of the service table.
+                plan.denied_contributions.insert(binding.clone());
+                continue;
+            }
             let Some(Binding::Orb { name: target, .. }) = bindings.get(binding) else {
                 return Err(Error(format!(
                     "{binding}: a contribution requires a selected Orb provider"

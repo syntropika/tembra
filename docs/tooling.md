@@ -181,6 +181,9 @@ JCO, the component parser and the instrumenter stay in tooling. Browser executio
 prepared bindings and core modules; each installation gets fresh memories, handles, grants and
 execution budgets. Prepared components require the browser's JavaScript Promise Integration
 support. Raw compiled artifacts without a registered adapter are refused.
+If an older adapter requests regeneration for a denied import, rebuild with `browser: true`
+using current Tembra tooling. The regenerated adapter records which callable imports the
+compiler retained.
 
 A Rust Orb written with `#[orb]` is already an artifact once `cargo tembra build` packaged it, with
 the roles its component declares: the hooks it declares and its services' lifetimes. Prepare those

@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createHost, directoryFilesystem } from "../dist/node.js";
 import { signature } from "../dist/runtime/adapters.js";
-import { Errors, TembraError } from "../dist/index.js";
+import { Errors, TembraError, skipParticipant } from "../dist/index.js";
 import { verifyWitState } from "./component-state-scenario.mjs";
 import { dependencies } from "./component-dependencies.mjs";
 
@@ -367,6 +367,239 @@ test(
       await host.close();
     }
   },
+);
+
+const denialPackage = "example:denial";
+const denialApi = `fixture::${denialPackage}/api@1.0.0`;
+
+/** Package a small compiled fixture with only the imports retained by its core module. */
+async function denialFixture(directory, interfaces, world, module, contributes) {
+  const { componentEmbed, componentNew, parse } =
+    await import("@bytecodealliance/jco-transpile/wasm-tools");
+  const wit = `package ${denialPackage}@1.0.0; ${interfaces} world fixture { ${world} }`;
+  await writeFile(path.join(directory, "fixture.wit"), wit);
+  const component = await componentNew(
+    await componentEmbed({ binary: await parse(module), witSource: wit }),
+  );
+  return new binding.NodeContract(directory, "fixture").componentArtifact(
+    component,
+    "fixture",
+    1,
+    contributes,
+  );
+}
+
+test(
+  "a denied retained hook anchor loads without a WIT error result on both hosts",
+  { timeout: 120000 },
+  (_test) =>
+    scratch(async (directory) => {
+      const audit = `${denialPackage}/audit@1.0.0`;
+      const bytes = await denialFixture(
+        directory,
+        "interface audit { apply: func(input: s32); } interface api { health: func() -> u32; }",
+        "import audit; export audit; export api;",
+        `(module
+        (import "${audit}" "apply" (func (param i32)))
+        (func (export "${audit}#apply") (param i32) unreachable)
+        (func (export "${denialPackage}/api@1.0.0#health") (result i32) i32.const 42))`,
+        { [audit]: 0 },
+      );
+      assert.deepEqual(binding.componentImportFunctions(bytes), [`${audit}#apply`]);
+      await _test.test("native Wasm", async () => {
+        const host = createHost();
+        try {
+          await host.install({ artifact: bytes, deniedImports: [audit] });
+          await assert.rejects(host.get(`fixture::${audit}`, "main"));
+          const api = await host.get(denialApi, "main");
+          assert.equal(await api.health(), 42);
+          api.release();
+        } finally {
+          await host.close();
+        }
+      });
+      await _test.test("browser adapter", async () => {
+        assert.deepEqual(
+          await inAdapter(directory, bytes, "component-denial-adapter.mjs", audit, "health"),
+          [{ answer: 42, contributionService: false }],
+        );
+      });
+    }),
+);
+
+test(
+  "legacy adapters explain how to regenerate when a stripped sibling blocks a denial",
+  { timeout: 120000 },
+  () =>
+    scratch(async (directory) => {
+      const dependency = `${denialPackage}/dependency@1.0.0`;
+      const bytes = await denialFixture(
+        directory,
+        "interface dependency { read: func() -> result<u32, string>; unused: func() -> u32; } interface api { read: func() -> result<u32, string>; }",
+        "import dependency; export api;",
+        `(module
+        (import "${dependency}" "read" (func $read (param i32)))
+        (memory (export "memory") 1)
+        (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32) i32.const 64)
+        (func (export "${denialPackage}/api@1.0.0#read") (result i32) i32.const 16 call $read i32.const 16))`,
+      );
+      assert.deepEqual(binding.componentImportFunctions(bytes), [`${dependency}#read`]);
+      const answer = { tag: "err", val: "forbidden/permission_required" };
+      const host = createHost();
+      try {
+        await host.install({ artifact: bytes, deniedImports: [dependency] });
+        const api = await host.get(denialApi, "main");
+        assert.deepEqual(await api.read(), answer);
+        api.release();
+      } finally {
+        await host.close();
+      }
+      const [current, legacy] = await inAdapter(
+        directory,
+        bytes,
+        "component-denial-adapter.mjs",
+        dependency,
+        "read",
+      );
+      assert.deepEqual(current, { answer });
+      assert.match(
+        legacy.message,
+        /regenerate the prepared browser adapter.*callable import metadata/i,
+      );
+    }),
+);
+
+test(
+  "a paused custom waterfall preserves its accumulated value after revocation",
+  { skip: missing("TEMBRA_WASM_ENGINE"), timeout: 60000 },
+  () =>
+    scratch(async (directory) => {
+      const guard = `${denialPackage}/guard@1.0.0`;
+      const service = "provider::driver";
+      await writeFile(
+        path.join(directory, "fixture.wit"),
+        `package ${denialPackage}@1.0.0;
+      interface guard { apply: func(input: s32) -> s32; }
+      world fixture { import guard; export guard; }`,
+      );
+      const contract = new binding.NodeContract(directory, "fixture");
+      const artifact = contract.sourceArtifact(
+        `globalThis.__tembraOrb = {
+      services: {}, contributes: { "${guard}": { handle(_env, _ctx, value) { return value + 100; } } },
+    };`,
+        "middle",
+        1,
+      );
+      const { ok, error } = JSON.parse(
+        contract.request(
+          JSON.stringify({
+            kind: "implementation",
+            name: "middle",
+            apiVersion: 1,
+            value: { services: {}, contributes: { [guard]: 0 } },
+            bindings: { [guard]: { kind: "orb", name: "provider", api_version: 1 } },
+          }),
+        ),
+      );
+      assert.ok(ok, error?.message);
+      const [contribution] = ok.hooks.contributions;
+      const entered = Promise.withResolvers();
+      const resume = Promise.withResolvers();
+      const observed = [];
+      const participant = (name, priority, handle) => ({
+        name,
+        apiVersion: 1,
+        requires: { provider: { apiVersion: 1, hooks: [guard] } },
+        contributes: { provider: { [guard]: { priority, handle } } },
+      });
+      const host = createHost();
+      try {
+        await host.install([
+          {
+            name: "provider",
+            apiVersion: 1,
+            hooks: {
+              [guard]: {
+                [signature]: contribution.signature,
+                async run(ctx, value, participants) {
+                  for (const apply of participants) {
+                    const result = await apply(ctx, value);
+                    if (result === skipParticipant) continue;
+                    value = result;
+                  }
+                  return value;
+                },
+              },
+            },
+            services: {
+              [service]: {
+                create: (self) => self.hook(guard),
+                methods: { run: (hook, ctx, input) => hook.run(ctx, input) },
+              },
+            },
+          },
+          participant("first", -10, async (_ctx, value) => {
+            entered.resolve();
+            await resume.promise;
+            return value + 4;
+          }),
+          { artifact, requires: { [guard]: { orb: "provider", apiVersion: 1 } } },
+          participant("last", 10, (_ctx, value) => {
+            observed.push(value);
+            return value * 2;
+          }),
+        ]);
+        const driver = await host.get(service, "main");
+        const running = driver.run(3);
+        running.catch(entered.reject);
+        await entered.promise;
+        try {
+          await host.replacePermissions({ artifact, deniedImports: [guard] });
+        } finally {
+          resume.resolve();
+        }
+        assert.equal(await running, 14);
+        assert.equal(await driver.run(3), 14);
+        assert.deepEqual(observed, [7, 7]);
+        driver.release();
+      } finally {
+        await host.close();
+      }
+    }),
+);
+
+test(
+  "an incompatible compiled denial fails installation in the Node and prepared browser hosts",
+  { skip: missing("TEMBRA_WASM_CONSUMER"), timeout: 120000 },
+  () =>
+    scratch(async (directory) => {
+      const bytes = await artifact("pipeline", "consumer", "pipeline", { component: consumer });
+      const denied = "example:pipeline/arithmetic@1.0.0";
+      const host = createHost();
+      const compatibleError = /arithmetic@1\.0\.0#double:.*compatible WIT result error/;
+      try {
+        await assert.rejects(
+          host.install({
+            artifact: bytes,
+            deniedImports: [denied],
+            requires: {
+              "example:pipeline/delayed@1.0.0": requires["example:pipeline/delayed@1.0.0"],
+            },
+          }),
+          compatibleError,
+        );
+      } finally {
+        await host.close();
+      }
+      const [refusal] = await inAdapter(
+        directory,
+        bytes,
+        "component-dependency-adapter.mjs",
+        "{}",
+        denied,
+      );
+      assert.match(refusal.message, compatibleError);
+    }),
 );
 
 test(

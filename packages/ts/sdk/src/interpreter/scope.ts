@@ -10,7 +10,7 @@ import { KernelOp } from "../bridge/protocol.ts";
 import { isDescriptor, refuse } from "../error.ts";
 import { Errors } from "../errors.ts";
 import type { ComponentState } from "./component/state.ts";
-import type { ExecutionScope } from "./types.ts";
+import { permissionRequired, type ExecutionScope } from "./types.ts";
 import {
   type AsyncHostRequest,
   type HostRequest,
@@ -49,6 +49,7 @@ export type ScopeRevision = Pick<
 > & {
   /** Checked component state roles, absent for source Orbs. */
   readonly states?: ReadonlyMap<string, ComponentState>;
+  readonly deniedImports?: ReadonlySet<string>;
   /**
    * Run a resource callback the guest numbered with the scope its `authority` issued. A source
    * revision needs only the scope; a prepared component also admits its dependency calls with
@@ -79,6 +80,7 @@ export class Scope {
     number,
     { reference: DynamicReference; binding: string; root?: number }
   >();
+  readonly #deniedReferences = new Set<number>();
   readonly resources = new Map<number, Resource<number>>();
   readonly hooks = new Map<
     number,
@@ -334,14 +336,21 @@ export class Scope {
         return id;
       }
       case "reference.declare": {
+        const declaration = this.factory(authority);
+        if (this.revision.deniedImports?.has(request.service)) {
+          const id = this.allocate();
+          this.#deniedReferences.add(id);
+          return id;
+        }
         const service = this.revision.imports.get(request.service);
         if (!service) throw new Error("Reference is not a selected WIT Orb import");
-        const reference = this.factory(authority).get(service, request.key);
+        const reference = declaration.get(service, request.key);
         const id = this.allocate();
         this.references.set(id, { reference, binding: request.service });
         return id;
       }
       case "reference.release": {
+        if (this.selected(request.scope).#deniedReferences.delete(request.id)) return null;
         const slot = this.reference(request, authority);
         slot.reference.release();
         if (this.revision.views.has(slot.binding))
@@ -418,6 +427,7 @@ export class Scope {
    */
   private reference(request: { scope?: number; id: number }, authority: Authority) {
     const selected = this.selected(request.scope);
+    if (selected.#deniedReferences.has(request.id)) refuse(permissionRequired);
     const slot = this.handle(selected.references, request.id, "reference");
     if (slot.root === undefined) return slot;
     const current = "context" in authority ? authority.context.root : undefined;
@@ -439,6 +449,7 @@ export class Scope {
     ended: AbortSignal,
   ): Promise<number> {
     const context = this.context(authority);
+    if (this.revision.deniedImports?.has(request.service)) refuse(permissionRequired);
     const binding = this.revision.imports.get(request.service);
     if (!binding) throw new Error("Reference is not a selected WIT Orb import");
     const session = this.declaration.session;

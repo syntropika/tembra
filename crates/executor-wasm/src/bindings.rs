@@ -30,7 +30,7 @@ pub(crate) enum Scope {
 }
 
 pub(crate) struct Import {
-    pub service: String,
+    pub service: Option<String>,
     pub methods: BTreeMap<String, BoundMethod>,
     /// The installed requirement's API version and methods, applied to runtime acquisition.
     pub requirement: Option<AcquisitionOptions>,
@@ -53,6 +53,8 @@ struct ReferenceHandle {
 /// Who owns the kernel claim behind a guest reference handle.
 #[derive(Clone)]
 enum Claim {
+    /// A declared denial proxy without a kernel reference.
+    Denied,
     /// Declared by a factory: the environment owns the claim for its whole lifetime.
     Declared(Rc<Reference>),
     /// Acquired by `Context.get`: the root's native claim list owns it and releases it when the

@@ -106,6 +106,7 @@ contract. The installer supplies the rest:
 
 - `requires` maps each WIT import to an installed orb and API version.
 - `grants` gives this orb access to registered providers. Providers alone grant nothing.
+- `deniedImports` lists exact WIT import keys whose capabilities the host explicitly denies.
 - `cli` supplies explicit arguments, environment, initial directory and standard byte input/output.
 
 ```ts
@@ -115,7 +116,13 @@ grants: {
 }
 ```
 
-Installation is refused when the orb imports a WASI interface without a matching grant.
+A callable import requires a matching grant, provider binding or explicit denial. An undeclared
+denial or a denial combined with a binding or grant for the same import fails installation.
+Use the same options on the Node, browser and React Native hosts. Apply changed grants and
+denials to one installed artifact with `host.replacePermissions({ artifact, ...options })`. See
+[denied imports](../crates/executor-wasm/README.md#denied-imports) for guest error behavior and
+[updates](updates.md#changing-import-permissions) for replacement and retirement behavior.
+
 Source and compiled native Orbs use standard WASI filesystem descriptors within granted
 preopens. Source bindings support binary reads, streamed writes and appends, metadata, directory
 streams and mutations. The `readBytes` and `readText` conveniences collect at most 16 MiB by

@@ -16,6 +16,11 @@ The engine selects a versioned participant plan and orders it by priority.
 The hook's `run` function decides how to compose those participants.
 Capabilities describe the hook's behavior; they do not replace call or state ownership checks.
 
+A captured participant can be retired while another participant is running. In that case the
+participant resolves to the SDK's `skipParticipant` symbol. Custom composers import the symbol
+from `@syntropika/tembra-sdk` and continue with their current input when they receive it. The SDK
+helpers handle the signal automatically. A participant can still return `undefined` as its own value.
+
 | SDK helper             | Behavior                                                          |
 | ---------------------- | ----------------------------------------------------------------- |
 | `series()`             | Await each participant with the same input.                       |

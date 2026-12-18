@@ -166,6 +166,7 @@ export function prepareDefinitions(
   const captured = definitions.map((definition) =>
     "artifact" in definition
       ? {
+          ...(definition.deniedImports ? { deniedImports: [...definition.deniedImports] } : {}),
           ...(definition.requires
             ? {
                 requires: Object.fromEntries(

@@ -119,7 +119,26 @@ pub struct Grants {
     pub system: BTreeSet<SystemCapability>,
 }
 
+/// Recognize the WASI interfaces that can be served without capability grants.
+pub(crate) fn deniable_wasi(name: &str) -> bool {
+    matches!(
+        name,
+        "wasi:filesystem/types@0.3.0" | "wasi:filesystem/preopens@0.3.0"
+    )
+}
+
 impl Grants {
+    /// Refuse a filesystem denial paired with any filesystem grant.
+    pub fn check_denied_wasi(&self, name: &str) -> Result<()> {
+        if deniable_wasi(name) && !self.filesystem.is_empty() {
+            return Err(Error::invalid(
+                "wit_binding",
+                format!("{name}: an import cannot be granted and denied"),
+            ));
+        }
+        Ok(())
+    }
+
     /// Require the grant for one standard WASI instance that a compiled component binary
     /// actually imports with at least one function. Checked against the binary, never against
     /// artifact metadata, so a forged type-only claim cannot unlock an ambient capability.

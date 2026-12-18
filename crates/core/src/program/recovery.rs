@@ -47,7 +47,22 @@ impl Host {
             None => return Ok(Some(Step::Wait { deadline: None })),
         }
         if program.scopes.is_empty() {
-            program.phase = Phase::Drop;
+            program.phase = if program.committed {
+                if effects.is_empty() {
+                    effects.extend(
+                        program
+                            .revoked_orbs
+                            .drain(..)
+                            .map(|orb| Effect::Retire { orb }),
+                    );
+                    Phase::Complete
+                } else {
+                    // Acknowledge the final scope drops before retiring their revision.
+                    Phase::Revoke
+                }
+            } else {
+                Phase::Drop
+            };
         }
         Ok(None)
     }

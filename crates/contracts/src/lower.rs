@@ -24,6 +24,8 @@ pub enum Binding {
     /// The import of a hook this Orb declares and also exports: calling it runs the hook's plan
     /// through the kernel. No provider, no grant, no requirement.
     Hook,
+    /// The host explicitly denies this declared import. It names no provider.
+    Denied,
 }
 
 /// A host capability to resolve against separately configured providers and grants.
@@ -39,6 +41,8 @@ pub struct HostImport {
 pub struct Plan {
     pub orb: Orb,
     pub host_imports: Vec<HostImport>,
+    /// Exact WASI interfaces served with empty grants.
+    pub denied_wasi: BTreeSet<String>,
     /// The incoming HTTP export ([`HTTP_HANDLER`]) this Orb serves through the host-local
     /// ingress adapter. It is deliberately absent from `orb.services`: it has no portable
     /// entrypoint and no Orb can bind to it.
@@ -295,6 +299,34 @@ impl PreparedContract {
         ))
     }
 
+    /// Admit denials for callable interfaces with a supported denial path.
+    pub(crate) fn check_denied_import(
+        &self,
+        binding: &str,
+        interface: &Interface,
+    ) -> Result<(), Error> {
+        if interface.contract.as_deref().is_some_and(|contract| {
+            contract.starts_with("wasi:") && !crate::permissions::deniable_wasi(contract)
+        }) {
+            return Err(Error(format!(
+                "{binding}: only wasi:filesystem imports support explicit WASI denials"
+            )));
+        }
+        if let Some(contract) = interface.contract.as_deref()
+            && interface.callable()
+            && !guest::reserved(contract)
+            && self.state_for_binding(binding).is_none()
+            && if contract.starts_with("wasi:") {
+                binding == contract && crate::permissions::deniable_wasi(contract)
+            } else {
+                interface.explicit
+            }
+        {
+            return Ok(());
+        }
+        Err(Error(format!("{binding}: unsupported denied import")))
+    }
+
     /// Derive kernel metadata after selecting installed Orb and host providers explicitly.
     pub fn plan(
         &self,
@@ -311,6 +343,7 @@ impl PreparedContract {
         orb.services = self.services(name)?;
         let mut requirements = BTreeMap::<String, Requirement>::new();
         let mut host_imports = Vec::new();
+        let mut denied_wasi = BTreeSet::new();
         let mut used = std::collections::BTreeSet::new();
         for (binding, interface) in self.provided_imports()? {
             let contract = interface.contract.clone().ok_or_else(|| {
@@ -333,6 +366,12 @@ impl PreparedContract {
                     return Err(Error(format!(
                         "{binding}: a reference view requires an Orb provider"
                     )));
+                }
+                Binding::Denied => {
+                    self.check_denied_import(binding, interface)?;
+                    if contract.starts_with("wasi:") {
+                        denied_wasi.insert(contract);
+                    }
                 }
                 Binding::Kernel => {
                     if !guest::serves(&contract) && self.state_for_binding(binding).is_none() {
@@ -454,6 +493,7 @@ impl PreparedContract {
         Ok(Plan {
             orb,
             host_imports,
+            denied_wasi,
             ingress: self.ingress().map(str::to_owned),
         })
     }

@@ -884,3 +884,46 @@ fn cancelled_queued_component_call_never_writes() {
         .unwrap_err();
     assert_eq!(error.code, tembra::Code::Cancelled);
 }
+
+#[test]
+#[ignore = "requires TEMBRA_WASM_PROBE"]
+fn denied_compiled_filesystem_has_no_preopens() {
+    let engine = Engine::new(Limits::default()).unwrap();
+    let component = std::fs::read(std::env::var_os("TEMBRA_WASM_PROBE").unwrap()).unwrap();
+    let contract = Contract::from_dir(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/wit/probe"),
+        Some("probe-provider"),
+    )
+    .unwrap();
+    let artifact = contract
+        .component_artifact(&component, "denied", 1, &Default::default())
+        .unwrap();
+    let mut install = Install::default()
+        .deny_import("wasi:filesystem/types@0.3.0")
+        .deny_import("wasi:filesystem/preopens@0.3.0");
+    install
+        .grants
+        .system
+        .insert(tembra_executor_wasm::SystemCapability::Clocks);
+    let mut pool = LocalPool::new();
+    let host = Host::new(pool.spawner());
+    host.install(vec![engine.load(&artifact, install).unwrap()])
+        .unwrap();
+    let probe = reference(&mut pool, &host, "denied");
+    pool.run_until(host.root("alice", move |context| {
+        async move {
+            let refused = probe
+                .call::<_, Value>(&context, "open", json!(["/data/input.txt"]))
+                .await?;
+            assert_eq!(tag(&refused), "err");
+            assert_eq!(
+                probe.call::<_, Value>(&context, "spin", json!([3])).await?,
+                json!(checksum(3))
+            );
+            Ok(())
+        }
+        .boxed_local()
+    }))
+    .unwrap();
+    pool.run_until(host.close()).unwrap();
+}

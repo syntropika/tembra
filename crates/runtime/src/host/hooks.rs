@@ -1,7 +1,7 @@
 //! Hook adapters retain callbacks; kernel plans select identities and retain physical owners.
 use super::*;
 use crate::hooks::{Contribution, Decode, Signature};
-use std::any::TypeId;
+use std::{any::TypeId, ops::ControlFlow};
 
 type Dispatcher =
     Rc<dyn Fn(core::Id, Context, Value) -> LocalBoxFuture<'static, Result<Option<Value>>>>;
@@ -145,12 +145,19 @@ impl Host {
         context: &Context,
         input: A,
         decode: &Decode<R>,
-    ) -> Result<R> {
+    ) -> Result<ControlFlow<A, R>> {
         context.check()?;
+        if self.kernel().contribution_revoked(operation) {
+            return Ok(ControlFlow::Break(input));
+        }
         let contribution = self.0.hooks.contributions.borrow().get(&operation).cloned();
         if let Some((orb, contribution)) = contribution {
-            self.ready_orb(orb).await?;
+            let ready = self.ready_orb(orb).await;
             context.check()?;
+            if self.kernel().contribution_revoked(operation) {
+                return Ok(ControlFlow::Break(input));
+            }
+            ready?;
             let local = contribution.signature.native == Some(TypeId::of::<(A, R)>());
             if !local && contribution.signature.wit.is_none() {
                 return Err(type_error());
@@ -173,10 +180,11 @@ impl Host {
                 let output = handle(entered, Box::new(input)).await?;
                 output
                     .downcast::<R>()
-                    .map(|value| *value)
+                    .map(|value| ControlFlow::Continue(*value))
                     .map_err(|_| type_error())
             } else {
                 decode((contribution.portable)(entered, crate::hooks::to_value(input)?).await?)
+                    .map(ControlFlow::Continue)
             }
         } else {
             let dispatch = self.0.hooks.dispatcher.borrow().clone().ok_or_else(|| {
@@ -187,6 +195,7 @@ impl Host {
                 )
             })?;
             decode(dispatch(operation, context.clone(), crate::hooks::to_value(input)?).await?)
+                .map(ControlFlow::Continue)
         }
     }
 

@@ -8,4 +8,5 @@ exports.NodeContract = binding.NodeContract;
 exports.NodeInterpreter = binding.NodeInterpreter;
 exports.NodeInterpreterPort = binding.NodeInterpreterPort;
 exports.instrumentCore = binding.instrumentCore;
+exports.componentImportFunctions = binding.componentImportFunctions;
 exports.componentImports = binding.componentImports;

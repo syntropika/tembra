@@ -92,6 +92,7 @@ struct Inner {
     scope_activations: RefCell<BTreeMap<core::Id, Shared<LocalBoxFuture<'static, Result<()>>>>>,
     orb_scopes: RefCell<BTreeMap<core::Id, core::Id>>,
     orb_factories: RefCell<BTreeMap<core::Id, crate::orb::Factory>>,
+    orb_retirements: RefCell<BTreeMap<core::Id, crate::orb::OrbRetirement>>,
     pending_orbs: RefCell<BTreeMap<core::Id, core::InstalledOrb>>,
     orb_declaring: RefCell<BTreeSet<core::Id>>,
     orb_values: RefCell<BTreeMap<core::Id, Data>>,
@@ -163,6 +164,7 @@ impl Host {
             scope_activations: RefCell::new(BTreeMap::new()),
             orb_scopes: RefCell::new(BTreeMap::new()),
             orb_factories: RefCell::new(BTreeMap::new()),
+            orb_retirements: RefCell::new(BTreeMap::new()),
             pending_orbs: RefCell::new(BTreeMap::new()),
             orb_declaring: RefCell::new(BTreeSet::new()),
             orb_values: RefCell::new(BTreeMap::new()),
@@ -250,6 +252,12 @@ impl Host {
                 .orb_factories
                 .borrow_mut()
                 .insert(info.id, orb.factory);
+            if let Some(retirement) = orb.retirement {
+                self.0
+                    .orb_retirements
+                    .borrow_mut()
+                    .insert(info.id, retirement);
+            }
             self.install_hooks(info.id, orb.hooks, orb.contributions)?;
             self.0.orbs.borrow_mut().insert(info.id, orb.services);
         }
@@ -319,6 +327,7 @@ impl Host {
         self.0.orb_values.borrow_mut().clear();
         self.0.orb_errors.borrow_mut().clear();
         self.0.orb_factories.borrow_mut().clear();
+        self.0.orb_retirements.borrow_mut().clear();
         self.0.pending_orbs.borrow_mut().clear();
         self.0.prepared_programs.borrow_mut().clear();
         self.0.orb_scopes.borrow_mut().clear();

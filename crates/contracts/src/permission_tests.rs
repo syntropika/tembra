@@ -10,6 +10,32 @@ fn import(contract: &str, provider: &str) -> HostImport {
 }
 
 #[test]
+#[cfg(feature = "authoring")]
+fn explicit_network_and_http_denials_are_refused_including_ingress_types() {
+    for (name, export) in [
+        ("wasi:sockets/types@0.3.0", ""),
+        ("wasi:sockets/ip-name-lookup@0.3.0", ""),
+        ("wasi:http/types@0.3.0", ""),
+        ("wasi:http/client@0.3.0", ""),
+        ("wasi:http/types@0.3.0", "export wasi:http/handler@0.3.0;"),
+    ] {
+        let wit = format!("package example:permissions; world app {{ import {name}; {export} }}");
+        let contract = Contract::from_source("permissions.wit", &wit, Some("app")).unwrap();
+        let error = contract
+            .prepared()
+            .providers_with_denials(
+                &Default::default(),
+                &Grants::default(),
+                &[name.into()].into(),
+            )
+            .unwrap_err();
+        assert_eq!(error.reason, "wit_binding");
+        assert!(error.message.contains("only wasi:filesystem"), "{error}");
+        assert!(error.message.contains(name), "{error}");
+    }
+}
+
+#[test]
 fn declared_imports_never_supply_their_own_authority() {
     for (contract, provider) in [
         ("wasi:filesystem/types@0.3.0", "files"),

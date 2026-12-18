@@ -233,6 +233,10 @@ commands! {
         let orbs = i.orbs.into_iter().map(OrbDeclaration::into_core).collect();
         k.host.prepare(orbs, i.remove.unwrap_or_default()).map(Reload::from)
     };
+    /// Prepare a replacement for the same isolated Orb with updated permissions.
+    PreparePermissions = "prepare-permissions" { orb: OrbDeclaration } -> Reload => |k, i| {
+        k.host.prepare_permissions(i.orb.into_core()).map(Reload::from)
+    };
     /// Gate candidate objects of a prepared ticket.
     Gate = "gate" { ticket: Handle, objects: Vec<Handle> } -> bool => |k, i| {
         k.host.gate(i.ticket.0, &ids(Some(i.objects)))
@@ -579,6 +583,10 @@ commands! {
     /// Read the admitted contribution plan of a hook.
     HookPlan = "hook-plan" { root: Handle, target: String, hook: String } -> Vec<Ident> => |k, i| {
         Ok(idents(k.host.hook_plan(i.root.0, &i.target, &i.hook)?.iter().copied()))
+    };
+    /// Recheck a captured hook participant against permission replacement.
+    ContributionRevoked = "contribution-revoked" { operation: Handle } -> bool => |k, i| {
+        Ok(k.host.contribution_revoked(i.operation.0))
     };
     /// Connect a scope listener to a source.
     Listen = "listen" {

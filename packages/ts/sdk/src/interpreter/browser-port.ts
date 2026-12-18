@@ -1,4 +1,4 @@
-import { failure } from "../error.ts";
+import { failure, isDescriptor } from "../error.ts";
 import { atDeadline, interruption } from "../runtime/deadlines.ts";
 import { reply } from "./codec.ts";
 import type { Completion, Guest, Outcome } from "./core.ts";
@@ -7,7 +7,12 @@ import { decodeAsyncHostRequest, decodeHostRequest, type HostRequest } from "./h
 import { combinedSignal } from "../runtime/signals.ts";
 import type { StandardHost } from "./standard-host.ts";
 import { DROP } from "./standard-codec.ts";
-import type { ExecutionScope, IngressDispatch, InterpreterPort } from "./types.ts";
+import {
+  permissionRequired,
+  type ExecutionScope,
+  type IngressDispatch,
+  type InterpreterPort,
+} from "./types.ts";
 import type { IngressExchange } from "./http-ingress.ts";
 
 /** The guest's question about the refusal of the synchronous call that just failed. */
@@ -357,7 +362,11 @@ export class BrowserPort implements InterpreterPort {
               value:
                 typeof packet !== "string" && error instanceof Error
                   ? error.message
-                  : String(error),
+                  : isDescriptor(error) &&
+                      error.code === permissionRequired.code &&
+                      error.reason === permissionRequired.reason
+                    ? `${error.code}/${error.reason}: ${error.message}`
+                    : String(error),
             }))
             .then((response) => {
               ready.push(response);

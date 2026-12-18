@@ -47,7 +47,7 @@ fn requires() -> Install {
 ///
 /// Managed state belongs to one service object, so the Orb root keeps its observations in a
 /// root-owned resource; the reporter service reads that resource through `Declaration.orb`.
-fn source_extension(engine: &Engine) -> Orb {
+fn source_extension(engine: &Engine, install: Install) -> Orb {
     let source = format!(
         r#"globalThis.__tembraOrb={{name:"extension",apiVersion:1,
         create(self){{return {{counts:self.resource("counts",{{open(){{return {{audit:0,choices:0}};}}}})}};}},
@@ -65,7 +65,7 @@ fn source_extension(engine: &Engine) -> Orb {
             &contract("extension")
                 .source_artifact(&source, "extension", 1)
                 .unwrap(),
-            requires(),
+            install,
         )
         .unwrap()
 }
@@ -203,7 +203,7 @@ fn run(engine: Engine, component: &[u8], native: bool) {
     };
     host.install(vec![
         provider,
-        source_extension(&engine),
+        source_extension(&engine, requires()),
         compiled_contributor(&engine, component),
         native_participant(&calls),
     ])
@@ -294,4 +294,148 @@ fn compiled_source_and_native_participants_compose_series_bail_and_waterfall_hoo
             );
         }
     }
+}
+
+#[cfg(feature = "embedded-interpreter")]
+#[test]
+fn denied_contributions_never_enter_hooks_or_service_tables() {
+    let engine = Engine::new(Limits::default())
+        .unwrap()
+        .embedded_interpreter()
+        .unwrap();
+    let denied = [GUARD, AUDIT, CHOICE]
+        .into_iter()
+        .fold(Install::default(), Install::deny_import);
+    let extension = source_extension(&engine, denied);
+    assert!(extension.declaration().requires.is_empty());
+    assert_eq!(
+        extension
+            .declaration()
+            .services
+            .iter()
+            .map(|service| service.name.as_str())
+            .collect::<Vec<_>>(),
+        [SOURCE_REPORTER],
+    );
+    let mut pool = LocalPool::new();
+    let host = Host::new(pool.spawner());
+    host.install(vec![extension, native_provider()]).unwrap();
+    let runner = Rc::new(host.get(RUNNER, vec!["main".into()], "alice").unwrap());
+    let extension = Rc::new(
+        host.get(SOURCE_REPORTER, vec!["main".into()], "alice")
+            .unwrap(),
+    );
+    pool.run_until(host.root("alice", move |context| {
+        async move {
+            runner
+                .call_portable::<_, Value>(&context, "audit", json!([7]))
+                .await?;
+            assert_eq!(
+                extension
+                    .call::<_, Value>(&context, "read", json!([]))
+                    .await?,
+                json!({"audit":0,"choices":0}),
+            );
+            Ok(())
+        }
+        .boxed_local()
+    }))
+    .unwrap();
+    pool.run_until(host.close()).unwrap();
+}
+
+#[cfg(feature = "embedded-interpreter")]
+#[test]
+fn an_active_hook_skips_a_revoked_contributor_and_continues() {
+    use futures::{channel::oneshot, task::LocalSpawnExt};
+    let engine = Engine::new(Limits::default())
+        .unwrap()
+        .embedded_interpreter()
+        .unwrap();
+    let mut pool = LocalPool::new();
+    let host = Host::new(pool.spawner());
+    let (entered, waiting) = oneshot::channel();
+    let (release, paused) = oneshot::channel();
+    let barrier = RefCell::new(Some((entered, paused)));
+    let requirement = Requirement {
+        signatures: Default::default(),
+        hook_signatures: Default::default(),
+        orb: "tools".into(),
+        api_version: 1,
+        methods: Default::default(),
+        hooks: [GUARD.into()].into(),
+    };
+    let guard = hooks().guard;
+    let first = Orb::new("first", 1)
+        .requires(requirement.clone())
+        .contribute("tools", &guard, -10, move |_, input| {
+            let (entered, paused) = barrier.borrow_mut().take().unwrap();
+            async move {
+                entered.send(()).unwrap();
+                paused.await.unwrap();
+                Ok(Admission {
+                    value: input.value + 3,
+                    blocked: false,
+                })
+            }
+        });
+    let last = Orb::new("last", 1).requires(requirement).contribute(
+        "tools",
+        &guard,
+        10,
+        |_, input| async move {
+            Ok(Admission {
+                value: input.value * 2,
+                blocked: false,
+            })
+        },
+    );
+    host.install(vec![
+        native_provider(),
+        first,
+        source_extension(&engine, requires()),
+        last,
+    ])
+    .unwrap();
+    let runner = host.get(RUNNER, vec!["main".into()], "alice").unwrap();
+    pool.run_until(runner.ready()).unwrap();
+    let running_host = host.clone();
+    let result = pool
+        .spawner()
+        .spawn_local_with_handle(async move {
+            running_host
+                .root("alice", move |context| {
+                    async move {
+                        runner
+                            .call::<_, Admission>(
+                                &context,
+                                "run",
+                                (Admission {
+                                    value: 4,
+                                    blocked: false,
+                                },),
+                            )
+                            .await
+                    }
+                    .boxed_local()
+                })
+                .await
+        })
+        .unwrap();
+    pool.run_until(waiting).unwrap();
+    let denied = Install::default()
+        .deny_import(GUARD)
+        .deny_import(AUDIT)
+        .deny_import(CHOICE);
+    pool.run_until(host.replace_permissions(source_extension(&engine, denied), 5_000))
+        .unwrap();
+    release.send(()).unwrap();
+    assert_eq!(
+        pool.run_until(result).unwrap(),
+        Admission {
+            value: 14,
+            blocked: false
+        }
+    );
+    pool.run_until(host.close()).unwrap();
 }

@@ -28,8 +28,9 @@ export class Replacements {
     definitions: readonly OrbInput[],
     options: ReloadOptions = {},
     remove: readonly string[] = [],
+    permissions = false,
   ): Promise<ReloadReport> {
-    return (await this.prepare(definitions, options, remove)).commit();
+    return (await this.prepare(definitions, options, remove, permissions)).commit();
   }
 
   /** Reject overlapping replacement attempts before capturing callbacks. */
@@ -37,10 +38,11 @@ export class Replacements {
     definitions: readonly OrbInput[],
     options: ReloadOptions = {},
     remove: readonly string[] = [],
+    permissions = false,
   ): Promise<PreparedReload> {
     if (this.session.closing) return Promise.reject(new TembraError(Errors.Closed.Host));
     if (this.#pending) return Promise.reject(new TembraError(Errors.Conflict.ReloadRunning));
-    const pending = this.capture(definitions, options, remove);
+    const pending = this.capture(definitions, options, remove, permissions);
     this.#pending = pending;
     pending.catch(() => {
       if (this.#pending === pending) this.#pending = undefined;
@@ -74,6 +76,7 @@ export class Replacements {
     definitions: readonly OrbInput[],
     options: ReloadOptions,
     remove: readonly string[],
+    permissions: boolean,
   ): Promise<PreparedReload> {
     const session = this.session;
     const candidates = prepareDefinitions(
@@ -86,10 +89,9 @@ export class Replacements {
     try {
       if (session.closing) throw new TembraError(Errors.Closed.Host);
       declarations = session.orbs.declarations(materialized);
-      reload = session.kernel.command(KernelOp.Prepare, {
-        orbs: declarations.metadata,
-        remove,
-      });
+      reload = permissions
+        ? session.kernel.command(KernelOp.PreparePermissions, { orb: declarations.metadata[0]! })
+        : session.kernel.command(KernelOp.Prepare, { orbs: declarations.metadata, remove });
     } catch (error) {
       return discardDefinitions(materialized, error);
     }

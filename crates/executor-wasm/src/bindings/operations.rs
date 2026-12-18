@@ -235,12 +235,16 @@ impl Environment {
                     .imports
                     .get(&service)
                     .ok_or_else(|| failure("reference is not a selected WIT Orb import"))?;
-                let reference = Self::declaration(scope)?.get(&binding.service, key)?;
+                let declaration = Self::declaration(scope)?;
+                let claim = match &binding.service {
+                    Some(service) => Claim::Declared(declaration.get(service, key)?),
+                    None => Claim::Denied,
+                };
                 let id = self.handles.allocate()?;
                 self.handles.references.borrow_mut().insert(
                     id,
                     ReferenceHandle {
-                        claim: Claim::Declared(reference),
+                        claim,
                         import: binding.clone(),
                     },
                 );
@@ -532,13 +536,17 @@ impl Environment {
             .get(service)
             .cloned()
             .ok_or_else(|| failure("reference is not a selected WIT Orb import"))?;
+        let service = import
+            .service
+            .as_ref()
+            .ok_or_else(tembra_contracts::permission_required)?;
         let requirement = import
             .requirement
             .clone()
             .ok_or_else(|| failure("import has no installed Orb requirement"))?;
         let signal = context.signal();
         signal.check()?;
-        let reference = context.get_wait(&import.service, key, requirement).await?;
+        let reference = context.get_wait(service, key, requirement).await?;
         // Dropping an async import also drops this future while readiness is pending. The
         // root still owns the native claim, so dropping an Rc alone would leave it live.
         let mut pending = PendingAcquisition(Some(reference.clone()));
@@ -606,6 +614,7 @@ impl Environment {
             .cloned()
             .ok_or_else(|| failure("unknown reference handle"))?;
         let (reference, root, table) = match handle.claim {
+            Claim::Denied => return Err(tembra_contracts::permission_required()),
             Claim::Declared(reference) => {
                 if handle.import.reference.is_some() {
                     return Err(failure("a reference view requires a root-owned claim"));

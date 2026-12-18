@@ -35,6 +35,8 @@ pub(crate) struct Inner {
     pub now: u64,
     pub idle: BTreeMap<u64, BTreeSet<Id>>,
     pub orb_min: BTreeMap<Id, Version>,
+    /// Revisions whose callback retirement belongs to a revocation program.
+    pub revoked_orbs: BTreeSet<Id>,
     pub scopes: BTreeMap<Id, crate::Scope>,
     pub programs: BTreeMap<Id, crate::program::Program>,
     pub ready_programs: BTreeSet<Id>,
@@ -88,5 +90,7 @@ pub(crate) struct Pending {
     pub(super) services: BTreeMap<String, (Id, Service, Version)>,
     pub(super) owners: BTreeSet<Id>,
     pub(super) gated: BTreeSet<Id>,
-    pub(super) gated_orbs: BTreeMap<Id, BTreeSet<Id>>,
+    pub(crate) gated_orbs: BTreeMap<Id, BTreeSet<Id>>,
+    pub(crate) permission_owner: Option<Id>,
+    pub(crate) permission_program: Option<Id>,
 }

@@ -380,6 +380,7 @@ export function createMobileHost(
           name: identity.name,
           apiVersion: identity.apiVersion,
           requires: definition.requires ?? {},
+          deniedImports: definition.deniedImports ?? [],
           grants: definition.grants ?? {},
           filesystem: Object.keys(isolated.providers?.filesystem ?? {}),
           network: isolated.providers?.network ?? [],

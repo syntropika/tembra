@@ -26,6 +26,7 @@ export const KernelOp = Object.freeze({
   ProgramForget: "program-forget",
   Features: "features",
   Prepare: "prepare",
+  PreparePermissions: "prepare-permissions",
   Gate: "gate",
   GateOrbs: "gate-orbs",
   Commit: "commit",
@@ -88,6 +89,7 @@ export const KernelOp = Object.freeze({
   ContributionOrdinal: "contribution-ordinal",
   Contribute: "contribute",
   HookPlan: "hook-plan",
+  ContributionRevoked: "contribution-revoked",
   Listen: "listen",
   Subscribe: "subscribe",
   Enqueue: "enqueue",
@@ -145,6 +147,7 @@ export const EffectType = Object.freeze({
   Adopt: "adopt",
   Start: "start",
   Drop: "drop",
+  Retire: "retire",
 } as const);
 export type EffectType = ValueOf<typeof EffectType>;
 
@@ -357,6 +360,11 @@ export interface EffectDrop {
   scope: number;
 }
 
+export interface EffectRetire {
+  type: "retire";
+  orb: number;
+}
+
 export type Effect =
   | EffectStop
   | EffectOpen
@@ -368,7 +376,8 @@ export type Effect =
   | EffectMigrate
   | EffectAdopt
   | EffectStart
-  | EffectDrop;
+  | EffectDrop
+  | EffectRetire;
 
 export interface ActionExecute {
   type: "execute";
@@ -671,6 +680,11 @@ export interface ProgramForgetInput {
 export interface PrepareInput {
   orbs: readonly OrbDeclaration[];
   remove?: readonly string[] | null | undefined;
+}
+
+/** Prepare a replacement for the same isolated Orb with updated permissions. */
+export interface PreparePermissionsInput {
+  orb: OrbDeclaration;
 }
 
 /** Gate candidate objects of a prepared ticket. */
@@ -990,6 +1004,11 @@ export interface HookPlanInput {
   hook: string;
 }
 
+/** Recheck a captured hook participant against permission replacement. */
+export interface ContributionRevokedInput {
+  operation: number;
+}
+
 /** Connect a scope listener to a source. */
 export interface ListenInput {
   scope: number;
@@ -1058,6 +1077,7 @@ export interface KernelCommands {
   "program-forget": { input: ProgramForgetInput; output: null };
   features: { input: EmptyInput; output: Features };
   prepare: { input: PrepareInput; output: Reload };
+  "prepare-permissions": { input: PreparePermissionsInput; output: Reload };
   gate: { input: GateInput; output: boolean };
   "gate-orbs": { input: GateOrbsInput; output: boolean };
   commit: { input: CommitInput; output: number };
@@ -1120,6 +1140,7 @@ export interface KernelCommands {
   "contribution-ordinal": { input: EmptyInput; output: number };
   contribute: { input: ContributeInput; output: null };
   "hook-plan": { input: HookPlanInput; output: number[] };
+  "contribution-revoked": { input: ContributionRevokedInput; output: boolean };
   listen: { input: ListenInput; output: number };
   subscribe: { input: SubscribeInput; output: number };
   enqueue: { input: EnqueueInput; output: null };

@@ -82,6 +82,7 @@ export class NodeExecution {
       name: identity.name,
       apiVersion: identity.apiVersion,
       requires: options.requires ?? {},
+      deniedImports: options.deniedImports ?? [],
       grants: options.grants ?? {},
       filesystem: Object.keys(this.options.providers?.filesystem ?? {}),
       network: this.options.providers?.network ?? [],

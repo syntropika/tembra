@@ -63,12 +63,15 @@ impl Host {
     ) -> Result<Id> {
         let mut inner = self.inner.borrow_mut();
         inner.open()?;
-        let reload = &inner
+        let pending = inner
             .pending
             .as_ref()
             .filter(|pending| pending.reload.id == ticket)
-            .ok_or_else(|| conflict(Reason::ReloadTicket))?
-            .reload;
+            .ok_or_else(|| conflict(Reason::ReloadTicket))?;
+        if pending.permission_program.is_some() {
+            return Err(conflict(Reason::ReloadRunning));
+        }
+        let reload = &pending.reload;
         if deadline_ms == 0 {
             return Err(Error::invalid(
                 Reason::Deadline,
@@ -80,6 +83,7 @@ impl Host {
             Phase::Stop,
         );
         program.ticket = Some(ticket);
+        program.permission_owner = pending.permission_owner;
         program.deadline = Some(inner.now.saturating_add(deadline_ms));
         for pair in &replacements {
             let previous = pair
@@ -113,6 +117,12 @@ impl Host {
                         return Err(conflict(Reason::StateVersion));
                     }
                     if version > snapshot.version {
+                        if program.permission_owner.is_some() {
+                            return Err(Error::invalid(
+                                Reason::StateVersion,
+                                "permission replacement cannot migrate object state",
+                            ));
+                        }
                         if snapshot.version != 0 && !next.migrate {
                             return Err(Error::invalid(
                                 Reason::MigrationRequired,
@@ -193,6 +203,13 @@ impl Host {
             .collect();
         program.replacements = replacements;
         let id = inner.id()?;
+        if program.permission_owner.is_some() {
+            inner
+                .pending
+                .as_mut()
+                .expect("checked ticket")
+                .permission_program = Some(id);
+        }
         for pair in &program.replacements {
             for scope in [pair.previous, pair.next].into_iter().flatten() {
                 inner.scope_programs.insert(scope, id);
@@ -236,7 +253,7 @@ impl Host {
                 }
             }
         }
-        self.commit(ticket, migrations)?;
+        self.commit_replacement(ticket, migrations, Some(id))?;
         let mut inner = self.inner.borrow_mut();
         let program = inner.programs.get_mut(&id).expect("checked program");
         let deadline = program.deadline.take();
@@ -257,7 +274,7 @@ impl Host {
             .ok_or_else(|| gone(Reason::Program))?;
         if matches!(
             program.phase,
-            Phase::Adopt | Phase::Start | Phase::Drop | Phase::Complete
+            Phase::Adopt | Phase::Start | Phase::Revoke | Phase::Drop | Phase::Complete
         ) {
             return Err(conflict(Reason::AlreadyCommitted));
         }

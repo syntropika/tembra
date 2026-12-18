@@ -1,3 +1,4 @@
+import { skipParticipant } from "../authoring/hooks.ts";
 import {
   captureEnvironment,
   admitFactory,
@@ -235,9 +236,7 @@ export class Orbs {
       target: environment.orb.info.name,
       hook: name,
     });
-    const participants: Participant[] = plan.map((operation) => async (ctx, input, next) => {
-      return this.runContribution(operation, ctx, input, next);
-    });
+    const participants = this.participants(plan);
     return definition.run(context, input, participants);
   }
 
@@ -272,10 +271,7 @@ export class Orbs {
               admitted.invocation.root,
               admitted.invocation,
             );
-            const participants: Participant[] = admitted.plan.map(
-              (operation) => async (ctx, input, next) =>
-                this.runContribution(operation, ctx, input, next),
-            );
+            const participants = this.participants(admitted.plan);
             await definition.run(context, input, participants);
           } finally {
             this.session.lifecycle.finishCall(admitted.invocation.id);
@@ -285,6 +281,17 @@ export class Orbs {
         admitted.invocation.root,
       ),
     );
+  }
+
+  /** Signal to the composer when a captured participant is retired before dispatch. */
+  private participants(plan: readonly number[]): Participant[] {
+    return plan.map((operation) => async (ctx, input, next) => {
+      if (this.session.kernel.command(KernelOp.ContributionRevoked, { operation })) {
+        checkedContext(ctx, this.session);
+        return skipParticipant;
+      }
+      return this.runContribution(operation, ctx, input, next);
+    });
   }
 
   /** Execute a participant from either adapter under its own managed orb invocation. */
@@ -317,18 +324,21 @@ export class Orbs {
     const scopes = this.session.kernel.command(KernelOp.ScopesForOrb, { orb: id });
     const cleanup = this.session.programs.cleanupScopes(scopes);
     this.session.track(
-      cleanup.finally(async () => {
-        try {
-          const record = this.records.get(id);
-          if (record) await disposeDefinitions([record.definition]);
-        } finally {
-          for (const [operation, contribution] of this.operations)
-            if (contribution.orb.info.id === id) this.operations.delete(operation);
-          this.records.delete(id);
-          this.#ready.delete(id);
-        }
-      }),
+      cleanup.finally(() => this.dispose(id)),
       true,
     );
+  }
+
+  /** Physically close an Orb whose scopes have already been released. */
+  async dispose(id: number): Promise<void> {
+    try {
+      const record = this.records.get(id);
+      if (record) await disposeDefinitions([record.definition]);
+    } finally {
+      for (const [operation, contribution] of this.operations)
+        if (contribution.orb.info.id === id) this.operations.delete(operation);
+      this.records.delete(id);
+      this.#ready.delete(id);
+    }
   }
 }

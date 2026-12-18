@@ -68,6 +68,35 @@ test(
 );
 
 test(
+  "Node: reloading a source Orb denies its import and keeps its other methods",
+  { skip: missing("TEMBRA_WASM_FIXTURES"), timeout: 60000 },
+  async () => {
+    const load = async (name) =>
+      new Uint8Array(await readFile(path.join(fixtures, `${name}.wasm`)));
+    const arithmetic = "example:integrated/arithmetic@1.0.0";
+    const artifact = await load("calculator");
+    const host = createHost();
+    try {
+      await host.install([
+        { artifact: await load("arithmetic-source") },
+        { artifact, requires: { [arithmetic]: { orb: "arithmetic", apiVersion: 1 } } },
+      ]);
+      const calculator = await host.get("calculator::example:integrated/calculation@1.0.0", "main");
+      assert.equal(await calculator.sum({ values: [2, 3] }), 10);
+      await host.replacePermissions({ artifact, deniedImports: [arithmetic] });
+      await assert.rejects(calculator.sum({ values: [2, 3] }), {
+        code: "forbidden",
+        reason: "permission_required",
+      });
+      assert.equal(await calculator.recover(), 42);
+      calculator.release();
+    } finally {
+      await host.close();
+    }
+  },
+);
+
+test(
   "Node: compiled Orbs select keyed objects through reference views",
   { skip: missing("TEMBRA_WASM_FIXTURES") },
   async () => {
@@ -154,6 +183,52 @@ test(
       assert.equal(await runner.choose(2), 84);
       assert.deepEqual(await source.read(), { audit: 12, choices: 2 });
       assert.deepEqual(await compiled.read(), { audit: 12, choices: 3 });
+      const entered = Promise.withResolvers();
+      const resume = Promise.withResolvers();
+      const audit = "example:hooks/audit@1.0.0";
+      const effect = { tools: { apiVersion: 1, hooks: [audit] } };
+      const last = [];
+      await host.install([
+        {
+          name: "paused",
+          apiVersion: 1,
+          requires: effect,
+          contributes: {
+            tools: {
+              [audit]: {
+                priority: -10,
+                async handle() {
+                  entered.resolve();
+                  await resume.promise;
+                },
+              },
+            },
+          },
+        },
+        {
+          name: "last",
+          apiVersion: 1,
+          requires: effect,
+          contributes: {
+            tools: { [audit]: { priority: 10, handle: (_ctx, input) => last.push(input) } },
+          },
+        },
+      ]);
+      const running = runner.audit(9);
+      running.catch(entered.reject);
+      await entered.promise;
+      try {
+        await host.replacePermissions({
+          artifact: await bytes("hook-extension"),
+          requires: Object.fromEntries(Object.entries(requires).filter(([hook]) => hook !== audit)),
+          deniedImports: [audit],
+        });
+      } finally {
+        resume.resolve();
+      }
+      assert.equal(await running, null);
+      assert.deepEqual(last, [9]);
+      assert.deepEqual(await source.read(), { audit: 0, choices: 0 });
       for (const reference of [runner, source, compiled]) reference.release();
     } finally {
       await host.close();

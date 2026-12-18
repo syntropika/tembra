@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import { signature } from "#tembra-adapters";
 import { dependencies, requires } from "./component-dependencies.mjs";
 
-const [adapter, artifact, signatures] = process.argv.slice(2);
+const [adapter, artifact, signatures, denied] = process.argv.slice(2);
 // The adapter's cores and the contract engine are fetched by module URL, as a browser fetches them.
 const fetched = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
@@ -19,20 +19,34 @@ const { createHost } = await import("@syntropika/tembra-sdk/browser");
 const component = (await import(pathToFileURL(adapter).href)).default;
 const host = await createHost({ isolated: { components: [component] } });
 try {
-  await host.install([
-    ...dependencies(JSON.parse(signatures), signature),
-    { artifact: new Uint8Array(await readFile(artifact)), requires },
-  ]);
-  const reference = await host.get("pipeline::example:pipeline/pipeline@1.0.0", "main");
-  for (let call = 0; call < 2; call += 1) {
+  const bytes = new Uint8Array(await readFile(artifact));
+  if (denied) {
     try {
-      await reference.quadruple(1);
+      await host.install({
+        artifact: bytes,
+        deniedImports: [denied],
+        requires: Object.fromEntries(Object.entries(requires).filter(([name]) => name !== denied)),
+      });
       console.log(JSON.stringify({ ok: true }));
-    } catch ({ code, reason, message }) {
-      console.log(JSON.stringify({ code, reason, message }));
+    } catch ({ message }) {
+      console.log(JSON.stringify({ message }));
     }
+  } else {
+    await host.install([
+      ...dependencies(JSON.parse(signatures), signature),
+      { artifact: bytes, requires },
+    ]);
+    const reference = await host.get("pipeline::example:pipeline/pipeline@1.0.0", "main");
+    for (let call = 0; call < 2; call += 1) {
+      try {
+        await reference.quadruple(1);
+        console.log(JSON.stringify({ ok: true }));
+      } catch ({ code, reason, message }) {
+        console.log(JSON.stringify({ code, reason, message }));
+      }
+    }
+    reference.release();
   }
-  reference.release();
 } finally {
   await host.close();
 }

@@ -144,6 +144,7 @@ export function referenceImport(
   port: ComponentPort,
   binding: string,
   view: ReferenceView,
+  denied = false,
 ): Record<string, unknown> {
   /** Live views; an object outside this map is dropped or was never issued. */
   const held = new WeakMap<object, ReferenceClaim>();
@@ -192,6 +193,7 @@ export function referenceImport(
   const { values: key } = view.acquire;
   const acquire = (...args: unknown[]) => {
     const callback = port.current();
+    if (denied) return Promise.resolve({ tag: "err", val: "forbidden/permission_required" });
     const [input] = key.hostArguments(args) as [readonly string[]];
     const abandoned = new AbortController();
     let issued: object | undefined;
@@ -230,6 +232,8 @@ export function resourceImport(
   binding: string,
   functions: readonly (ImportedFunction & {
     readonly roles: import("./resources.ts").ResourceRoles;
+    /** The validated WIT result to return locally. */
+    readonly denial?: unknown;
   })[],
   types: readonly Nominal[] = [],
 ): Record<string, unknown> {
@@ -274,6 +278,11 @@ export function resourceImport(
     const pending = port.physical(
       callback,
       (async () => {
+        if (fn.denial !== undefined) {
+          for (const owner of moved) owner.close();
+          transfer.accept();
+          return fn.values.toGuest(fn.denial);
+        }
         const result = await (
           receiver
             ? callback.scope.resource!(

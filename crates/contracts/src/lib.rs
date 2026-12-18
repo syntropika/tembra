@@ -65,7 +65,7 @@ pub use prepare::check_value_type;
 pub use references::ReferenceBinding;
 pub use resource_profile::{ResourceSignature, SignaturePart, SignatureReason, SignatureRefusal};
 pub use roles::ServicePolicy;
-pub use selection::OrbProvider;
+pub use selection::{OrbProvider, permission_required};
 #[doc(hidden)]
 pub use standard_sources::{WASI_SOURCES, bundled};
 pub use state_patch::{CheckedStatePatch, StateFieldChange};

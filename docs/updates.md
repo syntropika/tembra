@@ -26,7 +26,7 @@ Older contexts cannot enter an upgraded scope after commit.
 
 In the SDK, `host.reload([orb])` prepares and commits.
 `host.prepare([orb])` returns a handle with `commit()` and `abort()`.
-Both accept orb definitions and artifacts as `{ artifact, requires, grants }`.
+Both accept orb definitions and artifacts as `{ artifact, requires, grants, deniedImports }`.
 Rust hosts use `Host::reload` with native or loaded Wasm orbs.
 Start replacement outside a root that uses an affected scope.
 Otherwise, replacement can wait for the root that is waiting for it.
@@ -41,6 +41,21 @@ and validation succeeds. Replace the object or migrate its persisted data explic
 shape changes. See [state handles and reload](state.md#state-handles-and-reload) and
 [migration from 0.10.1](state.md#migrate-from-0101).
 
+## Changing import permissions
+
+Use `host.replacePermissions({ artifact, ...options })` in the SDK or
+`Host::replace_permissions(orb, deadline_ms)` in Rust. Supply the same artifact for the
+installed Orb with its complete updated set of bindings, grants and denials. To revoke
+filesystem access, remove the filesystem grant and deny the declared filesystem imports.
+To grant access again, omit those denials and supply the grant.
+
+For both grant and revoke, the kernel fences the Orb's older revisions, cancels their active
+calls and waits for physical settlement. The operation releases the old Stores and their
+descriptors before it returns, even if a root still pins the old code version. A pinned root
+keeps access to other Orbs and skips retired participants when it resumes a hook. Compatible
+references to the replaced Orb use its new revision from new roots. Aborting preparation
+restores admission to the old revision. Calls already cancelled during preparation stay cancelled.
+
 ## Resource reuse and recovery
 
 Within one native heap, a compatible resource keeps its physical value.
@@ -54,6 +69,7 @@ External effects are not a durable transaction.
 A replaced isolated orb receives a new Wasm instance and its new grants. Its resources
 are reacquired in the new heap even when their declared versions match; guest values
 cannot cross isolated heaps.
-Roots admitted before commit keep the previous instance until the kernel releases their version.
+For ordinary replacements, roots admitted before commit keep the previous instance until the
+kernel releases their version.
 
 See [core replacement](../crates/core/src/program/reload.rs) and [SDK replacement](../packages/ts/sdk/src/runtime/reload.ts).

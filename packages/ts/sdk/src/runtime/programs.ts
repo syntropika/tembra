@@ -252,6 +252,12 @@ export class Programs {
           if (environment.object) environment.object.live = true;
         }
         break;
+      case EffectType.Retire:
+        this.session.handles.retire(effect.orb);
+        if (!this.session.orbs.records.has(effect.orb) && this.session.options.native)
+          return this.session.options.native.effect(effect);
+        await this.session.orbs.dispose(effect.orb);
+        break;
       case EffectType.Drop: {
         if (!environment) break;
         for (const reference of environment.dependencies.values())

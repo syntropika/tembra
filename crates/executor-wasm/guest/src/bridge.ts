@@ -67,6 +67,9 @@
     if (ok) operation.resolve(value);
     else {
       const error = new Error(String(value));
+      // Both the data and stream transports use the host's structured refusal spelling.
+      if (error.message.startsWith("forbidden/permission_required: "))
+        Object.assign(error, { code: "forbidden", reason: "permission_required" });
       refusals.set(error, { effect: id });
       operation.reject(error);
     }

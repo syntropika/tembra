@@ -82,6 +82,21 @@ impl Host {
         Ok(())
     }
 
+    /// Recheck a participant just before dispatching it from a captured hook plan.
+    pub fn contribution_revoked(&self, operation: Id) -> bool {
+        let inner = self.inner.borrow();
+        let gated = inner.pending.as_ref().and_then(|pending| {
+            let owner = pending.permission_owner?;
+            pending.gated_orbs.contains_key(&owner).then_some(owner)
+        });
+        (gated.is_some() || !inner.revoked_orbs.is_empty())
+            && inner.contributions.iter().any(|contribution| {
+                contribution.operation == operation
+                    && (inner.revoked_orbs.contains(&contribution.orb)
+                        || gated.is_some_and(|owner| inner.orbs[&contribution.orb].owner == owner))
+            })
+    }
+
     /// Returns one immutable, version-selected plan, shared between runs of the same version.
     pub fn hook_plan(&self, root: Id, target: &str, hook: &str) -> Result<Rc<[Id]>> {
         let mut inner = self.inner.borrow_mut();
@@ -102,7 +117,10 @@ impl Host {
             .contributions
             .iter()
             .filter(|c| {
-                c.target == target && c.hook == hook && snapshot.values().any(|id| *id == c.orb)
+                c.target == target
+                    && c.hook == hook
+                    && !inner.revoked_orbs.contains(&c.orb)
+                    && snapshot.values().any(|id| *id == c.orb)
             })
             .map(|c| c.operation)
             .collect::<Vec<_>>()

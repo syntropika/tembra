@@ -129,7 +129,7 @@ pub(super) fn release_slot(table: &Handles, slot: u32) -> bool {
                 ..
             }) => references.remove(&slot),
             Some(ReferenceHandle {
-                claim: Claim::View { .. },
+                claim: Claim::View { .. } | Claim::Denied,
                 ..
             }) => references.remove(&slot),
             _ => None,

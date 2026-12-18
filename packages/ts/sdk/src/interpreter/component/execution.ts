@@ -89,6 +89,7 @@ function checkAdapter(record: PreparedRecord, graph: Described, plan: Installati
     if (
       kind !== "kernel" &&
       kind !== "hook" &&
+      kind !== "denied" &&
       (kind !== "orb" || !Object.hasOwn(plan.importServices, name))
     )
       throw new Error(`Browser component execution cannot provide import ${name}`);
@@ -113,12 +114,12 @@ export async function openComponent(
   };
   if (identity.name !== record.orb.name || identity.apiVersion !== record.orb.apiVersion)
     throw new Error("The prepared adapter was generated for another Orb identity");
-  checkPublicWasi(record.imports);
   const prepared = query<InstallationPlan>(contract, {
     kind: "install",
     name: identity.name,
     apiVersion: identity.apiVersion,
     requires: installation.requires ?? {},
+    deniedImports: installation.deniedImports ?? [],
     grants: installation.grants ?? {},
     filesystem: Object.keys(options.providers?.filesystem ?? {}),
     // Network grants resolve only against socket providers and HTTP grants only against HTTP
@@ -127,7 +128,40 @@ export async function openComponent(
     http: Object.keys(options.providers?.http ?? {}),
   });
   const graph = query<Described>(contract, { kind: "describe" });
+  checkPublicWasi(record.imports);
   checkAdapter(record, graph, prepared);
+  const contributions = JSON.parse(contract.contributions()) as CompiledRoles["contributions"];
+  const callable = record.callableImports ?? record.suspending;
+  const denials = new Map<string, unknown>();
+  for (const entry of graph.imports) {
+    if (
+      entry.binding.startsWith("wasi:") ||
+      Object.hasOwn(contributions, entry.binding) ||
+      prepared.bindings[entry.binding]?.kind !== "denied" ||
+      graph.references[entry.binding]
+    )
+      continue;
+    for (const method of Object.keys(entry.functions ?? {})) {
+      const qualified = `${entry.binding}#${method}`;
+      if (!callable.has(qualified)) continue;
+      try {
+        denials.set(
+          qualified,
+          query(contract, {
+            kind: "denied-result",
+            slot: contract.bind(entry.binding, method, false),
+          }),
+        );
+      } catch (error) {
+        if (!record.callableImports)
+          throw new Error(
+            `${qualified}: regenerate the prepared browser adapter with current Tembra tooling to supply callable import metadata for this denial`,
+            { cause: error },
+          );
+        throw new Error(`${qualified}: ${(error as Error).message}`, { cause: error });
+      }
+    }
+  }
   const timeout = positive("timeoutMs", options.limits?.timeoutMs ?? DEFAULT_CALLBACK_TIMEOUT_MS);
   const memoryBytes = positive("memoryBytes", options.limits?.memoryBytes ?? 128 << 20);
   const fuel = BigInt(positive("fuel", options.limits?.fuel ?? 100_000_000));
@@ -221,25 +255,38 @@ export async function openComponent(
         imports[name] = revision.kernel.imports(name);
         continue;
       }
-      // `checkAdapter` admitted only Orb-bound dependency imports here.
+      if (Object.hasOwn(contributions, name)) {
+        const anchor = resourceImport(port, name, [], resourceTypes);
+        const refuseAnchor = () => {
+          throw new Error(`hook import ${name} is a contribution type anchor and cannot be called`);
+        };
+        for (const method of Object.keys(selected.functions ?? {}))
+          anchor[graph.javascriptNames[method]!] = refuseAnchor;
+        imports[name] = anchor;
+        continue;
+      }
+      const denied = kind === "denied";
       const view = graph.references[name];
       imports[name] = view
-        ? referenceImport(port, name, referenceView(graph, name, view, convert))
+        ? referenceImport(port, name, referenceView(graph, name, view, convert), denied)
         : resourceImport(
             port,
             name,
-            Object.entries(selected.functions ?? {}).map(([method, fn]) => {
-              const roles = resourceRoles(graph, selected.contract ?? name, {
-                ...fn,
-                name: method,
-              } as GraphFunction);
-              return {
-                name: method,
-                spelling: graph.javascriptNames[method]!,
-                roles,
-                values: convert(resourceDataFunction(fn as GraphFunction, roles)),
-              };
-            }),
+            Object.entries(selected.functions ?? {})
+              .filter(([method]) => !denied || denials.has(`${name}#${method}`))
+              .map(([method, fn]) => {
+                const roles = resourceRoles(graph, selected.contract ?? name, {
+                  ...fn,
+                  name: method,
+                } as GraphFunction);
+                return {
+                  name: method,
+                  spelling: graph.javascriptNames[method]!,
+                  roles,
+                  values: convert(resourceDataFunction(fn as GraphFunction, roles)),
+                  ...(denied && { denial: denials.get(`${name}#${method}`) }),
+                };
+              }),
             resourceTypes,
           );
     }
@@ -255,7 +302,7 @@ export async function openComponent(
     if (!port.attached) throw new Error("The prepared component glue is not instrumented");
     port.exports = instance as never;
     const description = compiledDescription(graph, identity, {
-      contributions: JSON.parse(contract.contributions()) as CompiledRoles["contributions"],
+      contributions,
       hooks: JSON.parse(contract.hooks()) as NonNullable<CompiledRoles["hooks"]>,
       services: JSON.parse(contract.services()) as NonNullable<CompiledRoles["services"]>,
     });

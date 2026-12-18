@@ -182,6 +182,7 @@ export class BrowserExecution {
       name: identity.name,
       apiVersion: identity.apiVersion,
       requires: installation.requires ?? {},
+      deniedImports: installation.deniedImports ?? [],
       grants: installation.grants ?? {},
       filesystem: Object.keys(this.options.providers?.filesystem ?? {}),
       // Network grants resolve only against socket providers and HTTP grants only against HTTP

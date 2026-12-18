@@ -60,6 +60,8 @@ export interface PreparedComponentSource {
   readonly maximumPages: number;
   /** Exact versioned top-level import names of the verified component. */
   readonly imports: readonly string[];
+  /** Exact callable members. Older adapters may omit this table. */
+  readonly callableImports?: readonly string[];
   /** `import#function` names generated as suspending (JSPI) host imports. */
   readonly suspending: readonly string[];
   /** `export#function` names generated as promising (JSPI) exports. */
@@ -84,6 +86,7 @@ export interface PreparedRecord {
   readonly artifact: string;
   readonly maximumPages: number;
   readonly imports: readonly string[];
+  readonly callableImports?: ReadonlySet<string>;
   readonly suspending: ReadonlySet<string>;
   readonly promising: ReadonlySet<string>;
   readonly cores: readonly PreparedCoreSource[];
@@ -154,6 +157,9 @@ export function preparedComponent(source: PreparedComponentSource): PreparedComp
     artifact: source.artifact,
     maximumPages: source.maximumPages,
     imports: names(source.imports, "import"),
+    ...(source.callableImports && {
+      callableImports: new Set(names(source.callableImports, "callable import")),
+    }),
     suspending: new Set(names(source.suspending, "suspending import")),
     promising: new Set(names(source.promising, "promising export")),
     cores: Object.freeze(cores),

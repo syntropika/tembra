@@ -29,12 +29,20 @@ export async function verifyKeyedCompiledScenario(
       throw new Error(`${what}: expected ${String(expected)}, got ${String(actual)}`);
   };
   const references = () => host.diagnostics().references;
+  const artifact = await fixture(ORB);
+  await host.install({ artifact, deniedImports: [VIEW] });
+  const first = (await host.get(ROUTER, "first")) as unknown as Router;
+  equal(
+    await first.probe("denied"),
+    "refused: forbidden/permission_required",
+    "no provider installed",
+  );
+  equal(references(), 1, "denial creates no reference claim");
   await host.install({ artifact: await fixture("keyed") });
-  await host.install({
-    artifact: await fixture(ORB),
+  await host.replacePermissions({
+    artifact,
     requires: { [VIEW]: { orb: "keyed", apiVersion: 1 } },
   });
-  const first = (await host.get(ROUTER, "first")) as unknown as Router;
   const second = (await host.get(ROUTER, "second")) as unknown as Router;
   try {
     const run = (principal: string, method: "route" | "probe", ...args: unknown[]) =>

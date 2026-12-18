@@ -13,6 +13,15 @@ impl Host {
     /// # Errors
     /// Refuses a foreign ticket, busy gates, missing gates, stale revisions or invalid migrations.
     pub fn commit(&self, ticket: Id, migrations: Vec<Migration>) -> Result<Version> {
+        self.commit_replacement(ticket, migrations, None)
+    }
+
+    pub(crate) fn commit_replacement(
+        &self,
+        ticket: Id,
+        migrations: Vec<Migration>,
+        program: Option<Id>,
+    ) -> Result<Version> {
         let mut inner = self.inner.borrow_mut();
         inner.open()?;
         let pending = inner
@@ -20,10 +29,24 @@ impl Host {
             .as_ref()
             .filter(|p| p.reload.id == ticket)
             .ok_or_else(|| conflict(Reason::ReloadTicket))?;
+        let permission = pending.permission_owner;
+        let retired = if let Some(owner) = permission {
+            let program = program
+                .filter(|id| pending.permission_program == Some(*id))
+                .and_then(|id| inner.programs.get(&id))
+                .filter(|program| program.ticket == Some(ticket))
+                .ok_or_else(|| conflict(Reason::ProgramPhase))?;
+            if !pending.gated_orbs.contains_key(&owner) || inner.permission_busy(owner) {
+                return Err(conflict(Reason::GateBusy));
+            }
+            program.revoked_orbs.clone()
+        } else {
+            Vec::new()
+        };
         if pending
             .gated_orbs
             .keys()
-            .any(|owner| inner.orb_busy(*owner))
+            .any(|owner| permission != Some(*owner) && inner.orb_busy(*owner))
         {
             return Err(conflict(Reason::GateBusy));
         }
@@ -62,6 +85,16 @@ impl Host {
             }
         }
         let pending = inner.pending.take().expect("pending exists");
+        if permission.is_some() {
+            // Keep the registrations until their version pins are released. Captured hook
+            // plans consult this fence at dispatch, even after the callbacks are disposed.
+            for orb in retired {
+                if inner.orbs.contains_key(&orb) {
+                    inner.revoked_orbs.insert(orb);
+                }
+            }
+            inner.plans.clear();
+        }
         for orb in &pending.reload.orbs {
             inner.orbs.insert(orb.id, orb.clone());
         }
